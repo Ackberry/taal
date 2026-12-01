@@ -43,25 +43,28 @@ The host can open **Edit permissions** on a confirmed attendee’s row and selec
 
 ## Access by event state
 
-Each guest row assumes a verified Firebase session. “Event page” means the RSVP and status view. The locked homepage card is available only to signed-in accounts that can see the listing. Serve the signed-out homepage without loading or embedding event or host data. Verify the Firebase session before serving listings, event previews, host profiles, or their protected media. Additional signed-out homepage content is deferred. [GitHub issue #7](https://github.com/Ackberry/taal/issues/7)
+Each guest row assumes a verified Firebase session. On the ordinary event URL, active members see their RSVP and status view. Eligible accounts without active membership see the limited preview if the event is listed. Serve the signed-out homepage without loading or embedding event or host data. Additional signed-out homepage content is deferred. [GitHub issue #7](https://github.com/Ackberry/taal/issues/7)
 
-| Event relationship | Event page | Exact details and board | Request songs while open | Publish announcements | Edit event details |
+| Event relationship | Ordinary event URL | Exact details and board | Request songs while open | Publish announcements | Edit event details |
 | --- | --- | --- | --- | --- | --- |
-| Guest without membership | — | — | — | — | — |
-| Member without an RSVP | Yes | — | — | — | — |
-| Waitlisted member | Yes | — | — | — | — |
-| Confirmed member | Yes | Yes | Yes | With a posting grant | With an editing grant |
-| Canceled or removed guest | — | — | — | — | — |
-| Event host | Yes | Yes | Manages requests | Yes | Yes |
+| Guest without membership | Preview if listed | — | — | — | — |
+| Member without an RSVP | RSVP and status | — | — | — | — |
+| Waitlisted member | RSVP and status | — | — | — | — |
+| Confirmed member | RSVP and event details | Yes | Yes | With a posting grant | With an editing grant |
+| Canceled guest | Preview if listed | — | — | — | — |
+| Host-removed guest with an active block | — | — | — | — | — |
+| Event host | Event details | Yes | Manages requests | Yes | Yes |
 
-Exact details include the time, location, and private reference images. The server requires a current confirmed RSVP for guest access to private media and announcement history. Full tracklist access for a confirmed guest also requires the host's tracklist sharing setting to include them. Host-profile announcements require a verified session and use the host profile's visibility rules. [Event and announcement rules](rules.md#private-events)
+Exact details include the time, location, and private reference images. The server requires a current confirmed RSVP for guest access to private media and announcement history. Full tracklist access for a confirmed guest also requires the host's tracklist sharing setting to include them. [Event and announcement rules](rules.md#private-events)
+
+Verify the Firebase session on the server for listings, ordinary URL previews, host profiles, and listing banners. Use the same owner opt-in and viewer block checks for the homepage, host-profile event lists, ordinary URL previews, and direct listing banner requests. Serve the event name, banner, and host display name from a shared listing field set, with top artists added when playlist data is available. Only the owner can change the listing setting. Hiding an event preserves live invites and member access. Verify host approval before serving a host profile, and filter its event list for the current viewer. [Discovery and profile rules](rules.md#event-discovery-and-host-profiles)
 
 ## Proposed data and authorization model
 
 | Record | What it represents |
 | --- | --- |
 | Host account | A Firebase user ID with the ability to host, assigned through the owner's separate host invite flow. |
-| Event | The owning host, locked-card listing fields, private details, capacity, and song request settings. The event has a stable URL for normal navigation and notifications. |
+| Event | The owning host, listing opt-in, locked-card listing fields, private details, capacity, and song request settings. The event has a stable URL for normal navigation and notifications. |
 | Event invite | An event-scoped token with a readable URL path, an expiration, its default or manual setting, and an optional disable timestamp. Every link admits verified guests under the same membership and RSVP rules. |
 | Event participant | One record per event and Firebase user ID. It holds membership status, current RSVP status, and the waitlist position for an active waitlisted RSVP. A canceled guest can rejoin by redeeming a live invite and submitting a new RSVP. A host-removed record stays on the event’s block list until the event host clears it there. |
 | Event permission grant | A host-managed grant for one event, attendee account, and permission. The attendee needs a current confirmed RSVP to use a posting or editing grant. |
@@ -102,8 +105,9 @@ Allowlist the pilot hosts in the Spotify Developer Dashboard. Each host connects
 
 ## First acceptance checks
 
-- A signed-out visitor sees sign-in and account creation. Direct requests for event listings or host profiles return no protected content.
-- A verified user without membership sees only the listing when opening the ordinary URL. Redeeming the invite twice establishes one membership and leaves any active RSVP untouched.
+- A signed-out visitor sees sign-in and account creation. Direct requests for listings, previews, host profiles, and listing banners return no protected content.
+- A verified user without membership can see the limited preview at a listed event's ordinary URL. Hiding the event removes the preview and its listings from the homepage and host profile, and a live invite can still establish membership. Redeeming the invite twice establishes one membership and leaves any active RSVP untouched.
+- An event block excludes that event from the removed account's homepage and host-profile listings. Direct preview and banner requests fail for that account, and the approved host's profile remains available.
 - Invalid, expired, and disabled invites open the unavailable page without prompting for sign-in. A link that expires during sign-in also fails the server check at redemption.
 - A new invite defaults to expiring at the event start time. A host can set a different expiration for that link, including a later time, and redemption uses the saved time.
 - When an event start is TBA, the host must enter an expiration before Taal creates a link. The selected expiration stays fixed when the event start is announced.
