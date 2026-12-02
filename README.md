@@ -56,7 +56,7 @@ With Next.js and all three Firebase emulators running, run `npm run test:host-ev
 
 ### Event image reads
 
-`GET /api/events/{eventId}/media/{imageId}` returns a WebP to a verified viewer with current access. Owners and active event members can read the event photo. Reference images require ownership or a current confirmed RSVP. Taal does not yet publish event listings. When listings are added, their banners must follow the listing’s visibility rules. The image response uses `Cache-Control: private, no-store` and returns `401` for a missing session, `404` for unavailable or inaccessible images, and `503` when media is unavailable.
+`GET /api/events/{eventId}/media/{imageId}` returns a WebP to a verified viewer with current access. Owners and active event members can read the event photo. The photo also serves as the listing banner for verified viewers who can discover the event. Reference images require ownership or a current confirmed RSVP. The image response uses `Cache-Control: private, no-store` and returns `401` for a missing session, `404` for unavailable or inaccessible images, and `503` when media is unavailable.
 
 The event view adds a `photo` summary when a photo is set. For owners and confirmed guests, `details.referenceImages` lists any reference image summaries. Each summary contains `{ id, kind, alt }`. The browser requests image bytes from the route above.
 
@@ -102,6 +102,8 @@ From `/host/events`, choose **List event** or **Hide event** on an event you own
 `PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, the app’s origin, and a JSON body with a single boolean `listed` field. Success returns `200` and `{ listed }`. Repeating the same setting succeeds without recording another change.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event or a different owner, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
+
+The server-side `readEventListings` function takes a verified session (or `null`) and an optional owner UID for profile-scoped results. It returns discoverable events as `{ eventId, name, banner?, hostDisplayName? }`. The banner uses the current event photo as `{ id, kind, alt }`, including its saved description. The host display name comes from the host account’s explicit `displayName` field when present. Signed-out viewers get an empty list, and active event blocks exclude the corresponding event. Run `npm run test:event-listings` with the Firestore emulator running to check the projection.
 
 ## Host event details interface
 
