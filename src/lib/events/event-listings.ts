@@ -44,7 +44,10 @@ export async function readEventListings(viewer: ListingViewer, ownerUid?: string
   return (await readEventListingCards(viewer, ownerUid)).map(({ listing }) => listing);
 }
 
-export async function readEventListingCards(viewer: ListingViewer, ownerUid?: string) {
+export async function readEventListingCards(
+  viewer: ListingViewer,
+  ownerUid?: string,
+): Promise<{ listing: EventListing; locked: boolean }[]> {
   if (!viewer) return [];
 
   const db = getFirestore(getFirebaseAdminApp());
