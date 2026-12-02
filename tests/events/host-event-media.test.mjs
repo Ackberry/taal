@@ -251,7 +251,7 @@ test("event views and direct image requests enforce current photo and reference 
 
   const eventPath = `/events/${event.id}`;
   const hostPath = `/host${eventPath}/media`;
-  await db.collection("hostAccounts").doc(host.uid).create({});
+  await db.collection("hostAccounts").doc(host.uid).create({ displayName: "Test host" });
   const dashboard = await page("/host/events", host);
   assert.equal(dashboard.status, 200);
   assert.ok((await dashboard.text()).includes(`href="${hostPath}"`));
@@ -313,7 +313,48 @@ test("event views and direct image requests enforce current photo and reference 
     }), 200);
   }
 
+  assert.equal((await readEvent(event, outsider)).status, 404);
+  assert.equal((await page(eventPath, outsider)).status, 404);
+
+  await event.update({
+    startAt: Timestamp.fromDate(new Date("2030-09-22T00:00:00.000Z")),
+    privateDetails: { location: "Private venue" },
+  });
   assert.deepEqual(await saveListing(true), { listed: true });
+  const preview = {
+    role: "preview", eventId: event.id, name: "Test event", banner: photo, hostDisplayName: "Test host",
+  };
+  assert.deepEqual(await expectJson(await readEvent(event, outsider), 200), preview);
+  const previewPage = await page(eventPath, outsider);
+  assert.equal(previewPage.status, 200);
+  const previewHtml = await previewPage.text();
+  assert.match(previewHtml, /<h1>Test event<\/h1>/);
+  assert.match(previewHtml, /<p>Hosted by (?:<!-- -->)?Test host<\/p>/);
+  assert.match(previewHtml, /This event is locked/);
+  assert.ok(previewHtml.includes(`src="/api${eventPath}${photoUrl}"`));
+  for (const privateText of ["Private venue", "2030-09-22", reference.id, "Event details", "RSVP"]) {
+    assert.ok(!previewHtml.includes(privateText), `Preview exposed ${privateText}`);
+  }
+  const outsiderKey = createHash("sha256").update(outsider.uid).digest("hex");
+  assert.equal((await event.collection("participants").doc(outsiderKey).get()).exists, false);
+
+  assert.equal((await expectJson(await readEvent(event, null), 401)).code, "sign_in_required");
+  const signedOut = await page(eventPath);
+  assert.equal(signedOut.status, 200);
+  const signedOutHtml = await signedOut.text();
+  assert.match(signedOutHtml, /Sign in to view the event/);
+  for (const listingText of ["Test event", "Test host", photo.id]) {
+    assert.ok(!signedOutHtml.includes(listingText), `Sign-in page exposed ${listingText}`);
+  }
+  for (const [viewer, rsvpStatus] of [[waitlisted, "waitlisted"], [member, "none"]]) {
+    assert.deepEqual(await expectJson(await readEvent(event, viewer), 200), {
+      name: "Test event", role: "guest", rsvpStatus, photo,
+    });
+  }
+  const confirmedView = await expectJson(await readEvent(event, confirmed), 200);
+  assert.equal(confirmedView.rsvpStatus, "confirmed");
+  assert.equal(confirmedView.details.location, "Private venue");
+
   const listingBanner = await readEvent(event, outsider, photoUrl);
   assert.equal(listingBanner.status, 200);
   assert.equal(listingBanner.headers.get("cache-control"), "private, no-store");
@@ -330,15 +371,22 @@ test("event views and direct image requests enforce current photo and reference 
     body: JSON.stringify({ capacity: 1, removeParticipantIds: [confirmedEntry.id] }),
   });
   assert.equal((await expectJson(reduction, 200)).removedCount, 1);
+  assert.equal((await readEvent(event, confirmed)).status, 404);
+  assert.equal((await page(eventPath, confirmed)).status, 404);
   assert.equal((await readEvent(event, confirmed, referenceUrl)).status, 404);
   assert.equal((await readEvent(event, confirmed, photoUrl)).status, 404);
 
   // Model cancellation while the guest cancellation endpoint is still pending.
   await waitlistedEntry.update({ membershipStatus: "canceled", rsvpStatus: "none" });
+  assert.deepEqual(await expectJson(await readEvent(event, waitlisted), 200), preview);
   assert.equal((await readEvent(event, waitlisted, referenceUrl)).status, 404);
   assert.equal((await readEvent(event, waitlisted, photoUrl)).status, 200);
 
   assert.deepEqual(await saveListing(false), { listed: false });
+  assert.equal((await readEvent(event, outsider)).status, 404);
+  assert.equal((await page(eventPath, outsider)).status, 404);
+  assert.equal((await readEvent(event, waitlisted)).status, 404);
+  assert.equal((await readEvent(event, member)).status, 200);
   assert.equal((await readEvent(event, outsider, photoUrl)).status, 404);
   assert.equal((await readEvent(event, waitlisted, photoUrl)).status, 404);
   assert.equal((await readEvent(event, member, photoUrl)).status, 200);

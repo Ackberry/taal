@@ -58,7 +58,7 @@ With Next.js and all three Firebase emulators running, run `npm run test:host-ev
 
 `GET /api/events/{eventId}/media/{imageId}` returns a WebP to a verified viewer with current access. Owners and active event members can read the event photo. The photo also serves as the listing banner for verified viewers who can discover the event. Reference images require ownership or a current confirmed RSVP. The image response uses `Cache-Control: private, no-store` and returns `401` for a missing session, `404` for unavailable or inaccessible images, and `503` when media is unavailable.
 
-The event view adds a `photo` summary when a photo is set. For owners and confirmed guests, `details.referenceImages` lists any reference image summaries. Each summary contains `{ id, kind, alt }`. The browser requests image bytes from the route above.
+Owner and active guest views add a `photo` summary when a photo is set. For owners and confirmed guests, `details.referenceImages` lists any reference image summaries. Each summary contains `{ id, kind, alt }`. The browser requests image bytes from the route above.
 
 ## Auth interface
 
@@ -184,9 +184,11 @@ The browser entry point is `GET /invite/{slug}-{token}`. It checks availability 
 
 ## Event view interface
 
-`GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. A verified account without access receives the default 404. Opening the event URL does not create membership.
+`GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. Eligible verified accounts without active membership see a locked preview for listed events. A verified account without access receives the default 404. Opening the event URL does not create membership.
 
 `GET /api/events/{eventId}` requires a verified session. Active guests receive `{ name, role: "guest", rsvpStatus }`, with RSVP status `none`, `waitlisted`, or `confirmed`. Confirmed guests also receive `details` with `startAt` and the optional fields listed under the host event details interface. The event owner receives `{ name, role: "host", details }` with the same details shape. The start time is an ISO timestamp or null for TBA. Unset optional fields are omitted from the API response. The page displays TBA when `location` is unset. Both the page and endpoint use the current membership and RSVP status to determine which fields to return.
+
+Eligible verified nonmembers receive `{ role: "preview", eventId, name, banner?, hostDisplayName? }` from the shared listing projection. The banner summary uses the existing event image endpoint, which checks listing visibility again on each request. Hidden events and active event blocks return `404` to viewers ineligible for the preview. The preview contains no RSVP status, exact start, venue, or reference images.
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `404` for a missing event or an account without access, and `503` when event data is unavailable.
 

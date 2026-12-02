@@ -30,6 +30,16 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
 
   const event = await readEventView(eventId, session.uid);
   if (!event) notFound();
+  if (event.role === "preview") {
+    return (
+      <main className="page event-page">
+        <h1>{event.name}</h1>
+        {event.hostDisplayName && <p>Hosted by {event.hostDisplayName}</p>}
+        <p>This event is locked. Ask the host for an invitation to join.</p>
+        {event.banner && <div className="event-photo"><EventMediaImage eventId={eventId} image={event.banner} eager /></div>}
+      </main>
+    );
+  }
   const references = "details" in event ? event.details.referenceImages : undefined;
 
   return (
