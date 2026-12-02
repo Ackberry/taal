@@ -78,6 +78,14 @@ From the signed-in homepage, open **Your account**, then **Manage your events**,
 
 For a live pilot, the project owner provisions approval using trusted Firebase administration. Create a document named with the approved account’s Firebase UID in the `hostAccounts` Firestore collection. The document’s presence grants access to the host event list and creation. The application derives event ownership from that account’s verified session.
 
+## Host display name
+
+Approved hosts can set or update their **Host display name** under **Your account**. Listed event cards use the name saved here.
+
+`PATCH /api/host/profile` requires the app’s origin, a verified approved host session, and a JSON body with only `{ displayName }`. The name must be nonblank, fit on one line, and be at most 120 characters after trimming. The server selects the host account from the session. A successful response is `200 { displayName }` with the saved name.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `403 host_approval_required` for an account without host approval, `415 invalid_content_type` for a non-JSON request, and `503 profile_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-profile` with Next.js and the Auth and Firestore emulators running.
+
 ## Host event interface
 
 The host event page is `/host/events`. It redirects signed-out visitors to sign-in and returns 404 to verified accounts without host approval. It lists only events owned by the signed-in host.
