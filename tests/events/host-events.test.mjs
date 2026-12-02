@@ -32,6 +32,14 @@ function createEvent(account, body, headers) {
   return post("/api/host/events", account, body, headers);
 }
 
+function saveListing(path, account, body, headers = {}) {
+  return request(path, account, {
+    method: "PATCH",
+    headers: { origin: appOrigin, "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
 async function expectJson(response, status) {
   assert.equal(response.status, status, await response.clone().text());
   assert.match(response.headers.get("cache-control"), /no-store/);
@@ -78,7 +86,7 @@ test("only approved, signed-in hosts can list or create events", async () => {
   assert.equal((await expectJson(await createEvent(account, body), 403)).code, "host_approval_required");
 });
 
-test("a created private event appears only for its host and supports guest invites and RSVP", async () => {
+test("a created event appears only for its host and preserves guest access when hidden", async () => {
   const [host, otherHost, guest] = await Promise.all([signIn(), signIn(), signIn()]);
   await Promise.all([host, otherHost].map(({ uid }) => db.collection("hostAccounts").doc(uid).create({})));
 
@@ -118,6 +126,23 @@ test("a created private event appears only for its host and supports guest invit
 
   const pagePath = `/events/${event.eventId}`;
   const apiPath = `/api${pagePath}`;
+  const listingPath = `/api/host/events/${event.eventId}/listing`;
+  assert.match(await (await request("/host/events", host)).text(), /Hidden from discovery/);
+  for (const [actor, status, code] of [
+    [undefined, 401, "sign_in_required"],
+    [otherHost, 404, "event_unavailable"],
+    [guest, 404, "event_unavailable"],
+  ]) {
+    assert.equal((await expectJson(await saveListing(listingPath, actor, { listed: true }), status)).code, code);
+  }
+  for (const body of [null, {}, { listed: "true" }, { listed: true, ownerUid: otherHost.uid }]) {
+    assert.equal((await expectJson(await saveListing(listingPath, host, body), 400)).code, "invalid_input");
+  }
+  const list = { listed: true };
+  assert.equal((await expectJson(await saveListing(listingPath, host, list, { origin: "https://example.test" }), 403)).code, "invalid_origin");
+  assert.equal((await expectJson(await saveListing(listingPath, host, list, { "content-type": "text/plain" }), 415)).code, "invalid_content_type");
+  assert.match(await (await request("/host/events", host)).text(), /Hidden from discovery/);
+
   assert.equal((await request(pagePath, guest)).status, 404);
   assert.equal((await request(apiPath, guest)).status, 404);
   const slug = "test-guest-link";
@@ -133,4 +158,24 @@ test("a created private event appears only for its host and supports guest invit
   assert.deepEqual(await expectJson(await request(apiPath, guest), 200), {
     name: event.name, role: "guest", rsvpStatus: "confirmed", details: { startAt },
   });
+  assert.equal((await expectJson(await saveListing(listingPath, guest, list), 404)).code, "event_unavailable");
+
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, list), 200), list);
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, list), 200), list);
+  assert.match(await (await request("/host/events", host)).text(), /Listed for discovery/);
+  const hide = { listed: false };
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, hide), 200), hide);
+  assert.match(await (await request("/host/events", host)).text(), /Hidden from discovery/);
+
+  const audit = await db.collection("events").doc(event.eventId).collection("auditEntries").orderBy("createdAt").get();
+  assert.deepEqual(audit.docs.map((doc) => [doc.get("action"), doc.get("actorUid"), doc.get("listed")]), [
+    ["event_listing_visibility_updated", host.uid, true],
+    ["event_listing_visibility_updated", host.uid, false],
+  ]);
+  assert.deepEqual(await expectJson(await request(apiPath, guest), 200), {
+    name: event.name, role: "guest", rsvpStatus: "confirmed", details: { startAt },
+  });
+  assert.deepEqual(await expectJson(await post("/api/invites/redeem", otherHost, {
+    invite: `${slug}-${invite.token}`,
+  }), 200), { eventId: event.eventId });
 });

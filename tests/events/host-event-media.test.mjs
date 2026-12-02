@@ -305,6 +305,23 @@ test("event views and direct image requests enforce current photo and reference 
     assert.equal((await readEvent(otherEvent, host, url)).status, 404);
   }
 
+  async function saveListing(listed) {
+    return expectJson(await fetch(`${appOrigin}/api/host/events/${event.id}/listing`, {
+      method: "PATCH",
+      headers: { origin: appOrigin, cookie: host.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ listed }),
+    }), 200);
+  }
+
+  assert.deepEqual(await saveListing(true), { listed: true });
+  const listingBanner = await readEvent(event, outsider, photoUrl);
+  assert.equal(listingBanner.status, 200);
+  assert.equal(listingBanner.headers.get("cache-control"), "private, no-store");
+  assert.equal((await sharp(Buffer.from(await listingBanner.arrayBuffer())).metadata()).format, "webp");
+  assert.equal((await readEvent(event, null, photoUrl)).status, 401);
+  assert.equal((await readEvent(event, outsider, referenceUrl)).status, 404);
+  assert.equal((await readEvent(event, waitlisted, referenceUrl)).status, 404);
+
   await waitlistedEntry.update({ rsvpStatus: "confirmed", waitlistPosition: null });
   assert.equal((await readEvent(event, waitlisted, referenceUrl)).status, 200);
   const reduction = await fetch(`${appOrigin}/api/host/events/${event.id}/capacity`, {
@@ -319,5 +336,11 @@ test("event views and direct image requests enforce current photo and reference 
   // Model cancellation while the guest cancellation endpoint is still pending.
   await waitlistedEntry.update({ membershipStatus: "canceled", rsvpStatus: "none" });
   assert.equal((await readEvent(event, waitlisted, referenceUrl)).status, 404);
+  assert.equal((await readEvent(event, waitlisted, photoUrl)).status, 200);
+
+  assert.deepEqual(await saveListing(false), { listed: false });
+  assert.equal((await readEvent(event, outsider, photoUrl)).status, 404);
   assert.equal((await readEvent(event, waitlisted, photoUrl)).status, 404);
+  assert.equal((await readEvent(event, member, photoUrl)).status, 200);
+  assert.equal((await readEvent(event, host, referenceUrl)).status, 200);
 });
