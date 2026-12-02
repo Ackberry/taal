@@ -5,6 +5,7 @@ export type EventRecord = {
   ownerUid: string;
   name: string;
   startAt: Timestamp | null;
+  listed?: boolean;
   capacity?: number | null;
   rsvpSequence?: number;
   creationFingerprint?: string;

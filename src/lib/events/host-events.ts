@@ -1,9 +1,9 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
-import type { EventRecord } from "./event-record";
+import { isEventId, type EventRecord } from "./event-record";
 import { assertFutureEventStart } from "./event-start";
 import type { EventCreationInput, HostEvent } from "./host-event-input";
 
@@ -47,9 +47,34 @@ export class HostEvents {
 
       const snapshot = await transaction.get(this.events.where("ownerUid", "==", uid));
       return snapshot.docs
-        .map((doc) => toHostEvent(doc.id, doc.data() as EventRecord))
+        .map((doc) => {
+          const event = doc.data() as EventRecord;
+          return { ...toHostEvent(doc.id, event), listed: event.listed === true };
+        })
         .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
     }, { readOnly: true });
+  }
+
+  async setListingVisibility(eventId: string, uid: string, listed: boolean): Promise<{ listed: boolean } | null> {
+    if (!isEventId(eventId)) return null;
+
+    const ref = this.events.doc(eventId);
+    const auditRef = ref.collection("auditEntries").doc();
+    return this.db.runTransaction(async (transaction) => {
+      const event = (await transaction.get(ref)).data() as EventRecord | undefined;
+      if (event?.ownerUid !== uid) return null;
+
+      if ((event.listed === true) !== listed) {
+        transaction.update(ref, { listed });
+        transaction.create(auditRef, {
+          action: "event_listing_visibility_updated",
+          actorUid: uid,
+          listed,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
+      return { listed };
+    });
   }
 
   async create(uid: string, input: EventCreationInput) {

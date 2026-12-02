@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEventError, HostEvents } from "@/lib/events/host-events";
 import CreateEventForm from "./create-event-form";
+import EventListingControl from "./event-listing-control";
 import EventStartTime from "./event-start-time";
 
 export const runtime = "nodejs";
@@ -26,7 +27,7 @@ export default async function HostEventsPage() {
         <h2 id="host-event-list-title">Your events</h2>
         {events.length === 0 ? <p>You haven’t created any events yet.</p> : (
           <ul className="stack invite-list">
-            {events.map(({ eventId, name, startAt, capacity }) => (
+            {events.map(({ eventId, name, startAt, capacity, listed }) => (
               <li key={eventId} className="stack invite-panel">
                 <h3>{name}</h3>
                 <p className="invite-meta">
@@ -50,6 +51,7 @@ export default async function HostEventsPage() {
                     Manage guest invites
                   </Link>
                 </div>
+                <EventListingControl eventId={eventId} name={name} initialListed={listed} />
               </li>
             ))}
           </ul>

@@ -95,6 +95,14 @@ Creation returns `201` and `{ eventId, name, startAt, capacity }`. Retrying with
 
 Errors contain `{ code, message }`, with an optional `fields` map keyed by `name`, `startAt`, and `capacity` for field validation. Expect `400` for invalid input, `401` for a missing or invalid session, `403` for the wrong origin or missing host approval, `409` for reusing a request ID with different details, `415` for a non-JSON request, and `503` when the service is unavailable. Responses use `Cache-Control: no-store`.
 
+## Host event listing visibility
+
+From `/host/events`, choose **List event** or **Hide event** on an event you own. Events start hidden, and the page shows the saved setting after refresh. Hiding an event preserves its ordinary URL, invites, and attendance.
+
+`PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, the app’s origin, and a JSON body with a single boolean `listed` field. Success returns `200` and `{ listed }`. Repeating the same setting succeeds without recording another change.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event or a different owner, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
+
 ## Host event details interface
 
 From `/host/events`, use **Edit details** to open `/host/events/{eventId}/details`. The editor uses `PATCH /api/host/events/{eventId}/details`. Both require the event owner’s verified session. The write also requires the app’s origin and JSON.
