@@ -3,7 +3,7 @@ import "server-only";
 import { getFirestore, type DocumentReference, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { eventImageSummary, eventPhotoDocumentId, type EventImageRecord, type EventImageSummary } from "./event-media-record.ts";
-import { eventAccountKey, type EventParticipant } from "./event-participant.ts";
+import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
 import type { EventRecord } from "./event-record";
 
 type ListingViewer = { uid: string } | null;
@@ -41,6 +41,10 @@ export async function projectEventListing(
 
 // Pass the current verified session, or null for a signed-out viewer.
 export async function readEventListings(viewer: ListingViewer, ownerUid?: string): Promise<EventListing[]> {
+  return (await readEventListingCards(viewer, ownerUid)).map(({ listing }) => listing);
+}
+
+export async function readEventListingCards(viewer: ListingViewer, ownerUid?: string) {
   if (!viewer) return [];
 
   const db = getFirestore(getFirebaseAdminApp());
@@ -50,10 +54,14 @@ export async function readEventListings(viewer: ListingViewer, ownerUid?: string
 
   return db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(query);
-    const listings = await Promise.all(snapshot.docs.map(async (doc) => {
-      const participant = await transaction.get(doc.ref.collection("participants").doc(participantKey));
-      return projectEventListing(transaction, doc.ref, doc.data() as EventRecord, participant.data() as EventParticipant | undefined);
+    const cards = await Promise.all(snapshot.docs.map(async (doc) => {
+      const event = doc.data() as EventRecord;
+      const guestSnapshot = await transaction.get(doc.ref.collection("participants").doc(participantKey));
+      const guest = guestSnapshot.data() as EventParticipant | undefined;
+      const listing = await projectEventListing(transaction, doc.ref, event, guest);
+      if (!listing) return null;
+      return { listing, locked: event.ownerUid !== viewer.uid && !isActiveEventGuest(guest) };
     }));
-    return listings.filter((listing) => listing !== null);
+    return cards.filter((card) => card !== null);
   }, { readOnly: true });
 }

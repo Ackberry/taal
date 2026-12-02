@@ -392,3 +392,85 @@ test("event views and direct image requests enforce current photo and reference 
   assert.equal((await readEvent(event, member, photoUrl)).status, 200);
   assert.equal((await readEvent(event, host, referenceUrl)).status, 200);
 });
+
+test("signed-in discovery renders eligible cards and links to the viewer's event page", async (t) => {
+  const [host, outsider, member, blocked] = await Promise.all(Array.from({ length: 4 }, () => signIn()));
+  const [listed, hidden] = await Promise.all([createEvent(host, t), createEvent(host, t)]);
+  const hostAccount = db.collection("hostAccounts").doc(host.uid);
+  t.after(() => Promise.all([db.recursiveDelete(listed), hidden.delete(), hostAccount.delete()]));
+  const [memberEntry, blockedEntry] = await Promise.all([
+    addMember(listed, member, "waitlisted"), addMember(listed, blocked, "confirmed"),
+  ]);
+  await Promise.all([
+    hostAccount.create({ displayName: "Discovery Host", email: "discovery-host@example.test" }),
+    listed.update({
+      listed: true,
+      name: "Listed discovery event",
+      startAt: Timestamp.fromDate(new Date("2031-12-03T20:00:00.000Z")),
+      privateDetails: { location: "Private discovery venue" },
+    }),
+    hidden.update({ name: "Hidden discovery event" }),
+    blockedEntry.update({ membershipStatus: "removed", blockedAt: Timestamp.now() }),
+  ]);
+  const bytes = await sampleImage("#369");
+  const banner = await expectJson(await upload(listed, host, "photo", bytes, "Discovery banner"), 201);
+  const reference = await expectJson(await upload(listed, host, "reference", bytes, "Private discovery image"), 201);
+  const eventPath = `/events/${listed.id}`;
+  const bannerPath = `/api${eventPath}/media/${banner.id}`;
+
+  const signedOut = await page("/");
+  assert.equal(signedOut.status, 200);
+  const signInHtml = await signedOut.text();
+  assert.ok(signInHtml.includes("<h1>Sign in to Taal</h1>"));
+  for (const listingText of [listed.id, banner.id, "Listed discovery event", "Discovery Host"]) {
+    assert.ok(!signInHtml.includes(listingText), `Signed-out homepage exposed ${listingText}`);
+  }
+
+  async function home(viewer) {
+    const response = await page("/", viewer);
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get("cache-control")?.includes("no-store"));
+    return response.text();
+  }
+
+  function listedCard(html) {
+    return html.match(new RegExp(`<a[^>]+href="${eventPath}"[^>]*>[\\s\\S]*?</a>`))?.[0];
+  }
+
+  const outsiderHome = await home(outsider);
+  assert.ok(outsiderHome.includes("<h1>Discover events</h1>"));
+  assert.ok(outsiderHome.includes('href="/account"'));
+  const lockedCard = listedCard(outsiderHome);
+  assert.ok(lockedCard);
+  for (const listingText of ["Listed discovery event", "Discovery Host", "Locked", bannerPath]) {
+    assert.ok(lockedCard.includes(listingText), `Card omitted ${listingText}`);
+  }
+  for (const privateText of [
+    hidden.id, "Hidden discovery event", reference.id, "Private discovery venue",
+    "discovery-host@example.test", "2031-12-03",
+  ]) {
+    assert.ok(!outsiderHome.includes(privateText), `Homepage exposed ${privateText}`);
+  }
+  assert.ok((await (await page(eventPath, outsider)).text()).includes("This event is locked"));
+  assert.equal((await readEvent(listed, outsider, `/media/${banner.id}`)).status, 200);
+
+  for (const viewer of [member, host]) {
+    const card = listedCard(await home(viewer));
+    assert.ok(card && !card.includes("Locked"));
+  }
+  assert.equal((await expectJson(await readEvent(listed, member), 200)).rsvpStatus, "waitlisted");
+  assert.ok(!(await home(blocked)).includes(listed.id));
+  assert.equal((await readEvent(listed, blocked, `/media/${banner.id}`)).status, 404);
+
+  const account = await page("/account", outsider);
+  assert.equal(account.status, 200);
+  assert.ok((await account.text()).includes('href="/"'));
+  const outsiderKey = createHash("sha256").update(outsider.uid).digest("hex");
+  assert.equal((await listed.collection("participants").doc(outsiderKey).get()).exists, false);
+
+  await memberEntry.update({ membershipStatus: "canceled", rsvpStatus: "none" });
+  assert.ok(listedCard(await home(member))?.includes("Locked"));
+  await listed.update({ listed: false });
+  assert.ok(!(await home(outsider)).includes(listed.id));
+  assert.equal((await page(eventPath, outsider)).status, 404);
+});

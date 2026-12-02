@@ -74,7 +74,7 @@ With Next.js and both Firebase emulators running, sign in and find your test acc
 npm run approve:test-host -- <host-uid>
 ```
 
-Refresh your account page, open **Manage your events**, and create an event. Enter a date and time in your browser’s time zone or mark it TBA. Leave capacity blank for unlimited RSVPs. The event appears in **Your events**, with a link to **Manage guest invites**. Run `npm run test:host-events` to check approval, event ownership, retries, invite redemption, and RSVP.
+From the signed-in homepage, open **Your account**, then **Manage your events**, and create an event. Enter a date and time in your browser’s time zone or mark it TBA. Leave capacity blank for unlimited RSVPs. The event appears in **Your events**, with a link to **Manage guest invites**. Run `npm run test:host-events` to check approval, event ownership, retries, invite redemption, and RSVP.
 
 For a live pilot, the project owner provisions approval using trusted Firebase administration. Create a document named with the approved account’s Firebase UID in the `hostAccounts` Firestore collection. The document’s presence grants access to the host event list and creation. The application derives event ownership from that account’s verified session.
 
@@ -104,6 +104,12 @@ From `/host/events`, choose **List event** or **Hide event** on an event you own
 Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event or a different owner, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
 
 The server-side `readEventListings` function takes a verified session (or `null`) and an optional owner UID for profile-scoped results. It returns discoverable events as `{ eventId, name, banner?, hostDisplayName? }`. The banner uses the current event photo as `{ id, kind, alt }`, including its saved description. The host display name comes from the host account’s explicit `displayName` field when present. Signed-out viewers get an empty list, and active event blocks exclude the corresponding event. Run `npm run test:event-listings` with the Firestore emulator running to check the projection.
+
+## Signed-in discovery
+
+`GET /` shows the sign-in form to signed-out visitors and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
+
+With Next.js and the Auth, Firestore, and Storage emulators running, use `npm run test:host-event-media` to verify homepage eligibility, event navigation, and direct banner access.
 
 ## Host event details interface
 
