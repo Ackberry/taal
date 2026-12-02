@@ -27,7 +27,7 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export default function SignInForm({ returnPath = "/account" }: { returnPath?: string }) {
+export default function SignInForm({ returnPath }: { returnPath: string }) {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);

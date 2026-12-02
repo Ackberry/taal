@@ -3,7 +3,7 @@ import "server-only";
 import { getFirestore, type DocumentReference, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { EventImageStorage } from "@/lib/firebase/event-image-storage";
-import { canDiscoverEvent } from "./event-listings";
+import { canDiscoverEvent, projectEventListing, type EventListing } from "./event-listings";
 import { eventImageSummary, eventPhotoDocumentId, isEventImageId, type EventImageRecord, type EventImageSummary } from "./event-media-record";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import type { PrivateEventDetails } from "./event-details-input";
@@ -11,11 +11,13 @@ import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-
 
 type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
 
-type EventView = { name: string; photo?: EventImageSummary } & (
+type MemberEventView = { name: string; photo?: EventImageSummary } & (
   | { role: "host"; details: EventDetails }
   | { role: "guest"; rsvpStatus: "confirmed"; details: EventDetails }
   | { role: "guest"; rsvpStatus: "none" | "waitlisted" }
 );
+
+type EventView = MemberEventView | ({ role: "preview" } & EventListing);
 
 function eventDetails(event: EventRecord): EventDetails {
   return { startAt: event.startAt?.toDate().toISOString() ?? null, ...selectPrivateEventDetails(event) };
@@ -31,7 +33,7 @@ async function readEventContext(transaction: Transaction, eventRef: DocumentRefe
   };
 }
 
-function memberEventView(event: EventRecord, guest: EventParticipant | undefined, uid: string): EventView | null {
+function memberEventView(event: EventRecord, guest: EventParticipant | undefined, uid: string): MemberEventView | null {
   if (event.ownerUid === uid) return { name: event.name, role: "host", details: eventDetails(event) };
 
   if (!isActiveEventGuest(guest)) return null;
@@ -56,8 +58,12 @@ export async function readEventView(eventId: string, uid: string): Promise<Event
   const media = eventRef.collection("media");
   return db.runTransaction(async (transaction) => {
     const { event: record, guest } = await readEventContext(transaction, eventRef, uid);
-    const event = record && memberEventView(record, guest, uid);
-    if (!event) return null;
+    if (!record) return null;
+    const event = memberEventView(record, guest, uid);
+    if (!event) {
+      const listing = await projectEventListing(transaction, eventRef, record, guest);
+      return listing && { role: "preview", ...listing };
+    }
 
     if ("details" in event) {
       const images = (await transaction.get(media)).docs.map((doc) => doc.data() as EventImageRecord);

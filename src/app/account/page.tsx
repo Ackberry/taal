@@ -12,6 +12,7 @@ export default async function AccountPage() {
   return (
     <main className="page">
       <h1>You’re signed in</h1>
+      <p><Link href="/">Discover events</Link></p>
       {isHost && <p><Link href="/host/events">Manage your events</Link></p>}
       <SignOutButton />
     </main>
