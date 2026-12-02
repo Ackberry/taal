@@ -1,8 +1,10 @@
 import console from "node:console";
+import { randomUUID } from "node:crypto";
 import process from "node:process";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { isHostProfileId } from "../src/lib/events/host-profile-record.ts";
 
 const [uid] = process.argv.slice(2);
 if (!uid) {
@@ -16,7 +18,16 @@ const app = initializeApp({ projectId: "demo-taal" });
 
 try {
   await getAuth(app).getUser(uid);
-  await getFirestore(app).collection("hostAccounts").doc(uid).set({ approvedAt: FieldValue.serverTimestamp() });
+  const db = getFirestore(app);
+  const host = db.collection("hostAccounts").doc(uid);
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(host);
+    if (!snapshot.exists) {
+      transaction.create(host, { approvedAt: FieldValue.serverTimestamp(), profileId: randomUUID() });
+    } else if (!isHostProfileId(snapshot.get("profileId"))) {
+      transaction.update(host, { profileId: randomUUID() });
+    }
+  });
   console.log("Test host approved. Open http://localhost:3000/host/events.");
 } catch (error) {
   console.error("Couldn’t approve the test host. Check that both emulators are running and the user exists.", error.code);

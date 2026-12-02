@@ -17,6 +17,7 @@ export default async function AccountPage() {
       {host && (
         <>
           <p><Link href="/host/events">Manage your events</Link></p>
+          {host.profileId && <p><Link href={`/hosts/${host.profileId}`} prefetch={false}>View your host profile</Link></p>}
           <HostDisplayNameForm initialDisplayName={host.displayName} />
         </>
       )}
