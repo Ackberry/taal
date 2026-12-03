@@ -261,6 +261,47 @@ button:disabled {
   color: #402472;
 }
 
+.profile-announcements {
+  max-width: 42rem;
+  margin-block-end: 2rem;
+}
+
+.profile-announcements h2,
+.profile-announcement-list {
+  margin: 0;
+}
+
+.profile-announcements .button {
+  justify-self: start;
+}
+
+.profile-announcements .button[aria-disabled="true"] {
+  cursor: wait;
+}
+
+.profile-announcement-list {
+  padding: 0;
+  list-style: none;
+}
+
+.profile-announcement-list li {
+  padding: 1rem;
+  border: 1px solid #ded8e2;
+  border-radius: 0.75rem;
+  background: white;
+}
+
+.profile-announcement-list time {
+  color: #625a66;
+  font-size: 0.875rem;
+}
+
+.profile-announcement-list p {
+  margin-block-start: 0.375rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .event-listings {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));

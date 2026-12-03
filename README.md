@@ -92,7 +92,15 @@ Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid bo
 
 `GET /hosts/{profileId}` shows sign-in for visitors without a verified session and returns 404 to verified viewers when the ID has no approved host. The page shows the host’s display name, or **Host profile** until a name is set, and uses the shared discovery cards for that host’s listed events. Event blocks affect individual listings. A host can open their own profile from **Your account**. Host profile links on discovery cards and event previews use the opaque profile ID.
 
-The server checks the session on direct page and navigation-data requests. Profile content contains only the display name and the viewer’s eligible listings. The host’s account ID, sign-in email and phone, and private event fields stay server-side.
+The server checks the session on direct page and navigation-data requests. The profile shows its announcements newest first alongside the display name and the viewer’s eligible listings. Approved hosts can publish from the **Announcements** section of their own profile. The host’s account ID, sign-in email and phone, and private event fields stay server-side.
+
+### Host profile announcements API
+
+`GET /api/hosts/{profileId}/announcements` requires a verified session and a visible host profile. It returns `200 { announcements }` with posts ordered newest first, including an empty array for a profile with no posts. Event membership and RSVP status do not affect access.
+
+`POST /api/hosts/{profileId}/announcements` requires the app’s origin and the approved profile owner’s verified session. Send a JSON body containing only `{ text }`. Text can span multiple lines and must be nonblank and at most 2,000 characters after trimming. Success returns `201` with the saved post. Each post contains only `{ id, text, publishedAt }`, with `publishedAt` in ISO 8601 UTC format. Posts are scoped to the host profile.
+
+Errors contain `{ code, message }`. Both methods return `401 sign_in_required` for a missing or invalid session, `404 profile_unavailable` for an unavailable profile, and `503 announcements_unavailable` when the service is unavailable. Publishing can also return `404 profile_unavailable` for a different owner, `403 invalid_origin` for the wrong origin, `415 invalid_content_type` for a non-JSON request, or `400 invalid_input` for invalid JSON or text. Responses use `Cache-Control: no-store`. Run `npm run test:profile-announcements` with Next.js and the Auth and Firestore emulators running.
 
 ## Host event interface
 
