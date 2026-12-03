@@ -251,6 +251,7 @@ button:disabled {
 
 .discovery-header h1 {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .discovery-header a {
@@ -270,18 +271,21 @@ button:disabled {
 }
 
 .event-listing {
-  display: block;
-  height: 100%;
   border: 1px solid #ded8e2;
   border-radius: 0.75rem;
   background: white;
-  color: inherit;
-  text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-.event-listing:hover h2,
-.event-listing:focus-visible h2 {
+.event-listing-link {
+  display: block;
+  border-radius: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+
+.event-listing-link:hover h2,
+.event-listing-link:focus-visible h2 {
   text-decoration: underline;
 }
 
@@ -303,9 +307,21 @@ button:disabled {
   font-size: 1.125rem;
 }
 
-.event-listing-copy p {
+.event-listing-copy p,
+.event-listing-host p {
   margin: 0;
   color: #625a66;
+}
+
+.event-listing-host {
+  padding: 0 1rem 1rem;
+}
+
+.event-listing-host a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  color: #402472;
 }
 
 .event-media-image {

@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import SignInForm from "@/app/auth/sign-in-form";
 import EventMediaImage, { eventImageUrl } from "@/app/event-media-image";
+import ListedEventHost from "@/app/listed-event-host";
 import { getCurrentSession } from "@/lib/auth/session";
 import { readEventView } from "@/lib/events/event-access";
 import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
@@ -34,7 +35,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
     return (
       <main className="page event-page">
         <h1>{event.name}</h1>
-        {event.hostDisplayName && <p>Hosted by {event.hostDisplayName}</p>}
+        <ListedEventHost hostDisplayName={event.hostDisplayName} hostProfileId={event.hostProfileId} />
         <p>This event is locked. Ask the host for an invitation to join.</p>
         {event.banner && <div className="event-photo"><EventMediaImage eventId={eventId} image={event.banner} eager /></div>}
       </main>

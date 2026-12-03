@@ -397,12 +397,13 @@ test("signed-in discovery renders eligible cards and links to the viewer's event
   const [host, outsider, member, blocked] = await Promise.all(Array.from({ length: 4 }, () => signIn()));
   const [listed, hidden] = await Promise.all([createEvent(host, t), createEvent(host, t)]);
   const hostAccount = db.collection("hostAccounts").doc(host.uid);
+  const profileId = randomUUID();
   t.after(() => Promise.all([db.recursiveDelete(listed), hidden.delete(), hostAccount.delete()]));
   const [memberEntry, blockedEntry] = await Promise.all([
     addMember(listed, member, "waitlisted"), addMember(listed, blocked, "confirmed"),
   ]);
   await Promise.all([
-    hostAccount.create({ displayName: "Discovery Host", email: "discovery-host@example.test" }),
+    hostAccount.create({ profileId, displayName: "Discovery Host", email: "discovery-host@example.test" }),
     listed.update({
       listed: true,
       name: "Listed discovery event",
@@ -434,7 +435,8 @@ test("signed-in discovery renders eligible cards and links to the viewer's event
   }
 
   function listedCard(html) {
-    return html.match(new RegExp(`<a[^>]+href="${eventPath}"[^>]*>[\\s\\S]*?</a>`))?.[0];
+    return html.match(/<li class="event-listing">[\s\S]*?<\/li>/g)
+      ?.find((card) => card.includes(`href="${eventPath}"`));
   }
 
   const outsiderHome = await home(outsider);
@@ -442,6 +444,7 @@ test("signed-in discovery renders eligible cards and links to the viewer's event
   assert.ok(outsiderHome.includes('href="/account"'));
   const lockedCard = listedCard(outsiderHome);
   assert.ok(lockedCard);
+  assert.ok(lockedCard.includes(`href="/hosts/${profileId}"`));
   for (const listingText of ["Listed discovery event", "Discovery Host", "Locked", bannerPath]) {
     assert.ok(lockedCard.includes(listingText), `Card omitted ${listingText}`);
   }

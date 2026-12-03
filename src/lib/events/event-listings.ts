@@ -1,10 +1,11 @@
 import "server-only";
 
-import { getFirestore, type DocumentReference, type Transaction } from "firebase-admin/firestore";
+import { getFirestore, type DocumentReference, type Query, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { eventImageSummary, eventPhotoDocumentId, type EventImageRecord, type EventImageSummary } from "./event-media-record.ts";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
 import type { EventRecord } from "./event-record";
+import { isHostProfileId, readHostDisplayName } from "./host-profile-record.ts";
 
 type ListingViewer = { uid: string } | null;
 
@@ -13,7 +14,10 @@ export type EventListing = {
   name: string;
   banner?: EventImageSummary;
   hostDisplayName?: string;
+  hostProfileId?: string;
 };
+
+export type EventListingCard = { listing: EventListing; locked: boolean };
 
 export function canDiscoverEvent(event: EventRecord, participant: EventParticipant | undefined) {
   return event.listed === true && !participant?.blockedAt;
@@ -34,8 +38,10 @@ export async function projectEventListing(
   const listing: EventListing = { eventId: eventRef.id, name: event.name };
   const photo = photoSnapshot.data() as EventImageRecord | undefined;
   if (photo?.kind === "photo") listing.banner = eventImageSummary(photo);
-  const displayName: unknown = hostSnapshot.get("displayName");
-  if (typeof displayName === "string" && displayName.trim()) listing.hostDisplayName = displayName.trim();
+  const displayName = readHostDisplayName(hostSnapshot.get("displayName"));
+  if (displayName !== null) listing.hostDisplayName = displayName;
+  const profileId: unknown = hostSnapshot.get("profileId");
+  if (isHostProfileId(profileId)) listing.hostProfileId = profileId;
   return listing;
 }
 
@@ -47,24 +53,33 @@ export async function readEventListings(viewer: ListingViewer, ownerUid?: string
 export async function readEventListingCards(
   viewer: ListingViewer,
   ownerUid?: string,
-): Promise<{ listing: EventListing; locked: boolean }[]> {
+): Promise<EventListingCard[]> {
   if (!viewer) return [];
 
   const db = getFirestore(getFirebaseAdminApp());
   const listed = db.collection("events").where("listed", "==", true);
   const query = ownerUid === undefined ? listed : listed.where("ownerUid", "==", ownerUid);
-  const participantKey = eventAccountKey(viewer.uid);
 
-  return db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(query);
-    const cards = await Promise.all(snapshot.docs.map(async (doc) => {
-      const event = doc.data() as EventRecord;
-      const guestSnapshot = await transaction.get(doc.ref.collection("participants").doc(participantKey));
-      const guest = guestSnapshot.data() as EventParticipant | undefined;
-      const listing = await projectEventListing(transaction, doc.ref, event, guest);
-      if (!listing) return null;
-      return { listing, locked: event.ownerUid !== viewer.uid && !isActiveEventGuest(guest) };
-    }));
-    return cards.filter((card) => card !== null);
-  }, { readOnly: true });
+  return db.runTransaction(
+    (transaction) => projectEventListingCards(transaction, query, viewer.uid),
+    { readOnly: true },
+  );
+}
+
+export async function projectEventListingCards(
+  transaction: Transaction,
+  query: Query,
+  viewerUid: string,
+): Promise<EventListingCard[]> {
+  const participantKey = eventAccountKey(viewerUid);
+  const snapshot = await transaction.get(query);
+  const cards = await Promise.all(snapshot.docs.map(async (doc) => {
+    const event = doc.data() as EventRecord;
+    const guestSnapshot = await transaction.get(doc.ref.collection("participants").doc(participantKey));
+    const guest = guestSnapshot.data() as EventParticipant | undefined;
+    const listing = await projectEventListing(transaction, doc.ref, event, guest);
+    if (!listing) return null;
+    return { listing, locked: event.ownerUid !== viewerUid && !isActiveEventGuest(guest) };
+  }));
+  return cards.filter((card) => card !== null);
 }

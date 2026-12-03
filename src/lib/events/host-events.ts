@@ -35,10 +35,6 @@ export class HostEvents {
     this.events = db.collection("events");
   }
 
-  async isApproved(uid: string) {
-    return (await this.hosts.doc(uid).get()).exists;
-  }
-
   async list(uid: string) {
     return this.db.runTransaction(async (transaction) => {
       if (!(await transaction.get(this.hosts.doc(uid))).exists) {
