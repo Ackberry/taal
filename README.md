@@ -92,7 +92,7 @@ Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid bo
 
 `GET /hosts/{profileId}` shows sign-in for visitors without a verified session and returns 404 to verified viewers when the ID has no approved host. The page shows the host’s display name, or **Host profile** until a name is set, and uses the shared discovery cards for that host’s listed events. Event blocks affect individual listings. A host can open their own profile from **Your account**. Host profile links on discovery cards and event previews use the opaque profile ID.
 
-The server checks the session on direct page and navigation-data requests. Profile content contains only the display name and the viewer’s eligible listings. The host’s account ID, sign-in email and phone, and private event fields stay server-side.
+The server checks the session on direct page and navigation-data requests. The profile shows its announcements newest first alongside the display name and the viewer’s eligible listings. Approved hosts can publish from the **Announcements** section of their own profile. The host’s account ID, sign-in email and phone, and private event fields stay server-side.
 
 ### Host profile announcements API
 

@@ -106,3 +106,53 @@ test("direct reads enforce profile visibility and isolate each host’s persiste
   assert.equal((await requestAnnouncements(owner.profileId, guest, 404)).code, "profile_unavailable");
   assert.equal((await publish(owner.profileId, owner, { text: "Ambiguous profile" }, 404)).code, "profile_unavailable");
 });
+
+test("the profile shows published posts to verified viewers and offers the form only to its owner", async (t) => {
+  const owner = await createApprovedHost(t);
+  const [guest, otherHost] = await Promise.all([signIn(), createApprovedHost(t)]);
+  const event = db.collection("events").doc(`test-${randomUUID()}`);
+  t.after(() => event.delete());
+  await event.create({ ownerUid: owner.uid, listed: true, name: "Profile announcement test event", startAt: null });
+
+  function open(path, account, headers = {}) {
+    return fetch(appOrigin + path, { headers: { ...(account && { cookie: account.cookie }), ...headers } });
+  }
+
+  const path = `/hosts/${owner.profileId}`;
+  const startingPage = await open(path, owner);
+  assert.equal(startingPage.status, 200);
+  const startingHtml = await startingPage.text();
+  assert.match(startingHtml, /<label for="profile-announcement-text">New announcement<\/label>/);
+  assert.match(startingHtml, /<textarea[^>]*required[^>]*maxLength="2000"/i);
+  assert.match(startingHtml, /Publish announcement/);
+  assert.match(startingHtml, /No announcements yet/);
+
+  const first = await publish(owner.profileId, owner, { text: "Earlier profile-only news" }, 201);
+  const latest = await publish(owner.profileId, owner, { text: "Latest profile-only news\n<b>Plain text</b>" }, 201);
+  for (const viewer of [owner, guest, otherHost]) {
+    const profile = await open(path, viewer);
+    assert.equal(profile.status, 200);
+    assert.match(profile.headers.get("cache-control"), /no-store/);
+    const html = await profile.text();
+    assert.ok(html.includes(`<time dateTime="${latest.publishedAt}"`) || html.includes(`<time datetime="${latest.publishedAt}"`));
+    assert.match(html, /<p>Latest profile-only news\n&lt;b&gt;Plain text&lt;\/b&gt;<\/p>/);
+    assert.ok(html.indexOf(latest.text.split("\n")[0]) < html.indexOf(first.text));
+    assert.doesNotMatch(html, /No announcements yet/);
+    assert.equal(html.includes('id="profile-announcement-text"'), viewer === owner);
+  }
+
+  const navigation = await open(path, guest, { RSC: "1" });
+  assert.equal(navigation.status, 200);
+  assert.match(await navigation.text(), /Latest profile-only news/);
+  for (const headers of [{}, { RSC: "1" }]) {
+    const signedOut = await open(path, null, headers);
+    assert.equal(signedOut.status, 200);
+    assert.doesNotMatch(await signedOut.text(), /profile-only news|Publish announcement/);
+  }
+
+  for (const eventPath of [`/events/${event.id}`, `/api/events/${event.id}`]) {
+    const page = await open(eventPath, owner);
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(await page.text(), /profile-only news/);
+  }
+});
