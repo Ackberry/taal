@@ -94,6 +94,14 @@ Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid bo
 
 The server checks the session on direct page and navigation-data requests. Profile content contains only the display name and the viewer’s eligible listings. The host’s account ID, sign-in email and phone, and private event fields stay server-side.
 
+### Host profile announcements API
+
+`GET /api/hosts/{profileId}/announcements` requires a verified session and a visible host profile. It returns `200 { announcements }` with posts ordered newest first, including an empty array for a profile with no posts. Event membership and RSVP status do not affect access.
+
+`POST /api/hosts/{profileId}/announcements` requires the app’s origin and the approved profile owner’s verified session. Send a JSON body containing only `{ text }`. Text can span multiple lines and must be nonblank and at most 2,000 characters after trimming. Success returns `201` with the saved post. Each post contains only `{ id, text, publishedAt }`, with `publishedAt` in ISO 8601 UTC format. Posts are scoped to the host profile.
+
+Errors contain `{ code, message }`. Both methods return `401 sign_in_required` for a missing or invalid session, `404 profile_unavailable` for an unavailable profile, and `503 announcements_unavailable` when the service is unavailable. Publishing can also return `404 profile_unavailable` for a different owner, `403 invalid_origin` for the wrong origin, `415 invalid_content_type` for a non-JSON request, or `400 invalid_input` for invalid JSON or text. Responses use `Cache-Control: no-store`. Run `npm run test:profile-announcements` with Next.js and the Auth and Firestore emulators running.
+
 ## Host event interface
 
 The host event page is `/host/events`. It redirects signed-out visitors to sign-in and returns 404 to verified accounts without host approval. It lists only events owned by the signed-in host.
