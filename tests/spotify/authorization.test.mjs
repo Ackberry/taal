@@ -69,6 +69,17 @@ async function assertCallback(account, query, status) {
   assert.equal(response.headers.get("location"), appOrigin + "/host/events?spotify=" + status);
 }
 
+async function dashboard(account, outcome) {
+  const url = new URL("/host/events", appOrigin);
+  if (outcome) url.searchParams.set("spotify", outcome);
+  const response = await fetch(url, {
+    redirect: "manual",
+    headers: account ? { cookie: account.cookie } : {},
+  });
+  assert.equal(response.status, 200);
+  return response.text();
+}
+
 function redeem(code, accountId, profileStatus = 200) {
   return () => exchangeSpotifyCode(config, code, async (url, init) => {
     assert.equal(init.cache, "no-store");
@@ -107,6 +118,7 @@ test("HTTP routes require the initiating approved session and consume denied att
   const state = await begin(host);
   const callback = { state, error: "access_denied" };
   await assertCallback(null, callback, "sign_in_required");
+  assert.match(await dashboard(null, "sign_in_required"), /Sign in again, then restart the Spotify connection/);
   await assertCallback(guest, callback, "host_approval_required");
   await assertCallback(other, callback, "invalid_attempt");
 
@@ -126,6 +138,10 @@ test("HTTP routes require the initiating approved session and consume denied att
   await assertCallback(host, callback, "authorization_denied");
   await assertCallback(host, callback, "invalid_attempt");
   assert.equal((await host.connection.get()).exists, false);
+  const recovery = await dashboard(host, "authorization_denied");
+  assert.match(recovery, /Spotify access was declined/);
+  assert.match(recovery, />Connect Spotify<\/button>/);
+  assert.match(recovery, /Create a private event/);
 });
 
 test("expired attempts are rejected without contacting Spotify", async (t) => {
@@ -138,11 +154,18 @@ test("expired attempts are rejected without contacting Spotify", async (t) => {
 
 test("two hosts connect independently and an unsuccessful reconnect preserves the saved grant", async (t) => {
   const [first, second] = await Promise.all([fixture(t), fixture(t)]);
+  const disconnected = await dashboard(first, "connected");
+  assert.match(disconnected, /Spotify not connected/);
+  assert.match(disconnected, />Connect Spotify<\/button>/);
+
   const [firstState, secondState] = await Promise.all([begin(first), begin(second)]);
-  await Promise.all([
-    connections.complete(first.session, firstState, redeem("first", "spotify-first")),
-    connections.complete(second.session, secondState, redeem("second", "spotify-second")),
-  ]);
+  await connections.complete(first.session, firstState, redeem("first", "spotify-first"));
+  assert.match(await dashboard(second), /Spotify not connected/);
+  await connections.complete(second.session, secondState, redeem("second", "spotify-second"));
+  const rendered = await dashboard(first);
+  assert.match(rendered, />Spotify connected<\/p>/);
+  assert.match(rendered, />Reconnect Spotify<\/button>/);
+  assert.doesNotMatch(rendered, /access-first|refresh-first|spotify-first|spotify-second/);
   const firstGrant = (await first.connection.get()).data();
   const secondGrant = (await second.connection.get()).data();
   assert.equal(firstGrant.accountId, "spotify-first");
@@ -158,11 +181,15 @@ test("two hosts connect independently and an unsuccessful reconnect preserves th
   await assert.rejects(connections.complete(first.session, failedState, redeem("denied", "spotify-first", 403)),
     { code: "account_unavailable" });
   assert.deepEqual((await first.connection.get()).data(), firstGrant);
+  const recovery = await dashboard(first, "account_unavailable");
+  assert.match(recovery, /Use your allowlisted Spotify account/);
+  assert.match(recovery, />Reconnect Spotify<\/button>/);
 
   const reconnectState = await begin(first);
   await connections.complete(first.session, reconnectState, redeem("reconnect", "spotify-first"));
   assert.equal((await first.connection.get()).get("refreshToken"), "refresh-reconnect");
   assert.deepEqual((await second.connection.get()).data(), secondGrant);
+  assert.match(await dashboard(second), />Spotify connected<\/p>/);
 });
 
 test("callbacks cannot replay or overwrite a newer attempt after code exchange starts", async (t) => {

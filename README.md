@@ -80,6 +80,26 @@ For a live pilot, the project owner provisions approval using trusted Firebase a
 
 Before rolling out host profiles, add a different generated `profileId` to each existing approved host document that lacks one. Keep the stored ID when updating approval or changing the display name so existing profile URLs keep working. In the emulator, rerun `npm run approve:test-host -- <host-uid>` to fill in a missing ID while preserving the other host fields.
 
+## Connect Spotify as a host
+
+Open **Your account**, then **Manage your events**, and select **Connect Spotify**. Sign in to your allowlisted Spotify account and approve access. The dashboard shows the saved connection and offers **Reconnect Spotify**. If authorization fails, follow the recovery message and retry from the dashboard. You can create events before connecting.
+
+### Configure and verify the pilot
+
+1. In the Spotify Developer Dashboard, add each pilot host’s Spotify account to the app’s users list. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in the server environment.
+2. Register the exact callback URI, `<TAAL_APP_ORIGIN>/api/host/spotify/callback`. For local Spotify authorization, register `http://127.0.0.1:3000/api/host/spotify/callback`, set `TAAL_APP_ORIGIN=http://127.0.0.1:3000`, and open the dashboard on that same origin so the session cookie reaches the callback.
+3. In separate browser profiles, sign in as two different approved Taal hosts and authorize a different allowlisted Spotify account for each. Check that both dashboards show **Spotify connected**. Reconnect one host and confirm that the other stays connected. In a private Firebase Admin view, verify that each host’s `spotifyConnections` record has its own Spotify account ID and that the second host’s record is unchanged.
+
+[Spotify user allowlist](https://developer.spotify.com/documentation/web-api/concepts/quota-modes#adding-a-user-to-your-apps-allowlist) · [Spotify redirect URIs](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri)
+
+### Spotify connection API
+
+`POST /api/host/spotify` takes no body. It requires the app’s origin and an approved host’s verified session. Success returns `200 { authorizationUrl }`, which the dashboard opens in the same browser. Error responses contain `{ code, message }`. Expect `401 sign_in_required`, `403 invalid_origin` or `host_approval_required`, and `503 spotify_unavailable`.
+
+Spotify calls `GET /api/host/spotify/callback` with `state` and either `code` or `error`. State expires after ten minutes and belongs to the Taal session that started the flow. Starting again replaces the previous attempt. The callback normally returns `303` to `/host/events?spotify=<outcome>`. It returns `503` if the app origin is unavailable. The dashboard reads the saved connection from Firestore. It shows recovery text for `sign_in_required`, `invalid_attempt`, `authorization_denied`, `authorization_failed`, `account_unavailable`, and `spotify_unavailable`. A host whose session ended can sign in again and restart from the dashboard. Tokens stay on the server.
+
+Run `npm run test:spotify` with the Auth and Firestore emulators and Next.js running on the default local test origin. Start Next.js with `SPOTIFY_CLIENT_ID=test-client` and `SPOTIFY_CLIENT_SECRET=test-secret` for these tests. The suite simulates Spotify and checks session binding, dashboard visibility, and reconnect isolation.
+
 ## Host display name
 
 Approved hosts can set or update their **Host display name** under **Your account**. Listed event cards use the name saved here.

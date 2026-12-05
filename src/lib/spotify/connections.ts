@@ -41,6 +41,15 @@ export class SpotifyConnections {
     if (!host.exists) throw new SpotifyConnectionError("host_approval_required");
   }
 
+  async isConnected(session: VerifiedSession): Promise<boolean> {
+    const connection = this.db.collection("spotifyConnections").doc(session.uid);
+    return this.db.runTransaction(async (transaction) => {
+      await this.requireHost(transaction, session);
+      const [record] = await transaction.getAll(connection, { fieldMask: ["connectedAt"] });
+      return record.exists;
+    }, { readOnly: true });
+  }
+
   async begin(session: VerifiedSession): Promise<string> {
     const state = randomBytes(32).toString("base64url");
     const attempt = this.db.collection("spotifyAuthorizationAttempts").doc(session.uid);
