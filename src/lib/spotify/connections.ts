@@ -1,0 +1,105 @@
+import "server-only";
+
+import { createHash, randomBytes } from "node:crypto";
+import { getFirestore, Timestamp, type Transaction } from "firebase-admin/firestore";
+import type { VerifiedSession } from "../auth/session.ts";
+import { getFirebaseAdminApp } from "../firebase/admin.ts";
+import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
+import type { SpotifyGrant } from "./client.ts";
+
+const attemptLifetimeMs = 10 * 60 * 1_000;
+
+export class SpotifyConnectionError extends Error {
+  readonly code: "sign_in_required" | "host_approval_required" | "invalid_attempt";
+
+  constructor(code: SpotifyConnectionError["code"]) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function digestState(state: string): string {
+  return createHash("sha256").update(state).digest("hex");
+}
+
+export class SpotifyConnections {
+  private readonly db;
+
+  constructor(db = getFirestore(getFirebaseAdminApp())) {
+    this.db = db;
+  }
+
+  private async requireHost(transaction: Transaction, { uid, sessionKey }: VerifiedSession) {
+    const [session, host] = await transaction.getAll(
+      this.db.collection("authSessions").doc(sessionKey),
+      this.db.collection("hostAccounts").doc(uid),
+    );
+    const expiry: unknown = session.get("expiresAt");
+    if (!(expiry instanceof Timestamp) || expiry.toMillis() <= Date.now()) {
+      throw new SpotifyConnectionError("sign_in_required");
+    }
+    if (!host.exists) throw new SpotifyConnectionError("host_approval_required");
+  }
+
+  async begin(session: VerifiedSession): Promise<string> {
+    const state = randomBytes(32).toString("base64url");
+    const attempt = this.db.collection("spotifyAuthorizationAttempts").doc(session.uid);
+
+    await runFirestoreWriteTransaction(this.db, async (transaction) => {
+      await this.requireHost(transaction, session);
+      transaction.set(attempt, {
+        stateHash: digestState(state),
+        sessionKey: session.sessionKey,
+        expiresAt: Timestamp.fromMillis(Date.now() + attemptLifetimeMs),
+        claimed: false,
+      });
+    });
+
+    return state;
+  }
+
+  async complete(
+    session: VerifiedSession,
+    state: string,
+    redeem: (() => Promise<SpotifyGrant>) | null,
+  ): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(state)) throw new SpotifyConnectionError("invalid_attempt");
+    const stateHash = digestState(state);
+    const attempt = this.db.collection("spotifyAuthorizationAttempts").doc(session.uid);
+    const connection = this.db.collection("spotifyConnections").doc(session.uid);
+
+    const requireAttempt = async (transaction: Transaction, claimed: boolean) => {
+      await this.requireHost(transaction, session);
+      const record = await transaction.get(attempt);
+      const expiry: unknown = record.get("expiresAt");
+      if (record.get("stateHash") !== stateHash || record.get("sessionKey") !== session.sessionKey ||
+          record.get("claimed") !== claimed || !(expiry instanceof Timestamp) || expiry.toMillis() <= Date.now()) {
+        throw new SpotifyConnectionError("invalid_attempt");
+      }
+    };
+
+    await runFirestoreWriteTransaction(this.db, async (transaction) => {
+      await requireAttempt(transaction, false);
+      if (redeem) {
+        transaction.update(attempt, { claimed: true });
+      } else {
+        transaction.delete(attempt);
+      }
+    });
+
+    if (!redeem) return;
+
+    // Only the callback that claims this attempt exchanges the code. Spotify I/O
+    // stays outside Firestore's retryable transactions.
+    const grant = await redeem();
+    await runFirestoreWriteTransaction(this.db, async (transaction) => {
+      await requireAttempt(transaction, true);
+      transaction.set(connection, {
+        ...grant,
+        accessTokenExpiresAt: Timestamp.fromMillis(grant.accessTokenExpiresAt),
+        connectedAt: Timestamp.now(),
+      });
+      transaction.delete(attempt);
+    });
+  }
+}
