@@ -86,6 +86,8 @@ Open **Your account**, then **Manage your events**, and select **Connect Spotify
 
 Taal requests permission to find owned playlists, including private and collaborative playlists, and to manage public and private playlists for later track approvals. If you connected before Taal requested those permissions, use **Reconnect Spotify** to grant them.
 
+Under **Your events**, open **Manage Spotify playlist**, choose a playlist you own, and select **Save playlist**. Open the same page again to see the linked playlist or replace it. If Spotify needs to be reconnected, use **Manage Spotify connection** to return to the account controls.
+
 ### Configure and verify the pilot
 
 1. In the Spotify Developer Dashboard, add each pilot host’s Spotify account to the app’s users list. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in the server environment.

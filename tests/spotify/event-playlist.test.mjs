@@ -137,6 +137,7 @@ test("saving an owned playlist persists the selection and keeps guest responses 
   assert.deepEqual((await event.get()).get("spotifyPlaylist"), { ...choice, accountId });
   assert.equal((await event.collection("auditEntries").get()).size, 1);
   assert.deepEqual(await service.read(event.id, session), {
+    eventName: "Playlist event",
     savedPlaylist: choice,
     choices: { playlists: [choice], nextOffset: null },
     warning: null,
@@ -171,6 +172,7 @@ test("an unavailable saved playlist remains visible while the owner can choose a
     return new globalThis.Response(null, { status: 404 });
   }));
   assert.deepEqual(await service.read(event.id, session), {
+    eventName: "Playlist event",
     savedPlaylist: original,
     choices: { playlists: [choice], nextOffset: null },
     warning: "playlist_unavailable",
@@ -178,6 +180,33 @@ test("an unavailable saved playlist remains visible while the owner can choose a
   await assert.rejects(service.save(event.id, session, original.id), { code: "playlist_unavailable" });
   assert.deepEqual((await event.get()).get("spotifyPlaylist"), { ...original, accountId });
   assert.deepEqual(await service.save(event.id, session, choice.id), choice);
+});
+
+test("the dashboard links to an owner-only picker that shows the saved playlist when disconnected", async (t) => {
+  const { owner, connection, event } = await fixture(t);
+  const guest = await signIn();
+  const path = `/host/events/${event.id}/spotify-playlist`;
+  await event.update({ spotifyPlaylist: { ...original, accountId } });
+  await connection.delete();
+
+  const dashboard = await fetch(appOrigin + "/host/events", { headers: { cookie: owner.cookie } });
+  assert.equal(dashboard.status, 200);
+  const dashboardHtml = await dashboard.text();
+  assert.ok(dashboardHtml.includes(`href="${path}"`));
+  assert.match(dashboardHtml, /Manage Spotify playlist for Playlist event/);
+
+  const picker = await fetch(appOrigin + path, { headers: { cookie: owner.cookie } });
+  assert.equal(picker.status, 200);
+  const pickerHtml = await picker.text();
+  assert.match(pickerHtml, /Linked playlist/);
+  assert.match(pickerHtml, /Original playlist/);
+  assert.match(pickerHtml, /Connect or reconnect Spotify to choose a playlist/);
+  assert.match(pickerHtml, /href="\/host\/events#host-spotify-title"/);
+  assert.doesNotMatch(pickerHtml, /spotify-stable-account|spotify-access|spotify-refresh/);
+
+  const guestPicker = await fetch(appOrigin + path, { headers: { cookie: guest.cookie } });
+  assert.equal(guestPicker.status, 404);
+  assert.doesNotMatch(await guestPicker.text(), /Original playlist/);
 });
 
 test("saving rechecks ownership, approval, session and Spotify connection after the Spotify read", async (t) => {

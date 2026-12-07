@@ -70,11 +70,11 @@ export class HostEventPlaylist {
         await this.requireOwnedEvent(transaction, ref, session);
         await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
       }, { readOnly: true });
-      return { savedPlaylist, choices, warning };
+      return { eventName: event.name, savedPlaylist, choices, warning };
     } catch (error) {
       if (!(error instanceof SpotifyPlaylistError)) throw error;
       await this.db.runTransaction((transaction) => this.requireOwnedEvent(transaction, ref, session), { readOnly: true });
-      return { savedPlaylist, choices: null, warning: error.code };
+      return { eventName: event.name, savedPlaylist, choices: null, warning: error.code };
     }
   }
 

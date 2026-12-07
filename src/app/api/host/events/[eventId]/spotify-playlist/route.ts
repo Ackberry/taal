@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentSession, type VerifiedSession } from "@/lib/auth/session";
+import { spotifyPlaylistFailures, spotifyPlaylistWarning } from "@/lib/events/event-playlist-feedback";
 import { EventPlaylistUnavailable, HostEventPlaylist } from "@/lib/events/host-event-playlist";
 import { checkSameOrigin, getAppOrigin } from "@/lib/http/same-origin";
 import { getSpotifyConfig, SpotifyPlaylistError } from "@/lib/spotify/client";
@@ -11,18 +12,12 @@ export const runtime = "nodejs";
 type PlaylistRoute = RouteContext<"/api/host/events/[eventId]/spotify-playlist">;
 const headers = { "Cache-Control": "no-store" };
 
-const spotifyFailures = {
-  spotify_reconnect_required: { status: 409, message: "Connect or reconnect Spotify from your host dashboard." },
-  playlist_unavailable: { status: 409, message: "This playlist is unavailable. Choose another playlist you own." },
-  spotify_unavailable: { status: 503, message: "Spotify playlists are temporarily unavailable. Try again." },
-} satisfies Record<SpotifyPlaylistError["code"], { status: number; message: string }>;
-
 function playlistError(status: number, code: string, message: string) {
   return NextResponse.json({ code, message }, { status, headers });
 }
 
 function spotifyError(code: SpotifyPlaylistError["code"]) {
-  const { status, message } = spotifyFailures[code];
+  const { status, message } = spotifyPlaylistFailures[code];
   return playlistError(status, code, message);
 }
 
@@ -69,7 +64,7 @@ export async function GET(request: Request, { params }: PlaylistRoute) {
     return NextResponse.json({
       savedPlaylist,
       choices,
-      warning: warning ? { code: warning, message: spotifyFailures[warning].message } : null,
+      warning: spotifyPlaylistWarning(warning),
     }, { headers });
   });
 }

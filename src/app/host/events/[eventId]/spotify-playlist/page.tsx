@@ -1,0 +1,42 @@
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { getCurrentSession } from "@/lib/auth/session";
+import { spotifyPlaylistWarning } from "@/lib/events/event-playlist-feedback";
+import { EventPlaylistUnavailable, HostEventPlaylist } from "@/lib/events/host-event-playlist";
+import { getAppOrigin } from "@/lib/http/same-origin";
+import { getSpotifyConfig } from "@/lib/spotify/client";
+import { SpotifyConnectionError } from "@/lib/spotify/connections";
+import SpotifyPlaylistPicker from "./spotify-playlist-picker";
+
+export const runtime = "nodejs";
+
+export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/events/[eventId]/spotify-playlist">) {
+  const session = await getCurrentSession();
+  if (!session) redirect("/");
+
+  const { eventId } = await params;
+  const origin = getAppOrigin();
+  const config = origin ? getSpotifyConfig(origin) : null;
+  const { eventName, savedPlaylist, choices, warning } = await new HostEventPlaylist(config)
+    .read(eventId, session)
+    .catch((error: unknown) => {
+      if (error instanceof EventPlaylistUnavailable) notFound();
+      if (error instanceof SpotifyConnectionError) {
+        if (error.code === "sign_in_required") redirect("/");
+        if (error.code === "host_approval_required") notFound();
+      }
+      throw error;
+    });
+
+  return (
+    <main className="page invite-page host-events-page">
+      <nav className="invite-actions" aria-label="Event navigation">
+        <Link href="/host/events">Back to host events</Link>
+        <Link href={`/events/${eventId}`}>View event</Link>
+      </nav>
+      <h1>Spotify playlist</h1>
+      <p className="invite-event-name">{eventName}</p>
+      <SpotifyPlaylistPicker eventId={eventId} initial={{ savedPlaylist, choices, warning: spotifyPlaylistWarning(warning) }} />
+    </main>
+  );
+}
