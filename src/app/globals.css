@@ -195,6 +195,10 @@ button:disabled {
   margin-top: 2rem;
 }
 
+.host-events-page .host-spotify-panel {
+  margin-block: 1rem;
+}
+
 .host-events-page a {
   width: fit-content;
   color: #402472;
