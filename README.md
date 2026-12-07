@@ -84,6 +84,8 @@ Before rolling out host profiles, add a different generated `profileId` to each 
 
 Open **Your account**, then **Manage your events**, and select **Connect Spotify**. Sign in to your allowlisted Spotify account and approve access. The dashboard shows the saved connection and offers **Reconnect Spotify**. If authorization fails, follow the recovery message and retry from the dashboard. You can create events before connecting.
 
+Taal requests permission to find owned playlists, including private and collaborative playlists, and to manage public and private playlists for later track approvals. If you connected before Taal requested those permissions, use **Reconnect Spotify** to grant them.
+
 ### Configure and verify the pilot
 
 1. In the Spotify Developer Dashboard, add each pilot host’s Spotify account to the app’s users list. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in the server environment.

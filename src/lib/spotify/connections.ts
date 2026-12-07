@@ -1,13 +1,36 @@
 import "server-only";
 
-import { createHash, randomBytes } from "node:crypto";
-import { getFirestore, Timestamp, type Transaction } from "firebase-admin/firestore";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { getFirestore, Timestamp, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
 import type { VerifiedSession } from "../auth/session.ts";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
-import type { SpotifyGrant } from "./client.ts";
+import { hasPlaylistScopes, refreshSpotifyTokens, SpotifyPlaylistError, type SpotifyConfig, type SpotifyGrant } from "./client.ts";
 
 const attemptLifetimeMs = 10 * 60 * 1_000;
+const tokenRefreshMarginMs = 30_000;
+
+export type SpotifyPlaylistAccess = Pick<SpotifyGrant, "accountId" | "accessToken"> & { connectionId: string };
+
+function readPlaylistGrant(record: DocumentSnapshot): SpotifyGrant & { connectionId: string } {
+  const data = record.data();
+  if (typeof data?.accountId !== "string" || !data.accountId ||
+      typeof data.connectionId !== "string" || !data.connectionId ||
+      typeof data.accessToken !== "string" || !data.accessToken ||
+      typeof data.refreshToken !== "string" || !data.refreshToken ||
+      !(data.accessTokenExpiresAt instanceof Timestamp) || !hasPlaylistScopes(data.scopes)) {
+    throw new SpotifyPlaylistError("spotify_reconnect_required");
+  }
+
+  return {
+    accountId: data.accountId,
+    connectionId: data.connectionId,
+    accessToken: data.accessToken,
+    refreshToken: data.refreshToken,
+    accessTokenExpiresAt: data.accessTokenExpiresAt.toMillis(),
+    scopes: data.scopes,
+  };
+}
 
 export class SpotifyConnectionError extends Error {
   readonly code: "sign_in_required" | "host_approval_required" | "invalid_attempt";
@@ -48,6 +71,46 @@ export class SpotifyConnections {
       const [record] = await transaction.getAll(connection, { fieldMask: ["connectedAt"] });
       return record.exists;
     }, { readOnly: true });
+  }
+
+  async getPlaylistAccess(
+    session: VerifiedSession,
+    config: SpotifyConfig,
+    send: typeof fetch = fetch,
+  ): Promise<SpotifyPlaylistAccess> {
+    const connection = this.db.collection("spotifyConnections").doc(session.uid);
+    const record = await this.db.runTransaction(async (transaction) => {
+      await this.requireHost(transaction, session);
+      return transaction.get(connection);
+    }, { readOnly: true });
+    const grant = readPlaylistGrant(record);
+    const { accountId, connectionId, accessToken } = grant;
+    if (grant.accessTokenExpiresAt > Date.now() + tokenRefreshMarginMs) {
+      return { accountId, connectionId, accessToken };
+    }
+
+    // A refresh can run during another refresh or reconnect. Only update the
+    // record we read, and reuse a newer token for the same authorization.
+    const refreshed = await refreshSpotifyTokens(config, grant, send).catch((error: unknown) => {
+      if (error instanceof SpotifyPlaylistError && error.code === "spotify_reconnect_required") return error;
+      throw error;
+    });
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
+      await this.requireHost(transaction, session);
+      const current = await transaction.get(connection);
+      const currentGrant = readPlaylistGrant(current);
+      if (currentGrant.connectionId !== connectionId) throw new SpotifyPlaylistError("spotify_unavailable");
+      if (!record.updateTime || !current.updateTime?.isEqual(record.updateTime)) {
+        if (currentGrant.accessTokenExpiresAt <= Date.now()) throw new SpotifyPlaylistError("spotify_unavailable");
+        return { accountId, connectionId, accessToken: currentGrant.accessToken };
+      }
+      if (refreshed instanceof SpotifyPlaylistError) throw refreshed;
+      transaction.update(connection, {
+        ...refreshed,
+        accessTokenExpiresAt: Timestamp.fromMillis(refreshed.accessTokenExpiresAt),
+      });
+      return { accountId, connectionId, accessToken: refreshed.accessToken };
+    });
   }
 
   async begin(session: VerifiedSession): Promise<string> {
@@ -101,10 +164,12 @@ export class SpotifyConnections {
     // Only the callback that claims this attempt exchanges the code. Spotify I/O
     // stays outside Firestore's retryable transactions.
     const grant = await redeem();
+    const connectionId = randomUUID();
     await runFirestoreWriteTransaction(this.db, async (transaction) => {
       await requireAttempt(transaction, true);
       transaction.set(connection, {
         ...grant,
+        connectionId,
         accessTokenExpiresAt: Timestamp.fromMillis(grant.accessTokenExpiresAt),
         connectedAt: Timestamp.now(),
       });
