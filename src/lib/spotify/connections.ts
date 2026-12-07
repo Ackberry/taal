@@ -52,7 +52,7 @@ export class SpotifyConnections {
     this.db = db;
   }
 
-  private async requireHost(transaction: Transaction, { uid, sessionKey }: VerifiedSession) {
+  async requireHost(transaction: Transaction, { uid, sessionKey }: VerifiedSession) {
     const [session, host] = await transaction.getAll(
       this.db.collection("authSessions").doc(sessionKey),
       this.db.collection("hostAccounts").doc(uid),
@@ -62,6 +62,19 @@ export class SpotifyConnections {
       throw new SpotifyConnectionError("sign_in_required");
     }
     if (!host.exists) throw new SpotifyConnectionError("host_approval_required");
+  }
+
+  async assertPlaylistAccessCurrent(
+    transaction: Transaction,
+    uid: string,
+    { accountId, connectionId }: SpotifyPlaylistAccess,
+  ): Promise<void> {
+    const [record] = await transaction.getAll(this.db.collection("spotifyConnections").doc(uid), {
+      fieldMask: ["accountId", "connectionId"],
+    });
+    if (record.get("connectionId") !== connectionId || record.get("accountId") !== accountId) {
+      throw new SpotifyPlaylistError("spotify_unavailable");
+    }
   }
 
   async isConnected(session: VerifiedSession): Promise<boolean> {

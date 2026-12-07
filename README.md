@@ -100,7 +100,17 @@ Taal requests permission to find owned playlists, including private and collabor
 
 Spotify calls `GET /api/host/spotify/callback` with `state` and either `code` or `error`. State expires after ten minutes and belongs to the Taal session that started the flow. Starting again replaces the previous attempt. The callback normally returns `303` to `/host/events?spotify=<outcome>`. It returns `503` if the app origin is unavailable. The dashboard reads the saved connection from Firestore. It shows recovery text for `sign_in_required`, `invalid_attempt`, `authorization_denied`, `authorization_failed`, `account_unavailable`, and `spotify_unavailable`. A host whose session ended can sign in again and restart from the dashboard. Tokens stay on the server.
 
-Run `npm run test:spotify` with the Auth and Firestore emulators and Next.js running on the default local test origin. Start Next.js with `SPOTIFY_CLIENT_ID=test-client` and `SPOTIFY_CLIENT_SECRET=test-secret` for these tests. The suite simulates Spotify and checks session binding, dashboard visibility, and reconnect isolation.
+Run `npm run test:spotify` with the Auth and Firestore emulators and Next.js running on the default local test origin. Start Next.js with `SPOTIFY_CLIENT_ID=test-client` and `SPOTIFY_CLIENT_SECRET=test-secret` for these tests. The suite simulates Spotify and checks session binding, reconnect isolation, playlist saves, and guest visibility.
+
+### Event playlist API
+
+`GET /api/host/events/{eventId}/spotify-playlist` requires the event owner’s verified session and current host approval. Pass `offset` from the previous page’s `nextOffset`, or omit it to start at the first page. Success returns `200 { savedPlaylist, choices, warning }`. The saved selection is `{ id, name }` or `null`. Choices are `{ playlists: [{ id, name }], nextOffset }`, where `nextOffset` is a number or `null`. A page can contain no owned playlists and still have a next page.
+
+A Spotify failure still returns the saved selection. When choices cannot load, `choices` is `null` and `warning` contains `{ code, message }` with `spotify_reconnect_required` or `spotify_unavailable`. On the first page, `playlist_unavailable` warns that the saved playlist is no longer available to the connected account. The host can still choose a replacement from the returned choices. When there is no warning, `warning` is `null`.
+
+`PATCH /api/host/events/{eventId}/spotify-playlist` requires the same session and approval, the app’s origin, and a JSON body containing only `{ playlistId }`. Taal verifies ownership in Spotify and returns `200 { savedPlaylist: { id, name } }` after saving to the event. A failed save preserves the current selection. Saving uses Spotify reads and writes the selection only to Firestore. Guest listings and event responses omit the selection.
+
+Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 host_approval_required` or `invalid_origin`, `404 event_unavailable` for a missing event or a non-owner, and `415 invalid_content_type`. Saves can return `409 spotify_reconnect_required` or `playlist_unavailable`, and either operation can return `503 events_unavailable` during a server failure. A save can also return `503 spotify_unavailable` for a temporary Spotify failure or a concurrent reconnect. All responses use `Cache-Control: no-store`.
 
 ## Host display name
 

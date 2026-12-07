@@ -7,7 +7,11 @@ const apiOrigin = "https://api.spotify.com";
 const playlistListPath = "/v1/me/playlists";
 const maxPlaylistOffset = 100_000;
 
-type PlaylistSummary = { id: string; name: string };
+export type PlaylistSummary = { id: string; name: string };
+
+export function isSpotifyPlaylistOffset(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0 && value <= maxPlaylistOffset;
+}
 
 export function isSpotifyPlaylistId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9]{1,64}$/.test(value);
@@ -56,7 +60,7 @@ function readNextOffset(next: unknown, offset: number): number | null {
   const value = url?.searchParams.get("offset");
   const nextOffset = value && /^\d+$/.test(value) ? Number(value) : NaN;
   if (url?.origin !== apiOrigin || url.pathname !== playlistListPath ||
-      !Number.isSafeInteger(nextOffset) || nextOffset <= offset || nextOffset > maxPlaylistOffset) {
+      !isSpotifyPlaylistOffset(nextOffset) || nextOffset <= offset) {
     throw new SpotifyPlaylistError("spotify_unavailable");
   }
   return nextOffset;
@@ -67,7 +71,7 @@ export async function listOwnedSpotifyPlaylists(
   offset = 0,
   send: typeof fetch = fetch,
 ): Promise<{ playlists: PlaylistSummary[]; nextOffset: number | null }> {
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > maxPlaylistOffset) {
+  if (!isSpotifyPlaylistOffset(offset)) {
     throw new RangeError("Invalid Spotify playlist offset");
   }
 
