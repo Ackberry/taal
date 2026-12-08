@@ -22,6 +22,12 @@ const config = {
   clientSecret: "test-secret",
   redirectUri: appOrigin + path + "/callback",
 };
+const playlistScopes = [
+  "playlist-read-private",
+  "playlist-read-collaborative",
+  "playlist-modify-private",
+  "playlist-modify-public",
+];
 
 async function fixture(t, approved = true) {
   const account = await signIn();
@@ -54,6 +60,7 @@ async function begin(account) {
   assert.equal(url.searchParams.get("response_type"), "code");
   assert.equal(url.searchParams.get("redirect_uri"), config.redirectUri);
   assert.equal(url.searchParams.get("client_id"), config.clientId);
+  assert.deepEqual(url.searchParams.get("scope").split(" "), playlistScopes);
   assert.equal(url.searchParams.has("client_secret"), false);
   return url.searchParams.get("state");
 }
@@ -80,7 +87,7 @@ async function dashboard(account, outcome) {
   return response.text();
 }
 
-function redeem(code, accountId, profileStatus = 200) {
+function redeem(code, accountId, profileStatus = 200, scopes = playlistScopes) {
   return () => exchangeSpotifyCode(config, code, async (url, init) => {
     assert.equal(init.cache, "no-store");
     assert.equal(init.redirect, "error");
@@ -97,6 +104,7 @@ function redeem(code, accountId, profileStatus = 200) {
         access_token: "access-" + code,
         refresh_token: "refresh-" + code,
         expires_in: 3_600,
+        scope: scopes.join(" "),
       });
     }
 
@@ -169,6 +177,7 @@ test("two hosts connect independently and an unsuccessful reconnect preserves th
   const firstGrant = (await first.connection.get()).data();
   const secondGrant = (await second.connection.get()).data();
   assert.equal(firstGrant.accountId, "spotify-first");
+  assert.deepEqual(firstGrant.scopes, playlistScopes);
   assert.equal(secondGrant.accountId, "spotify-second");
 
   const clientRead = await fetch(
@@ -185,11 +194,103 @@ test("two hosts connect independently and an unsuccessful reconnect preserves th
   assert.match(recovery, /Use your allowlisted Spotify account/);
   assert.match(recovery, />Reconnect Spotify<\/button>/);
 
+  const partialState = await begin(first);
+  await assert.rejects(
+    connections.complete(first.session, partialState, redeem("partial", "spotify-first", 200, ["playlist-read-private"])),
+    { code: "authorization_failed" },
+  );
+  assert.deepEqual((await first.connection.get()).data(), firstGrant);
+
   const reconnectState = await begin(first);
   await connections.complete(first.session, reconnectState, redeem("reconnect", "spotify-first"));
   assert.equal((await first.connection.get()).get("refreshToken"), "refresh-reconnect");
   assert.deepEqual((await second.connection.get()).data(), secondGrant);
   assert.match(await dashboard(second), />Spotify connected<\/p>/);
+});
+
+test("playlist access requires a scoped connection and refreshes expired tokens on the server", async (t) => {
+  const host = await fixture(t);
+  const noRequest = () => assert.fail("Spotify request was unexpected");
+  await host.connection.set({ accountId: "spotify-host", accessToken: "legacy", connectedAt: Timestamp.now() });
+  await assert.rejects(connections.getPlaylistAccess(host.session, config, noRequest),
+    { code: "spotify_reconnect_required" });
+
+  const state = await begin(host);
+  await connections.complete(host.session, state, redeem("original", "spotify-host"));
+  const original = await connections.getPlaylistAccess(host.session, config, noRequest);
+  assert.deepEqual(original, {
+    accountId: "spotify-host",
+    connectionId: (await host.connection.get()).get("connectionId"),
+    accessToken: "access-original",
+  });
+
+  await host.connection.update({ accessTokenExpiresAt: Timestamp.fromMillis(Date.now() - 1_000) });
+  const invalidGrant = async () => globalThis.Response.json({ error: "invalid_grant" }, { status: 400 });
+  await assert.rejects(connections.getPlaylistAccess(host.session, config, invalidGrant),
+    { code: "spotify_reconnect_required" });
+  assert.equal((await host.connection.get()).get("refreshToken"), "refresh-original");
+
+  const refreshed = await connections.getPlaylistAccess(host.session, config, async (url, init) => {
+    assert.equal(String(url), "https://accounts.spotify.com/api/token");
+    assert.equal(init.method, "POST");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.redirect, "error");
+    assert.deepEqual(Object.fromEntries(init.body), { grant_type: "refresh_token", refresh_token: "refresh-original" });
+    return globalThis.Response.json({ access_token: "access-refreshed", expires_in: 3_600, token_type: "Bearer" });
+  });
+  assert.deepEqual(refreshed, { ...original, accessToken: "access-refreshed" });
+  const updated = await host.connection.get();
+  assert.equal(updated.get("refreshToken"), "refresh-original");
+  assert.deepEqual(updated.get("scopes"), playlistScopes);
+  assert.ok(updated.get("accessTokenExpiresAt").toMillis() > Date.now());
+  assert.deepEqual(await connections.getPlaylistAccess(host.session, config, noRequest), refreshed);
+});
+
+test("an in-flight refresh cannot overwrite a reconnect", async (t) => {
+  const host = await fixture(t);
+  const state = await begin(host);
+  await connections.complete(host.session, state, redeem("original", "spotify-host"));
+  await host.connection.update({ accessTokenExpiresAt: Timestamp.fromMillis(Date.now() - 1_000) });
+  const originalId = (await host.connection.get()).get("connectionId");
+
+  await assert.rejects(connections.getPlaylistAccess(host.session, config, async () => {
+    const nextState = await begin(host);
+    await connections.complete(host.session, nextState, redeem("reconnected", "spotify-other"));
+    return globalThis.Response.json({
+      access_token: "access-stale",
+      refresh_token: "refresh-stale",
+      expires_in: 3_600,
+      token_type: "Bearer",
+    });
+  }), { code: "spotify_unavailable" });
+
+  const record = await host.connection.get();
+  assert.notEqual(record.get("connectionId"), originalId);
+  assert.equal(record.get("accountId"), "spotify-other");
+  assert.equal(record.get("accessToken"), "access-reconnected");
+  assert.equal(record.get("refreshToken"), "refresh-reconnected");
+});
+
+test("a refresh rejected by Spotify can use a token already saved by a concurrent refresh", async (t) => {
+  const host = await fixture(t);
+  const state = await begin(host);
+  await connections.complete(host.session, state, redeem("original", "spotify-host"));
+  await host.connection.update({ accessTokenExpiresAt: Timestamp.fromMillis(Date.now() - 1_000) });
+
+  const access = await connections.getPlaylistAccess(host.session, config, async () => {
+    await connections.getPlaylistAccess(host.session, config, async () => globalThis.Response.json({
+      access_token: "access-rotated",
+      refresh_token: "refresh-rotated",
+      expires_in: 3_600,
+      token_type: "Bearer",
+    }));
+    return globalThis.Response.json({ error: "invalid_grant" }, { status: 400 });
+  });
+
+  const record = await host.connection.get();
+  assert.equal(access.connectionId, record.get("connectionId"));
+  assert.equal(access.accessToken, "access-rotated");
+  assert.equal(record.get("refreshToken"), "refresh-rotated");
 });
 
 test("callbacks cannot replay or overwrite a newer attempt after code exchange starts", async (t) => {

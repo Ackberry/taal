@@ -21,6 +21,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -50,6 +51,7 @@ h1 {
 }
 
 input,
+select,
 textarea,
 .button,
 .text-button {
@@ -59,11 +61,16 @@ textarea,
 }
 
 input,
+select,
 textarea {
   width: 100%;
   border: 1px solid #7b747e;
   color: inherit;
   background: white;
+}
+
+select {
+  min-width: 0;
 }
 
 textarea {
@@ -93,9 +100,17 @@ textarea {
   text-decoration: underline;
 }
 
+button:disabled,
+.spotify-playlist-picker button[aria-disabled="true"] {
+  opacity: 0.65;
+}
+
 button:disabled {
   cursor: wait;
-  opacity: 0.65;
+}
+
+.spotify-playlist-picker button[aria-disabled="true"] {
+  cursor: default;
 }
 
 .option-divider {
