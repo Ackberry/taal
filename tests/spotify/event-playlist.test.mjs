@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { readEventListings } from "../../src/lib/events/event-listings.ts";
-import { EventPlaylistUnavailable, HostEventPlaylist } from "../../src/lib/events/host-event-playlist.ts";
+import { readEventTracklist } from "../../src/lib/events/event-tracklist.ts";
+import {
+  EventPlaylistUnavailable,
+  EventTracklistChanged,
+  HostEventPlaylist,
+} from "../../src/lib/events/host-event-playlist.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { appOrigin, signIn } from "../events/emulator-session.mjs";
 
@@ -58,6 +63,29 @@ function spotify(read) {
 function owns(playlist) {
   return { ...playlist, owner: { id: userId }, items: { total: 5 } };
 }
+
+function trackPage(tracks, next = null) {
+  return globalThis.Response.json({
+    items: tracks.map(({ id, name, artists }) => ({
+      item: { type: "track", id, name, artists: artists.map((name) => ({ name })) },
+    })),
+    next,
+  });
+}
+
+function syncService(readItems) {
+  return new HostEventPlaylist(config, db, spotify((url) => {
+    const [, , , id, resource] = url.pathname.split("/");
+    const playlist = [original, choice].find((playlist) => playlist.id === id);
+    assert.ok(playlist, url.pathname);
+    return resource === "items"
+      ? readItems(id, Number(url.searchParams.get("offset")))
+      : globalThis.Response.json({ ...owns(playlist), snapshot_id: "snapshot" });
+  }));
+}
+
+const firstTrack = { id: "first", name: "First track", artists: ["Lead artist", "Featured artist"] };
+const addedTrack = { id: "added", name: "Added track", artists: ["Another artist"] };
 
 function request(event, account, options = {}, query = "") {
   return fetch(`${appOrigin}/api/host/events/${event.id}/spotify-playlist${query}`, {
@@ -143,6 +171,7 @@ test("saving an owned playlist persists the selection and keeps guest responses 
     warning: null,
   });
 
+  await syncService(() => trackPage([firstTrack])).syncTracklist(event.id, session);
   const guest = await signIn();
   const listing = (await readEventListings(guest, session.uid)).find(({ eventId }) => eventId === event.id);
   assert.deepEqual(listing, { eventId: event.id, name: "Playlist event" });
@@ -226,5 +255,132 @@ test("saving rechecks ownership, approval, session and Spotify connection after 
     await assert.rejects(service.save(event.id, session, choice.id), expected);
     assert.deepEqual((await event.get()).get("spotifyPlaylist"), { ...original, accountId });
     assert.equal((await event.collection("auditEntries").get()).size, 0);
+  }
+});
+
+test("tracklist sync preserves the last successful result and distinguishes unavailable from empty", async (t) => {
+  const { event, session, connection } = await fixture(t);
+  const grant = (await connection.get()).data();
+  let tracks = [firstTrack];
+  let errorOnSecondPage = true;
+  const itemsUrl = `https://api.spotify.com/v1/playlists/${original.id}/items`;
+  const service = syncService((id, offset) => {
+    assert.equal(id, original.id);
+    if (!errorOnSecondPage) return trackPage(tracks);
+    return offset === 0
+      ? trackPage(tracks, `${itemsUrl}?offset=50`)
+      : new globalThis.Response(null, { status: 503 });
+  });
+
+  await assert.rejects(service.syncTracklist(event.id, session), { code: "playlist_unavailable" });
+  await event.update({ spotifyPlaylist: { ...original, accountId } }); // A link saved before tracklist support.
+  await assert.rejects(service.syncTracklist(event.id, session), { code: "spotify_unavailable" });
+  assert.equal(await readEventTracklist(event.id, db), null);
+  assert.equal(await service.readTracklist(event.id, session), null);
+
+  errorOnSecondPage = false;
+  assert.deepEqual(await service.syncTracklist(event.id, session), tracks);
+  assert.deepEqual(await readEventTracklist(event.id, db), [firstTrack]);
+  assert.deepEqual(await service.readTracklist(event.id, session), [firstTrack]);
+  const guest = await signIn();
+  await assert.rejects(service.readTracklist(event.id, { ...session, uid: guest.uid }), EventPlaylistUnavailable);
+  await assert.rejects(service.syncTracklist(event.id, { ...session, uid: guest.uid }), EventPlaylistUnavailable);
+
+  tracks = [addedTrack];
+  errorOnSecondPage = true;
+  await assert.rejects(service.syncTracklist(event.id, session), { code: "spotify_unavailable" });
+  await connection.delete();
+  await assert.rejects(service.syncTracklist(event.id, session), { code: "spotify_reconnect_required" });
+  assert.deepEqual(await readEventTracklist(event.id, db), [firstTrack]);
+  assert.deepEqual(await service.readTracklist(event.id, session), [firstTrack]);
+
+  await connection.create(grant);
+  errorOnSecondPage = false;
+  assert.deepEqual(await service.syncTracklist(event.id, session), [addedTrack]);
+  assert.deepEqual(await readEventTracklist(event.id, db), [addedTrack]);
+  tracks = [];
+  assert.deepEqual(await service.syncTracklist(event.id, session), []);
+  assert.deepEqual(await readEventTracklist(event.id, db), []);
+});
+
+test("tracklist chunks are read in playlist order and removed when no longer needed", async (t) => {
+  const { event, session } = await fixture(t);
+  let tracks = Array.from({ length: 250 }, (_, index) => ({
+    id: `track${index}`,
+    name: randomBytes(1024).toString("hex"),
+    artists: ["Artist"],
+  }));
+  const service = syncService((id, offset) => {
+    const next = offset + 50;
+    const url = `https://api.spotify.com/v1/playlists/${id}/items?offset=${next}`;
+    return trackPage(tracks.slice(offset, next), next < tracks.length ? url : null);
+  });
+  await service.save(event.id, session, original.id);
+  await service.syncTracklist(event.id, session);
+  const parts = event.collection("tracklistParts");
+  assert.ok((await parts.get()).size > 1);
+  assert.deepEqual(await readEventTracklist(event.id, db), tracks);
+
+  await service.save(event.id, session, original.id);
+  assert.deepEqual(await readEventTracklist(event.id, db), tracks);
+  tracks = [addedTrack];
+  await service.syncTracklist(event.id, session);
+  assert.equal((await parts.get()).size, 1);
+  assert.deepEqual(await readEventTracklist(event.id, db), tracks);
+
+  await service.save(event.id, session, choice.id);
+  assert.equal((await parts.get()).size, 0);
+  assert.equal(await readEventTracklist(event.id, db), null);
+});
+
+test("an in-flight sync cannot overwrite a newer sync or publish after the event is relinked", async (t) => {
+  const { event, session } = await fixture(t);
+  const fresh = syncService(() => trackPage([addedTrack]));
+  await fresh.save(event.id, session, original.id);
+
+  const superseded = syncService(async () => {
+    await fresh.syncTracklist(event.id, session);
+    return trackPage([firstTrack]);
+  });
+  await assert.rejects(superseded.syncTracklist(event.id, session), EventTracklistChanged);
+  assert.deepEqual(await readEventTracklist(event.id, db), [addedTrack]);
+
+  const relinked = syncService(async () => {
+    await fresh.save(event.id, session, choice.id);
+    assert.equal(await readEventTracklist(event.id, db), null);
+    await fresh.syncTracklist(event.id, session);
+    return trackPage([firstTrack]);
+  });
+  await assert.rejects(relinked.syncTracklist(event.id, session), EventTracklistChanged);
+  assert.deepEqual(await readEventTracklist(event.id, db), [addedTrack]);
+
+  await fresh.save(event.id, session, original.id);
+  const relinkedBack = syncService(async () => {
+    await fresh.save(event.id, session, choice.id);
+    await fresh.save(event.id, session, original.id);
+    return trackPage([firstTrack]);
+  });
+  await assert.rejects(relinkedBack.syncTracklist(event.id, session), EventTracklistChanged);
+  assert.equal(await readEventTracklist(event.id, db), null);
+});
+
+test("tracklist sync rechecks host approval, session, and Spotify connection before publishing", async (t) => {
+  for (const [change, expected] of [
+    [({ event }) => event.update({ ownerUid: "different-owner" }), EventPlaylistUnavailable],
+    [({ approval }) => approval.delete(), { code: "host_approval_required" }],
+    [({ sessionRecord }) => sessionRecord.delete(), { code: "sign_in_required" }],
+    [({ connection }) => connection.update({ connectionId: randomUUID() }), { code: "spotify_unavailable" }],
+  ]) {
+    const records = await fixture(t);
+    const { event, session } = records;
+    const service = syncService(() => trackPage([firstTrack]));
+    await service.save(event.id, session, original.id);
+    await service.syncTracklist(event.id, session);
+    const interrupted = syncService(async () => {
+      await change(records);
+      return trackPage([addedTrack]);
+    });
+    await assert.rejects(interrupted.syncTracklist(event.id, session), expected);
+    assert.deepEqual(await readEventTracklist(event.id, db), [firstTrack]);
   }
 });
