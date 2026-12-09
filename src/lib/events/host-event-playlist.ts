@@ -51,10 +51,11 @@ export class HostEventPlaylist {
 
   async read(eventId: string, session: VerifiedSession, offset = 0) {
     const ref = this.eventRef(eventId);
-    const event = await this.db.runTransaction(
-      (transaction) => this.requireOwnedEvent(transaction, ref, session),
-      { readOnly: true },
-    );
+    const { event, tracklist } = await this.db.runTransaction(async (transaction) => {
+      const event = await this.requireOwnedEvent(transaction, ref, session);
+      const tracklist = await readTracklistParts(transaction, ref, event.spotifyTracklist);
+      return { event, tracklist };
+    }, { readOnly: true });
     const saved = event.spotifyPlaylist;
     const savedPlaylist = saved ? { id: saved.id, name: saved.name } : null;
 
@@ -78,11 +79,11 @@ export class HostEventPlaylist {
         await this.requireOwnedEvent(transaction, ref, session);
         await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
       }, { readOnly: true });
-      return { eventName: event.name, savedPlaylist, choices, warning };
+      return { eventName: event.name, savedPlaylist, tracklist, choices, warning };
     } catch (error) {
       if (!(error instanceof SpotifyPlaylistError)) throw error;
       await this.db.runTransaction((transaction) => this.requireOwnedEvent(transaction, ref, session), { readOnly: true });
-      return { eventName: event.name, savedPlaylist, choices: null, warning: error.code };
+      return { eventName: event.name, savedPlaylist, tracklist, choices: null, warning: error.code };
     }
   }
 
@@ -119,15 +120,7 @@ export class HostEventPlaylist {
     });
   }
 
-  async readTracklist(eventId: string, session: VerifiedSession) {
-    const ref = this.eventRef(eventId);
-    return this.db.runTransaction(async (transaction) => {
-      const event = await this.requireOwnedEvent(transaction, ref, session);
-      return readTracklistParts(transaction, ref, event.spotifyTracklist);
-    }, { readOnly: true });
-  }
-
-  async syncTracklist(eventId: string, session: VerifiedSession) {
+  async syncTracklist(eventId: string, session: VerifiedSession, expectedPlaylistId: string) {
     const ref = this.eventRef(eventId);
     const before = await this.db.runTransaction(
       (transaction) => this.requireOwnedEvent(transaction, ref, session),
@@ -135,6 +128,7 @@ export class HostEventPlaylist {
     );
     const playlist = before.spotifyPlaylist;
     if (!playlist) throw new SpotifyPlaylistError("playlist_unavailable");
+    if (playlist.id !== expectedPlaylistId) throw new EventTracklistChanged();
 
     const access = await this.getPlaylistAccess(session);
     if (access.accountId !== playlist.accountId) throw new SpotifyPlaylistError("playlist_unavailable");

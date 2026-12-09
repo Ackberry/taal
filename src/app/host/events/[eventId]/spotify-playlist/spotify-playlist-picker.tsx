@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import type { HostEventPlaylist } from "@/lib/events/host-event-playlist";
-import type { PlaylistSummary } from "@/lib/spotify/playlists";
+import type { PlaylistSummary, SpotifyPlaylistTrack } from "@/lib/spotify/playlists";
 
 type PlaylistIssue = { code: string; message: string };
 type PlaylistState = Omit<Awaited<ReturnType<HostEventPlaylist["read"]>>, "eventName" | "warning"> & {
@@ -12,14 +12,16 @@ type PlaylistState = Omit<Awaited<ReturnType<HostEventPlaylist["read"]>>, "event
 
 const loadFailure = { code: "events_unavailable", message: "Couldn’t load Spotify playlists. Try again." };
 const saveFailure = { code: "events_unavailable", message: "Couldn’t save the playlist. Try again." };
+const refreshFailure = { code: "events_unavailable", message: "Couldn’t refresh the tracklist. Try again." };
 
 export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: string; initial: PlaylistState }) {
   const [savedPlaylist, setSavedPlaylist] = useState(initial.savedPlaylist);
+  const [tracklist, setTracklist] = useState(initial.tracklist);
   const [choices, setChoices] = useState(initial.choices);
   const [warning, setWarning] = useState(initial.warning);
   const [error, setError] = useState<PlaylistIssue | null>(null);
   const [selectedId, setSelectedId] = useState("");
-  const [pending, setPending] = useState<"load" | "save" | null>(null);
+  const [pending, setPending] = useState<"load" | "save" | "refresh" | null>(null);
   const [status, setStatus] = useState("");
 
   const endpoint = `/api/host/events/${eventId}/spotify-playlist`;
@@ -43,6 +45,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: s
       }
       const result: PlaylistState = await response.json();
       setSavedPlaylist(result.savedPlaylist);
+      setTracklist(result.tracklist);
 
       if (offset === 0) {
         setChoices(result.choices);
@@ -60,6 +63,38 @@ export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: s
       }
     } catch {
       setError(loadFailure);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function syncTracklist(playlistId: string, successMessage: string) {
+    setPending("refresh");
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ playlistId }),
+      });
+      if (!response.ok) {
+        setError(await response.json());
+        return;
+      }
+      const result: { tracklist: SpotifyPlaylistTrack[] } = await response.json();
+      setTracklist(result.tracklist);
+      setWarning(null);
+      setStatus(successMessage);
+    } catch {
+      setError(refreshFailure);
+    }
+  }
+
+  async function refreshTracklist() {
+    if (!savedPlaylist || pending) return;
+    setError(null);
+    setStatus("");
+    try {
+      await syncTracklist(savedPlaylist.id, "Tracklist refreshed.");
     } finally {
       setPending(null);
     }
@@ -83,9 +118,11 @@ export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: s
       }
       const result: { savedPlaylist: PlaylistSummary } = await response.json();
       setSavedPlaylist(result.savedPlaylist);
+      setTracklist(null);
       setSelectedId("");
       setWarning(null);
       setStatus("Playlist saved.");
+      await syncTracklist(result.savedPlaylist.id, "Playlist saved and tracklist synced.");
     } catch {
       setError(saveFailure);
     } finally {
@@ -147,6 +184,35 @@ export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: s
         </button>
       )}
       <div className="invite-meta" role="status">{status}</div>
+      {savedPlaylist && (
+        <div className="stack">
+          <h3>Tracklist</h3>
+          <button
+            className="button button-secondary"
+            type="button"
+            aria-disabled={pending !== null}
+            onClick={refreshTracklist}
+          >
+            {pending === "refresh" ? "Refreshing tracklist…" : "Refresh tracklist"}
+          </button>
+          {tracklist === null ? (
+            <p className="invite-meta">
+              {pending === "refresh" ? "Loading tracks from Spotify…" : "Tracklist unavailable. Refresh to load tracks from Spotify."}
+            </p>
+          ) : tracklist.length === 0 ? (
+            <p className="invite-meta">No tracks on this playlist.</p>
+          ) : (
+            <ol className="spotify-tracklist">
+              {tracklist.map(({ id, name, artists }) => (
+                <li key={id}>
+                  <div>{name || "Untitled track"}</div>
+                  {artists.length > 0 && <div className="invite-meta">{artists.join(", ")}</div>}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
     </section>
   );
 }
