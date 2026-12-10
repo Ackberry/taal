@@ -12,6 +12,8 @@ export type EventRecord = {
   privateDetails?: PrivateEventDetails;
   mediaCount?: number;
   spotifyPlaylist?: { id: string; name: string; accountId: string };
+  spotifyPlaylistLinkId?: string;
+  spotifyTracklist?: { revision: string; partCount: number };
 };
 
 export function selectPrivateEventDetails(event: EventRecord): PrivateEventDetails {

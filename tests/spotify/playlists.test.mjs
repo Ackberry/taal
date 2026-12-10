@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getOwnedSpotifyPlaylist, listOwnedSpotifyPlaylists } from "../../src/lib/spotify/playlists.ts";
+import {
+  getOwnedSpotifyPlaylist,
+  listOwnedSpotifyPlaylists,
+  readOwnedSpotifyPlaylistTracks,
+} from "../../src/lib/spotify/playlists.ts";
 
 const access = { accountId: "stable-account", connectionId: "connection", accessToken: "token" };
 const profile = { account_id: access.accountId, id: "current-spotify-user" };
@@ -77,4 +81,106 @@ test("playlist reads distinguish a lost connection, an unavailable playlist, and
     const send = withProfile(async () => new globalThis.Response(null, { status }));
     await assert.rejects(getOwnedSpotifyPlaylist(access, "chosen", send), { code });
   }
+});
+
+const itemPath = "/v1/playlists/chosen/items";
+const nextItemPage = `https://api.spotify.com${itemPath}?offset=50&limit=50`;
+
+function track(id, name, artists) {
+  return { item: { type: "track", id, name, artists: artists.map((artist) => ({ name: artist })) } };
+}
+
+function withPlaylistItems(readItems, readSnapshot = () => "snapshot") {
+  return withProfile(async (url) => {
+    if (url.pathname === "/v1/playlists/chosen") {
+      assert.equal(url.searchParams.get("fields"), "id,owner(id),snapshot_id");
+      return globalThis.Response.json({ id: "chosen", owner: { id: profile.id }, snapshot_id: readSnapshot() });
+    }
+    assert.equal(url.pathname, itemPath);
+    assert.equal(url.searchParams.get("limit"), "50");
+    assert.equal(url.searchParams.get("fields"), "next,items(is_local,item(type,id,uri,name,artists(name)))");
+    return readItems(Number(url.searchParams.get("offset")));
+  });
+}
+
+test("playlist item reads collect every page, preserving track order and all artist names", async () => {
+  const first = track("first", "First song", ["Lead artist", "Featured artist"]);
+  const local = {
+    is_local: true,
+    item: { ...track(null, "Local song", ["Local artist"]).item, uri: "spotify:local:Artist:Album:Song:123" },
+  };
+  const offsets = [];
+  const send = withPlaylistItems((offset) => {
+    offsets.push(offset);
+    if (offset === 0) {
+      return globalThis.Response.json({
+        items: [first, { item: null }, { item: { type: "episode" } }, local],
+        next: nextItemPage,
+      });
+    }
+    return globalThis.Response.json({
+      items: [first, track("second", "Second song", ["Another artist"])],
+      next: null,
+    });
+  });
+
+  assert.deepEqual(await readOwnedSpotifyPlaylistTracks(access, "chosen", send), [
+    { id: "first", name: "First song", artists: ["Lead artist", "Featured artist"] },
+    { id: local.item.uri, name: "Local song", artists: ["Local artist"] },
+    { id: "second", name: "Second song", artists: ["Another artist"] },
+  ]);
+  assert.deepEqual(offsets, [0, 50]);
+});
+
+test("an empty playlist reads successfully", async () => {
+  const send = withPlaylistItems(() => globalThis.Response.json({ items: [], next: null }));
+  assert.deepEqual(await readOwnedSpotifyPlaylistTracks(access, "chosen", send), []);
+});
+
+test("playlist item reads reject the entire read when a later page fails or is malformed", async () => {
+  const failures = [
+    [() => new globalThis.Response(null, { status: 401 }), "spotify_reconnect_required"],
+    [() => new globalThis.Response(null, { status: 404 }), "playlist_unavailable"],
+    [() => new globalThis.Response(null, { status: 429 }), "spotify_unavailable"],
+    [() => globalThis.Response.json({ next: null }), "spotify_unavailable"],
+    [() => globalThis.Response.json({ items: [{ item: { type: "track" } }], next: null }), "spotify_unavailable"],
+  ];
+  for (const [lastPage, code] of failures) {
+    const send = withPlaylistItems((offset) => offset === 0
+      ? globalThis.Response.json({ items: [track("first", "First song", ["Artist"])], next: nextItemPage })
+      : lastPage());
+    await assert.rejects(readOwnedSpotifyPlaylistTracks(access, "chosen", send), { code });
+  }
+});
+
+test("playlist item pagination rejects foreign origins, other playlist paths, and repeated offsets", async () => {
+  const invalidLinks = [
+    `https://example.test${itemPath}?offset=50`,
+    "https://api.spotify.com/v1/playlists/another/items?offset=50",
+    `https://api.spotify.com${itemPath}?offset=0`,
+  ];
+  for (const next of invalidLinks) {
+    const offsets = [];
+    const send = withPlaylistItems((offset) => {
+      offsets.push(offset);
+      return globalThis.Response.json({ items: [], next });
+    });
+    await assert.rejects(readOwnedSpotifyPlaylistTracks(access, "chosen", send), { code: "spotify_unavailable" });
+    assert.deepEqual(offsets, [0]);
+  }
+});
+
+test("playlist item reads require ownership and a stable Spotify snapshot", async () => {
+  const otherOwner = withProfile(async (url) => {
+    assert.equal(url.pathname, "/v1/playlists/chosen");
+    return globalThis.Response.json(playlist("chosen", "Chosen playlist", "another-user"));
+  });
+  await assert.rejects(readOwnedSpotifyPlaylistTracks(access, "chosen", otherOwner), { code: "playlist_unavailable" });
+
+  let snapshotReads = 0;
+  const changed = withPlaylistItems(
+    () => globalThis.Response.json({ items: [], next: null }),
+    () => `snapshot-${++snapshotReads}`,
+  );
+  await assert.rejects(readOwnedSpotifyPlaylistTracks(access, "chosen", changed), { code: "spotify_unavailable" });
 });

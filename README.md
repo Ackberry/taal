@@ -88,6 +88,8 @@ Taal requests permission to find owned playlists, including private and collabor
 
 Under **Your events**, open **Manage Spotify playlist**, choose a playlist you own, and select **Save playlist**. Open the same page again to see the linked playlist or replace it. If Spotify needs to be reconnected, use **Manage Spotify connection** to return to the account controls.
 
+Saving a playlist also attempts to load its tracks. Use **Refresh tracklist** after editing the playlist in Spotify or to retry a failed sync. The page shows the last successful result for the linked playlist, even if Spotify is temporarily unavailable.
+
 ### Configure and verify the pilot
 
 1. In the Spotify Developer Dashboard, add each pilot host’s Spotify account to the app’s users list. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` in the server environment.
@@ -106,13 +108,15 @@ Run `npm run test:spotify` with the Auth and Firestore emulators and Next.js run
 
 ### Event playlist API
 
-`GET /api/host/events/{eventId}/spotify-playlist` requires the event owner’s verified session and current host approval. Pass `offset` from the previous page’s `nextOffset`, or omit it to start at the first page. Success returns `200 { savedPlaylist, choices, warning }`. The saved selection is `{ id, name }` or `null`. Choices are `{ playlists: [{ id, name }], nextOffset }`, where `nextOffset` is a number or `null`. A page can contain no owned playlists and still have a next page.
+`GET /api/host/events/{eventId}/spotify-playlist` requires the event owner’s verified session and current host approval. Pass `offset` from the previous page’s `nextOffset`, or omit it to start at the first page. Success returns `200 { savedPlaylist, tracklist, choices, warning }`. The saved selection is `{ id, name }` or `null`. The tracklist contains `{ id, name, artists: string[] }` entries in playlist order. It is `null` until the linked playlist has synced and `[]` after a successful empty sync. Choices are `{ playlists: [{ id, name }], nextOffset }`, where `nextOffset` is a number or `null`. A page can contain no owned playlists and still have a next page.
 
 A Spotify failure still returns the saved selection. When choices cannot load, `choices` is `null` and `warning` contains `{ code, message }` with `spotify_reconnect_required` or `spotify_unavailable`. On the first page, `playlist_unavailable` warns that the saved playlist is no longer available to the connected account. The host can still choose a replacement from the returned choices. When there is no warning, `warning` is `null`.
 
 `PATCH /api/host/events/{eventId}/spotify-playlist` requires the same session and approval, the app’s origin, and a JSON body containing only `{ playlistId }`. Taal verifies ownership in Spotify and returns `200 { savedPlaylist: { id, name } }` after saving to the event. A failed save preserves the current selection. Saving uses Spotify reads and writes the selection only to Firestore. Guest listings and event responses omit the selection.
 
-Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 host_approval_required` or `invalid_origin`, `404 event_unavailable` for a missing event or a non-owner, and `415 invalid_content_type`. Saves can return `409 spotify_reconnect_required` or `playlist_unavailable`, and either operation can return `503 events_unavailable` during a server failure. A save can also return `503 spotify_unavailable` for a temporary Spotify failure or a concurrent reconnect. All responses use `Cache-Control: no-store`.
+`POST /api/host/events/{eventId}/spotify-playlist` requires the same session, approval, and origin, and a JSON body containing only `{ playlistId }` for the currently linked playlist. Success returns `200 { tracklist }` with the newly saved tracks. A failed refresh preserves the last successful result for the current link. Guest listing and event responses omit the tracklist and Spotify link.
+
+Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 host_approval_required` or `invalid_origin`, `404 event_unavailable` for a missing event or a non-owner, and `415 invalid_content_type`. Saves and refreshes can return `409 spotify_reconnect_required` or `playlist_unavailable` and `503 spotify_unavailable` for a temporary Spotify failure or a concurrent reconnect. A refresh can return `409 tracklist_changed` if the requested link is stale, the host relinks during the refresh, or another refresh publishes first. All operations can return `503 events_unavailable` during a server failure. Responses use `Cache-Control: no-store`.
 
 ## Host display name
 

@@ -113,6 +113,18 @@ button:disabled {
   cursor: default;
 }
 
+.spotify-playlist-picker h3 {
+  margin: 0;
+}
+
+.spotify-tracklist {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0;
+  padding-inline-start: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
 .option-divider {
   text-align: center;
   color: #625a66;

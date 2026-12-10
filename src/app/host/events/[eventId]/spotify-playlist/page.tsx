@@ -17,7 +17,7 @@ export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/e
   const { eventId } = await params;
   const origin = getAppOrigin();
   const config = origin ? getSpotifyConfig(origin) : null;
-  const { eventName, savedPlaylist, choices, warning } = await new HostEventPlaylist(config)
+  const { eventName, savedPlaylist, tracklist, choices, warning } = await new HostEventPlaylist(config)
     .read(eventId, session)
     .catch((error: unknown) => {
       if (error instanceof EventPlaylistUnavailable) notFound();
@@ -36,7 +36,10 @@ export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/e
       </nav>
       <h1>Spotify playlist</h1>
       <p className="invite-event-name">{eventName}</p>
-      <SpotifyPlaylistPicker eventId={eventId} initial={{ savedPlaylist, choices, warning: spotifyPlaylistWarning(warning) }} />
+      <SpotifyPlaylistPicker
+        eventId={eventId}
+        initial={{ savedPlaylist, tracklist, choices, warning: spotifyPlaylistWarning(warning) }}
+      />
     </main>
   );
 }
