@@ -179,3 +179,56 @@ test("a created event appears only for its host and preserves guest access when 
     invite: `${slug}-${invite.token}`,
   }), 200), { eventId: event.eventId });
 });
+
+test("hosts edit featured artists independently of listing visibility", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const profileId = randomUUID();
+  const approval = db.collection("hostAccounts").doc(host.uid);
+  await approval.create({ profileId });
+  const { eventId } = await expectJson(await createEvent(host, {
+    requestId: randomUUID(), name: "Featured artist test event", startAt: null,
+  }), 201);
+  const event = db.collection("events").doc(eventId);
+  t.after(() => Promise.all([db.recursiveDelete(event), approval.delete()]));
+
+  const pagePath = `/events/${eventId}`;
+  const listingPath = `/api/host${pagePath}/listing`;
+  const featuredArtists = ["Cloud Quartet", "Marble Duo"];
+  const update = { featuredArtists: [" Cloud Quartet ", " ", "Marble Duo"] };
+  for (const invalid of [
+    { featuredArtists: "Cloud Quartet" }, { featuredArtists: [19] },
+    { featuredArtists: ["a", "b", "c", "d"] }, { featuredArtists: ["a".repeat(101)] },
+    { featuredArtists: ["a\nb"] }, { listed: true, featuredArtists },
+  ]) {
+    assert.equal((await expectJson(await saveListing(listingPath, host, invalid), 400)).code, "invalid_input");
+  }
+  assert.equal((await expectJson(await saveListing(listingPath, guest, update), 404)).code, "event_unavailable");
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, update), 200), { featuredArtists });
+  assert.equal((await request(pagePath, guest)).status, 404);
+  const hostHtml = await (await request("/host/events", host)).text();
+  assert.match(hostHtml, /Save featured artists/);
+  assert.match(hostHtml, /value="Cloud Quartet"/);
+
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, { listed: true }), 200), { listed: true });
+  assert.deepEqual(await expectJson(await request(`/api${pagePath}`, guest), 200), {
+    eventId, name: "Featured artist test event", hostProfileId: profileId, role: "preview", featuredArtists,
+  });
+  for (const path of ["/", `/hosts/${profileId}`, pagePath]) {
+    const page = await request(path, guest);
+    assert.equal(page.status, 200);
+    assert.match((await page.text()).replaceAll("<!-- -->", ""),
+      /Featured artists<\/strong> Cloud Quartet · Marble Duo/);
+  }
+  assert.doesNotMatch(await (await request(pagePath)).text(), /Cloud Quartet/);
+
+  const clear = { featuredArtists: [] };
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, clear), 200), clear);
+  assert.equal((await event.get()).get("featuredArtists"), undefined);
+  assert.doesNotMatch(await (await request(pagePath, guest)).text(), /Featured artists/);
+  const audit = await event.collection("auditEntries").where("action", "==", "event_featured_artists_updated").get();
+  assert.equal(audit.size, 2);
+  assert.ok(audit.docs.every((entry) => entry.get("actorUid") === host.uid));
+
+  await approval.delete();
+  assert.equal((await expectJson(await saveListing(listingPath, host, update), 404)).code, "event_unavailable");
+});

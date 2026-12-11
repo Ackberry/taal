@@ -15,6 +15,7 @@ export type EventListing = {
   banner?: EventImageSummary;
   hostDisplayName?: string;
   hostProfileId?: string;
+  featuredArtists?: string[];
 };
 
 export type EventListingCard = { listing: EventListing; locked: boolean };
@@ -36,6 +37,7 @@ export async function projectEventListing(
     eventRef.firestore.collection("hostAccounts").doc(event.ownerUid),
   );
   const listing: EventListing = { eventId: eventRef.id, name: event.name };
+  if (event.featuredArtists?.length) listing.featuredArtists = event.featuredArtists;
   const photo = photoSnapshot.data() as EventImageRecord | undefined;
   if (photo?.kind === "photo") listing.banner = eventImageSummary(photo);
   const displayName = readHostDisplayName(hostSnapshot.get("displayName"));

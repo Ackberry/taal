@@ -19,6 +19,7 @@ test("listing reads apply the opt-in and event block and return only discovery f
   const hidden = db.collection("events").doc(`test-${randomUUID()}`);
   const other = db.collection("events").doc(`test-${randomUUID()}`);
   const banner = { id: randomUUID(), kind: "photo", alt: "Listing banner" };
+  const featuredArtists = ["Moss Ensemble", "Shoreline Trio"];
   const blocked = { uid: randomUUID() };
   const canceled = { uid: randomUUID() };
   const outsider = { uid: randomUUID() };
@@ -30,9 +31,12 @@ test("listing reads apply the opt-in and event block and return only discovery f
     .create(host, { displayName: "Listing Host", email: "host@example.test" })
     .create(event, {
       ownerUid, listed: true, name: "Listed Event", startAt: now, capacity: 20,
+      featuredArtists,
       privateDetails: { location: "Private venue" },
+      spotifyPlaylist: { id: "private-playlist", name: "Private playlist", accountId: "private-account" },
+      spotifyTracklist: { revision: "private-revision", partCount: 1 },
     })
-    .create(hidden, { ownerUid, name: "Hidden Event", startAt: null })
+    .create(hidden, { ownerUid, name: "Hidden Event", startAt: null, featuredArtists })
     .create(other, { ownerUid: randomUUID(), listed: true, name: "Other Event", startAt: null })
     .create(event.collection("media").doc("photo"), { ...banner, objectPath: "private/photo.webp", createdAt: now })
     .create(event.collection("media").doc(randomUUID()), { kind: "reference", objectPath: "private/reference.webp", createdAt: now })
@@ -40,11 +44,12 @@ test("listing reads apply the opt-in and event block and return only discovery f
     .create(participant(canceled), { membershipStatus: "canceled", blockedAt: null })
     .commit();
 
-  const expected = [{ eventId: event.id, name: "Listed Event", banner, hostDisplayName: "Listing Host" }];
+  const expected = [{ eventId: event.id, name: "Listed Event", banner, hostDisplayName: "Listing Host", featuredArtists }];
   assert.deepEqual(await readEventListings(null, ownerUid), []);
   assert.deepEqual(await readEventListings(blocked, ownerUid), []);
   assert.deepEqual(await readEventListings(canceled, ownerUid), expected);
   assert.deepEqual(await readEventListings(outsider, ownerUid), expected);
+  assert.deepEqual(await readEventListings({ uid: ownerUid }, ownerUid), expected);
   const listings = await readEventListings(outsider);
   assert.deepEqual(listings.find(({ eventId }) => eventId === other.id), { eventId: other.id, name: "Other Event" });
   assert.ok(!listings.some(({ eventId }) => eventId === hidden.id));

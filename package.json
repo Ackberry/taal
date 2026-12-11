@@ -21,7 +21,6 @@
     "test:event-schedule": "node --test tests/events/host-event-schedule.test.mjs",
     "test:event-capacity": "node --test tests/events/host-event-capacity.test.mjs",
     "test:event-listings": "node --conditions=react-server --test tests/events/event-listings.test.mjs",
-    "test:event-top-artists": "node --test tests/events/event-top-artists.test.mjs",
     "test:event-images": "node --conditions=react-server --test tests/media/event-image.test.mjs",
     "test:event-image-storage": "node --conditions=react-server --test tests/media/event-image-storage.test.mjs",
     "test:host-event-media": "node --test tests/events/host-event-media.test.mjs",

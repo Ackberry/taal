@@ -11,13 +11,14 @@ export default function EventListingCards({ cards, showHost = true }: {
 
   return (
     <ul className="event-listings">
-      {cards.map(({ listing: { eventId, name, banner, hostDisplayName, hostProfileId }, locked }) => (
+      {cards.map(({ listing: { eventId, name, banner, hostDisplayName, hostProfileId, featuredArtists }, locked }) => (
         <li key={eventId} className="event-listing">
           <Link className="event-listing-link" href={`/events/${eventId}`} prefetch={false}>
             {banner && <EventMediaImage eventId={eventId} image={banner} />}
             <div className="event-listing-copy">
               <h2>{name}</h2>
               {locked && <p>Locked · Invitation required</p>}
+              {featuredArtists && <p className="featured-artists"><strong>Featured artists</strong> {featuredArtists.join(" · ")}</p>}
             </div>
           </Link>
           {showHost && (hostDisplayName || hostProfileId) && (

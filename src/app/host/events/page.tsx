@@ -75,7 +75,7 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
         <h2 id="host-event-list-title">Your events</h2>
         {events.length === 0 ? <p>You haven’t created any events yet.</p> : (
           <ul className="stack invite-list">
-            {events.map(({ eventId, name, startAt, capacity, listed }) => (
+            {events.map(({ eventId, name, startAt, capacity, listed, featuredArtists }) => (
               <li key={eventId} className="stack invite-panel">
                 <h3>{name}</h3>
                 <p className="invite-meta">
@@ -102,7 +102,8 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
                     Manage Spotify playlist
                   </Link>
                 </div>
-                <EventListingControl eventId={eventId} name={name} initialListed={listed} />
+                <EventListingControl eventId={eventId} name={name} initialListed={listed}
+                  initialFeaturedArtists={featuredArtists} />
               </li>
             ))}
           </ul>
