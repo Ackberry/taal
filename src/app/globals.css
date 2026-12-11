@@ -389,6 +389,10 @@ button:disabled {
   padding: 0 1rem 1rem;
 }
 
+.featured-artists {
+  overflow-wrap: anywhere;
+}
+
 .event-listing-host a {
   display: inline-flex;
   align-items: center;

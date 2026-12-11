@@ -157,15 +157,26 @@ Creation returns `201` and `{ eventId, name, startAt, capacity }`. Retrying with
 
 Errors contain `{ code, message }`, with an optional `fields` map keyed by `name`, `startAt`, and `capacity` for field validation. Expect `400` for invalid input, `401` for a missing or invalid session, `403` for the wrong origin or missing host approval, `409` for reusing a request ID with different details, `415` for a non-JSON request, and `503` when the service is unavailable. Responses use `Cache-Control: no-store`.
 
-## Host event listing visibility
+## Host event listing settings
 
 From `/host/events`, choose **List event** or **Hide event** on an event you own. Events start hidden, and the page shows the saved setting after refresh. Hiding an event preserves its ordinary URL, invites, and attendance.
 
-`PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, the app’s origin, and a JSON body with a single boolean `listed` field. Success returns `200` and `{ listed }`. Repeating the same setting succeeds without recording another change.
+If you lose host approval, open **Your account** and choose **Hide event** under **Your listed events**. This section only shows listed events you own.
 
-Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event or a different owner, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
+Open **Featured artists** on an event to enter up to three names. Eligible viewers see the names in the saved order on homepage and host-profile cards and on the locked event page. Clear all fields and save to remove the section. The names come from the host's input and work without a Spotify connection.
 
-The server-side `readEventListings` function takes a verified session (or `null`) and an optional owner UID for scoped results. It returns discoverable events as `{ eventId, name, banner?, hostDisplayName?, hostProfileId? }`. The banner uses the current event photo as `{ id, kind, alt }`, including its saved description. The name and profile ID come from the approved host account when present. Signed-out viewers get an empty list, and active event blocks exclude the corresponding event. Run `npm run test:event-listings` with the Firestore emulator running to check the projection.
+`PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, the app’s origin, and a JSON body with exactly one of these fields.
+
+| Field | Input | `200` response |
+| --- | --- | --- |
+| `listed` | Boolean listing visibility. | `{ listed }` |
+| `featuredArtists` | An ordered array of up to three single-line strings, each up to 100 characters after trimming. Unicode control and format characters and line and paragraph separators are rejected. Blank values are ignored. Send `[]` to clear the names. | `{ featuredArtists }` with the saved names. |
+
+Listing the event or changing its featured artists requires current host approval. The owner can send `{ "listed": false }` after losing approval. The other setting is preserved. Repeating the same setting succeeds without recording another change.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event, a different owner, or missing host approval for an action that requires it, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
+
+The server-side `readEventListings` function takes a verified session (or `null`) and an optional owner UID for scoped results. It returns discoverable events as `{ eventId, name, banner?, hostDisplayName?, hostProfileId?, featuredArtists? }`. The banner uses the current event photo as `{ id, kind, alt }`, including its saved description. The host display name and profile ID come from the approved host account when present. `featuredArtists` is omitted when the event has no saved names. Signed-out viewers get an empty list, and active event blocks exclude the corresponding event. Run `npm run test:event-listings` with the Firestore emulator running to check the projection.
 
 ## Signed-in discovery
 
@@ -256,7 +267,7 @@ The browser entry point is `GET /invite/{slug}-{token}`. It checks availability 
 
 `GET /api/events/{eventId}` requires a verified session. Active guests receive `{ name, role: "guest", rsvpStatus }`, with RSVP status `none`, `waitlisted`, or `confirmed`. Confirmed guests also receive `details` with `startAt` and the optional fields listed under the host event details interface. The event owner receives `{ name, role: "host", details }` with the same details shape. The start time is an ISO timestamp or null for TBA. Unset optional fields are omitted from the API response. The page displays TBA when `location` is unset. Both the page and endpoint use the current membership and RSVP status to determine which fields to return.
 
-Eligible verified nonmembers receive `{ role: "preview", eventId, name, banner?, hostDisplayName?, hostProfileId? }` from the shared listing projection. The banner summary uses the existing event image endpoint, which checks listing visibility again on each request. Hidden events and active event blocks return `404` to viewers ineligible for the preview. The preview contains no RSVP status, exact start, venue, or reference images.
+Eligible verified nonmembers receive `{ role: "preview", eventId, name, banner?, hostDisplayName?, hostProfileId?, featuredArtists? }` from the shared listing projection. The banner summary uses the existing event image endpoint, which checks listing visibility again on each request. Hidden events and active event blocks return `404` to viewers ineligible for the preview. The preview contains no RSVP status, exact start, venue, reference images, full tracklist, or Spotify playlist link.
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `404` for a missing event or an account without access, and `503` when event data is unavailable.
 

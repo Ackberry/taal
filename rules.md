@@ -25,10 +25,11 @@
 
 ## Event discovery and host profiles
 
-- Events are hidden from discovery by default. Only the event owner can list or hide an event. List opted-in events on the signed-in homepage and the owning host's profile for eligible verified accounts. Signed-out visitors receive no listings, event previews, host profiles, or listing media.
+- Events are hidden from discovery by default. Only the event owner can list or hide an event. Listing requires current host approval. The owner can hide the event after losing host approval. List opted-in events on the signed-in homepage and the owning host's profile for eligible verified accounts. Signed-out visitors receive no listings, event previews, host profiles, or listing media.
 - A verified account without active membership can open a listed event's ordinary URL and see the same limited preview as on the locked card. Joining requires redeeming a live event invite or being added by the host. Hiding an event removes its listings and its ordinary URL preview while preserving the URL, live invites, memberships, RSVPs, and the corresponding member access.
 - A host-removed account loses access to the event's listing, preview, listing banner, and invites while its event block is in effect. A guest who cancels can see the listing and limited preview if the event is listed. Their private access follows the cancellation and re-entry rules below.
-- The locked card and limited preview can show the event name, its banner when available, and the host's display name. Add the top-artists preview when playlist data is available. Keep the exact date and time, venue or address, reference images, and other private event details outside the listing response. Apply the same visibility check to direct listing banner requests.
+- The locked card and limited preview can show the event name, its banner when available, the host's display name, and featured artists. Keep the exact date and time, venue or address, reference images, full tracklist, Spotify playlist link, and other private event details outside the listing response. Apply the same visibility check to direct listing banner requests.
+- The event owner with current host approval can enter up to three featured artist names in Taal, choose their order, and clear them. Show the saved names in that order to everyone eligible to see the listing, including on locked cards and limited previews. Omit the section when the owner leaves it empty. Use the owner's input as the source for these names.
 - Verified accounts can open an approved host's profile at its ordinary URL. The profile shows the host's display name, host-level announcements, and only the host's events the viewer can discover. Keep host sign-in identifiers private. Event removal and RSVP status do not affect the viewer's access to the host profile itself.
 
 ## Guest song submissions
@@ -77,7 +78,7 @@
 - The host can edit the linked playlist in Spotify. Sync those edits back to Taal so the event tracklist reflects the linked playlist.
 - Once Spotify confirms a track was added, it leaves the host’s review list and appears in the event tracklist. Tracks that fail to sync stay in the review list for retry.
 - Show each track once in the relevant Taal list with its request count. Requests from distinct verified guest accounts increase the count for that track, including when the track is already on the linked playlist. A request for a track already on the playlist increases its count without adding another copy to Spotify.
-- When playlist data is available, show a top-artists preview to everyone who can see the event listing, including on locked event cards. The host can view the full tracklist and choose to share it and the Spotify playlist link with selected guests who have confirmed RSVPs or with all guests who have confirmed RSVPs. Enforce that access on the server.
+- The host can view the full tracklist and choose to share it and the Spotify playlist link with selected guests who have confirmed RSVPs or with all guests who have confirmed RSVPs. Enforce that access on the server.
 
 ## Guest names
 

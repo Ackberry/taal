@@ -37,6 +37,9 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
         <h1>{event.name}</h1>
         <ListedEventHost hostDisplayName={event.hostDisplayName} hostProfileId={event.hostProfileId} />
         <p>This event is locked. Ask the host for an invitation to join.</p>
+        {event.featuredArtists && (
+          <p className="featured-artists"><strong>Featured artists</strong> {event.featuredArtists.join(" · ")}</p>
+        )}
         {event.banner && <div className="event-photo"><EventMediaImage eventId={eventId} image={event.banner} eager /></div>}
       </main>
     );

@@ -179,3 +179,106 @@ test("a created event appears only for its host and preserves guest access when 
     invite: `${slug}-${invite.token}`,
   }), 200), { eventId: event.eventId });
 });
+
+test("hosts edit featured artists independently of listing visibility", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const profileId = randomUUID();
+  const approval = db.collection("hostAccounts").doc(host.uid);
+  await approval.create({ profileId });
+  const { eventId } = await expectJson(await createEvent(host, {
+    requestId: randomUUID(), name: "Featured artist test event", startAt: null,
+  }), 201);
+  const event = db.collection("events").doc(eventId);
+  t.after(() => Promise.all([db.recursiveDelete(event), approval.delete()]));
+
+  const pagePath = `/events/${eventId}`;
+  const listingPath = `/api/host${pagePath}/listing`;
+  const featuredArtists = ["Cloud Quartet", "Écho 🎷"];
+  const update = { featuredArtists: [" Cloud Quartet ", " ", "Écho 🎷"] };
+  for (const invalid of [
+    { featuredArtists: "Cloud Quartet" }, { featuredArtists: [19] },
+    { featuredArtists: ["a", "b", "c", "d"] }, { featuredArtists: ["a".repeat(101)] },
+    { featuredArtists: ["a\nb"] }, { listed: true, featuredArtists },
+  ]) {
+    assert.equal((await expectJson(await saveListing(listingPath, host, invalid), 400)).code, "invalid_input");
+  }
+  const disallowedCodePoints = [
+    0x0000, 0x0009, 0x000d, 0x007f, 0x0085, // Control characters
+    0x00ad, 0x061c, // Format characters
+    0x2028, 0x2029, // Line and paragraph separators
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e, // Bidirectional formatting
+    0x2066, 0x2067, 0x2068, 0x2069, // Bidirectional isolates
+    0x200b, 0x200c, 0x200d, 0xfeff, // Zero-width characters
+  ];
+  for (const codePoint of disallowedCodePoints) {
+    const invalid = { featuredArtists: [`${String.fromCodePoint(codePoint)}Cloud Quartet`] };
+    const response = await saveListing(listingPath, host, invalid);
+    assert.equal(response.status, 400, `Expected rejection of U+${codePoint.toString(16).toUpperCase()}`);
+    assert.equal((await response.json()).code, "invalid_input");
+  }
+  assert.equal((await expectJson(await saveListing(listingPath, guest, update), 404)).code, "event_unavailable");
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, update), 200), { featuredArtists });
+  assert.equal((await request(pagePath, guest)).status, 404);
+  const hostHtml = await (await request("/host/events", host)).text();
+  assert.match(hostHtml, /Save featured artists/);
+  assert.match(hostHtml, /value="Cloud Quartet"/);
+
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, { listed: true }), 200), { listed: true });
+  assert.deepEqual(await expectJson(await request(`/api${pagePath}`, guest), 200), {
+    eventId, name: "Featured artist test event", hostProfileId: profileId, role: "preview", featuredArtists,
+  });
+  for (const path of ["/", `/hosts/${profileId}`, pagePath]) {
+    const page = await request(path, guest);
+    assert.equal(page.status, 200);
+    assert.match((await page.text()).replaceAll("<!-- -->", ""),
+      /Featured artists<\/strong> Cloud Quartet · Écho 🎷/);
+  }
+  assert.doesNotMatch(await (await request(pagePath)).text(), /Cloud Quartet/);
+
+  const clear = { featuredArtists: [] };
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, clear), 200), clear);
+  assert.equal((await event.get()).get("featuredArtists"), undefined);
+  assert.doesNotMatch(await (await request(pagePath, guest)).text(), /Featured artists/);
+  const audit = await event.collection("auditEntries").where("action", "==", "event_featured_artists_updated").get();
+  assert.equal(audit.size, 2);
+  assert.ok(audit.docs.every((entry) => entry.get("actorUid") === host.uid));
+});
+
+test("an owner who loses host approval can hide their listed events from their account", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const approval = db.collection("hostAccounts").doc(host.uid);
+  await approval.create({});
+  const { eventId, name } = await expectJson(await createEvent(host, {
+    requestId: randomUUID(), name: "Listed event after approval loss", startAt: null,
+  }), 201);
+  const event = db.collection("events").doc(eventId);
+  const hiddenEvent = db.collection("events").doc(`test-${randomUUID()}`);
+  await hiddenEvent.create({ ownerUid: host.uid, name: "Already hidden event", startAt: null });
+  t.after(() => Promise.all([db.recursiveDelete(event), hiddenEvent.delete(), approval.delete()]));
+
+  const pagePath = `/events/${eventId}`;
+  const listingPath = `/api/host${pagePath}/listing`;
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, { listed: true }), 200), { listed: true });
+
+  await approval.delete();
+  const account = await request("/account", host);
+  assert.equal(account.status, 200);
+  const html = await account.text();
+  assert.match(html, /Your listed events/);
+  assert.ok(html.includes(`aria-label="Hide event: ${name}"`));
+  assert.doesNotMatch(html, /Already hidden event|Manage your events|Save featured artists|List event/);
+  assert.equal((await request("/host/events", host)).status, 404);
+  assert.doesNotMatch(await (await request("/account", guest)).text(), /Your listed events|Listed event after approval loss/);
+  assert.equal((await request(pagePath, guest)).status, 200);
+
+  const hide = { listed: false };
+  assert.equal((await expectJson(await saveListing(listingPath, guest, hide), 404)).code, "event_unavailable");
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, hide), 200), hide);
+  assert.equal((await request(pagePath, guest)).status, 404);
+  assert.doesNotMatch(await (await request("/", guest)).text(), /Listed event after approval loss/);
+  assert.doesNotMatch(await (await request("/account", host)).text(), /Your listed events/);
+  assert.equal((await expectJson(await saveListing(listingPath, host, { listed: true }), 404)).code, "event_unavailable");
+  assert.equal((await expectJson(await saveListing(listingPath, host, {
+    featuredArtists: ["Cloud Quartet"],
+  }), 404)).code, "event_unavailable");
+});

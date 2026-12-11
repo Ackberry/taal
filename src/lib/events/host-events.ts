@@ -3,6 +3,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import type { EventListingUpdate } from "./event-listing-input";
 import { isEventId, type EventRecord } from "./event-record";
 import { assertFutureEventStart } from "./event-start";
 import type { EventCreationInput, HostEvent } from "./host-event-input";
@@ -45,31 +46,52 @@ export class HostEvents {
       return snapshot.docs
         .map((doc) => {
           const event = doc.data() as EventRecord;
-          return { ...toHostEvent(doc.id, event), listed: event.listed === true };
+          return { ...toHostEvent(doc.id, event), listed: event.listed === true, featuredArtists: event.featuredArtists ?? [] };
         })
         .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
     }, { readOnly: true });
   }
 
-  async setListingVisibility(eventId: string, uid: string, listed: boolean): Promise<{ listed: boolean } | null> {
+  async listOwnedDiscoverableEvents(uid: string) {
+    const snapshot = await this.events.where("ownerUid", "==", uid).where("listed", "==", true).select("name").get();
+    return snapshot.docs
+      .map((doc) => ({ eventId: doc.id, name: (doc.data() as Pick<EventRecord, "name">).name }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
+  }
+
+  async updateListing(eventId: string, uid: string, update: EventListingUpdate): Promise<EventListingUpdate | null> {
     if (!isEventId(eventId)) return null;
 
     const ref = this.events.doc(eventId);
     const auditRef = ref.collection("auditEntries").doc();
+    const isHiding = "listed" in update && !update.listed;
     return this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(ref)).data() as EventRecord | undefined;
-      if (event?.ownerUid !== uid) return null;
+      const [snapshot, host] = await transaction.getAll(ref, this.hosts.doc(uid));
+      const event = snapshot.data() as EventRecord | undefined;
+      if (event?.ownerUid !== uid || (!isHiding && !host.exists)) return null;
 
-      if ((event.listed === true) !== listed) {
-        transaction.update(ref, { listed });
+      if ("listed" in update) {
+        if ((event.listed === true) === update.listed) return update;
+        transaction.update(ref, update);
         transaction.create(auditRef, {
           action: "event_listing_visibility_updated",
           actorUid: uid,
-          listed,
+          listed: update.listed,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        const current = event.featuredArtists ?? [];
+        const names = update.featuredArtists;
+        if (current.length === names.length && current.every((name, index) => name === names[index])) return update;
+        transaction.update(ref, { featuredArtists: names.length ? names : FieldValue.delete() });
+        transaction.create(auditRef, {
+          action: "event_featured_artists_updated",
+          actorUid: uid,
+          featuredArtists: names,
           createdAt: FieldValue.serverTimestamp(),
         });
       }
-      return { listed };
+      return update;
     });
   }
 

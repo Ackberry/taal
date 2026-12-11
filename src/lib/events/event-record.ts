@@ -6,6 +6,7 @@ export type EventRecord = {
   name: string;
   startAt: Timestamp | null;
   listed?: boolean;
+  featuredArtists?: string[];
   capacity?: number | null;
   rsvpSequence?: number;
   creationFingerprint?: string;

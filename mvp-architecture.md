@@ -57,14 +57,16 @@ Each guest row assumes a verified Firebase session. On the ordinary event URL, a
 
 Exact details include the time, location, and private reference images. The server requires a current confirmed RSVP for guest access to private media and announcement history. Full tracklist access for a confirmed guest also requires the host's tracklist sharing setting to include them. [Event and announcement rules](rules.md#private-events)
 
-Verify the Firebase session on the server for listings, ordinary URL previews, host profiles, and listing banners. Use the same owner opt-in and viewer block checks for the homepage, host-profile event lists, ordinary URL previews, and direct listing banner requests. Serve the event name, banner, and host display name from a shared listing field set, with top artists added when playlist data is available. Only the owner can change the listing setting. Hiding an event preserves live invites and member access. Verify host approval before serving a host profile, and filter its event list for the current viewer. [Discovery and profile rules](rules.md#event-discovery-and-host-profiles)
+Verify the Firebase session on the server for listings, ordinary URL previews, host profiles, and listing banners. Use the same owner opt-in and viewer block checks for the homepage, host-profile event lists, ordinary URL previews, and direct listing banner requests. Serve the event name, banner, host display name, and optional featured artists from a shared listing field set. Only the event owner can change the listing settings. Require current host approval to list the event or edit featured artists. Allow the owner to hide the event after losing host approval. Hiding an event preserves live invites and member access. Verify host approval before serving a host profile, and filter its event list for the current viewer. [Discovery and profile rules](rules.md#event-discovery-and-host-profiles)
+
+Store up to three host-entered artist names in order on the event record. Use the listing settings endpoint to save or clear them and record changes in the event audit log. The listing projection reads the saved names directly from the event and omits the field when empty. Host entry lets the listing display music context independently of Spotify and avoids analyzing tracklist metadata. [Spotify Developer Policy](https://developer.spotify.com/policy)
 
 ## Proposed data and authorization model
 
 | Record | What it represents |
 | --- | --- |
 | Host account | A Firebase user ID with the ability to host, assigned through the owner's separate host invite flow. |
-| Event | The owning host, listing opt-in, locked-card listing fields, private details, capacity, and song request settings. The event has a stable URL for normal navigation and notifications. |
+| Event | The owning host, listing opt-in, featured artist names, other locked-card listing fields, private details, capacity, and song request settings. The event has a stable URL for normal navigation and notifications. |
 | Event invite | An event-scoped token with a readable URL path, an expiration, its default or manual setting, and an optional disable timestamp. Every link admits verified guests under the same membership and RSVP rules. |
 | Event participant | One record per event and Firebase user ID. It holds membership status, current RSVP status, and the waitlist position for an active waitlisted RSVP. A canceled guest can rejoin by redeeming a live invite and submitting a new RSVP. A host-removed record stays on the event’s block list until the event host clears it there. |
 | Event permission grant | A host-managed grant for one event, attendee account, and permission. The attendee needs a current confirmed RSVP to use a posting or editing grant. |

@@ -2,13 +2,16 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import SignOutButton from "@/app/auth/sign-out-button";
 import { getCurrentSession } from "@/lib/auth/session";
+import { HostEvents } from "@/lib/events/host-events";
 import { HostProfiles } from "@/lib/events/host-profiles";
+import HideEventButton from "./hide-event-button";
 import HostDisplayNameForm from "./host-display-name-form";
 
 export default async function AccountPage() {
   const session = await getCurrentSession();
   if (!session) redirect("/");
   const host = await new HostProfiles().readOwn(session.uid);
+  const listedEvents = host ? [] : await new HostEvents().listOwnedDiscoverableEvents(session.uid);
 
   return (
     <main className="page">
@@ -20,6 +23,19 @@ export default async function AccountPage() {
           {host.profileId && <p><Link href={`/hosts/${host.profileId}`} prefetch={false}>View your host profile</Link></p>}
           <HostDisplayNameForm initialDisplayName={host.displayName} />
         </>
+      )}
+      {listedEvents.length > 0 && (
+        <section aria-labelledby="listed-events-title">
+          <h2 id="listed-events-title">Your listed events</h2>
+          <ul className="stack invite-list">
+            {listedEvents.map(({ eventId, name }) => (
+              <li className="stack invite-panel" key={eventId}>
+                <h3>{name}</h3>
+                <HideEventButton eventId={eventId} name={name} />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <SignOutButton />
     </main>
