@@ -163,16 +163,16 @@ From `/host/events`, choose **List event** or **Hide event** on an event you own
 
 Open **Featured artists** on an event to enter up to three names. Eligible viewers see the names in the saved order on homepage and host-profile cards and on the locked event page. Clear all fields and save to remove the section. The names come from the host's input and work without a Spotify connection.
 
-`PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, current host approval, the app’s origin, and a JSON body with exactly one of these fields.
+`PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, the app’s origin, and a JSON body with exactly one of these fields.
 
 | Field | Input | `200` response |
 | --- | --- | --- |
 | `listed` | Boolean listing visibility. | `{ listed }` |
 | `featuredArtists` | An ordered array of up to three single-line strings, each up to 100 characters after trimming. Blank values are ignored. Send `[]` to clear the names. | `{ featuredArtists }` with the saved names. |
 
-The other setting is preserved. Repeating the same setting succeeds without recording another change.
+Listing the event or changing its featured artists requires current host approval. The owner can send `{ "listed": false }` after losing approval. The other setting is preserved. Repeating the same setting succeeds without recording another change.
 
-Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event, a different owner, or an owner without current host approval, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid body, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `404 event_unavailable` for an unknown event, a different owner, or missing host approval for an action that requires it, `415 invalid_content_type` for a non-JSON request, and `503 events_unavailable` when the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:host-events` with the Auth and Firestore emulators and Next.js running.
 
 The server-side `readEventListings` function takes a verified session (or `null`) and an optional owner UID for scoped results. It returns discoverable events as `{ eventId, name, banner?, hostDisplayName?, hostProfileId?, featuredArtists? }`. The banner uses the current event photo as `{ id, kind, alt }`, including its saved description. The host display name and profile ID come from the approved host account when present. `featuredArtists` is omitted when the event has no saved names. Signed-out viewers get an empty list, and active event blocks exclude the corresponding event. Run `npm run test:event-listings` with the Firestore emulator running to check the projection.
 

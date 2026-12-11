@@ -231,4 +231,12 @@ test("hosts edit featured artists independently of listing visibility", async (t
 
   await approval.delete();
   assert.equal((await expectJson(await saveListing(listingPath, host, update), 404)).code, "event_unavailable");
+  assert.equal((await request(pagePath, guest)).status, 200);
+
+  const hide = { listed: false };
+  assert.equal((await expectJson(await saveListing(listingPath, guest, hide), 404)).code, "event_unavailable");
+  assert.deepEqual(await expectJson(await saveListing(listingPath, host, hide), 200), hide);
+  assert.equal((await request(pagePath, guest)).status, 404);
+  assert.doesNotMatch(await (await request("/", guest)).text(), /Featured artist test event/);
+  assert.equal((await expectJson(await saveListing(listingPath, host, { listed: true }), 404)).code, "event_unavailable");
 });

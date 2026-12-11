@@ -57,10 +57,11 @@ export class HostEvents {
 
     const ref = this.events.doc(eventId);
     const auditRef = ref.collection("auditEntries").doc();
+    const isHiding = "listed" in update && !update.listed;
     return this.db.runTransaction(async (transaction) => {
       const [snapshot, host] = await transaction.getAll(ref, this.hosts.doc(uid));
       const event = snapshot.data() as EventRecord | undefined;
-      if (event?.ownerUid !== uid || !host.exists) return null;
+      if (event?.ownerUid !== uid || (!isHiding && !host.exists)) return null;
 
       if ("listed" in update) {
         if ((event.listed === true) === update.listed) return update;
