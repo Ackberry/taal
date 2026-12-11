@@ -170,7 +170,7 @@ Open **Featured artists** on an event to enter up to three names. Eligible viewe
 | Field | Input | `200` response |
 | --- | --- | --- |
 | `listed` | Boolean listing visibility. | `{ listed }` |
-| `featuredArtists` | An ordered array of up to three single-line strings, each up to 100 characters after trimming. Blank values are ignored. Send `[]` to clear the names. | `{ featuredArtists }` with the saved names. |
+| `featuredArtists` | An ordered array of up to three single-line strings, each up to 100 characters after trimming. Unicode control and format characters and line and paragraph separators are rejected. Blank values are ignored. Send `[]` to clear the names. | `{ featuredArtists }` with the saved names. |
 
 Listing the event or changing its featured artists requires current host approval. The owner can send `{ "listed": false }` after losing approval. The other setting is preserved. Repeating the same setting succeeds without recording another change.
 

@@ -1,6 +1,8 @@
 export const featuredArtistLimit = 3;
 export const featuredArtistNameLimit = 100;
 
+const disallowedArtistNameCharacters = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
 export type EventListingUpdate = { listed: boolean } | { featuredArtists: string[] };
 
 export function parseEventListingUpdate(value: unknown): EventListingUpdate | null {
@@ -14,7 +16,7 @@ export function parseEventListingUpdate(value: unknown): EventListingUpdate | nu
 
   const featuredArtists: string[] = [];
   for (const name of names) {
-    if (typeof name !== "string" || /[\r\n]/.test(name)) return null;
+    if (typeof name !== "string" || disallowedArtistNameCharacters.test(name)) return null;
     const trimmed = name.trim();
     if (trimmed.length > featuredArtistNameLimit) return null;
     if (trimmed) featuredArtists.push(trimmed);

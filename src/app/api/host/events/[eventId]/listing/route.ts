@@ -29,7 +29,7 @@ export async function PATCH(request: Request, { params }: RouteContext<"/api/hos
     const update = parseEventListingUpdate(await request.json().catch(() => null));
     if (!update) {
       return listingError(400, "invalid_input",
-        `Send a listing visibility of true or false, or up to ${featuredArtistLimit} artist names of ${featuredArtistNameLimit} characters each.`);
+        `Send a listing visibility of true or false, or up to ${featuredArtistLimit} single-line artist names of ${featuredArtistNameLimit} characters each, without control or format characters.`);
     }
 
     const { eventId } = await params;

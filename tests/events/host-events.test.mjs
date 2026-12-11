@@ -193,14 +193,28 @@ test("hosts edit featured artists independently of listing visibility", async (t
 
   const pagePath = `/events/${eventId}`;
   const listingPath = `/api/host${pagePath}/listing`;
-  const featuredArtists = ["Cloud Quartet", "Marble Duo"];
-  const update = { featuredArtists: [" Cloud Quartet ", " ", "Marble Duo"] };
+  const featuredArtists = ["Cloud Quartet", "Écho 🎷"];
+  const update = { featuredArtists: [" Cloud Quartet ", " ", "Écho 🎷"] };
   for (const invalid of [
     { featuredArtists: "Cloud Quartet" }, { featuredArtists: [19] },
     { featuredArtists: ["a", "b", "c", "d"] }, { featuredArtists: ["a".repeat(101)] },
     { featuredArtists: ["a\nb"] }, { listed: true, featuredArtists },
   ]) {
     assert.equal((await expectJson(await saveListing(listingPath, host, invalid), 400)).code, "invalid_input");
+  }
+  const disallowedCodePoints = [
+    0x0000, 0x0009, 0x000d, 0x007f, 0x0085, // Control characters
+    0x00ad, 0x061c, // Format characters
+    0x2028, 0x2029, // Line and paragraph separators
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e, // Bidirectional formatting
+    0x2066, 0x2067, 0x2068, 0x2069, // Bidirectional isolates
+    0x200b, 0x200c, 0x200d, 0xfeff, // Zero-width characters
+  ];
+  for (const codePoint of disallowedCodePoints) {
+    const invalid = { featuredArtists: [`${String.fromCodePoint(codePoint)}Cloud Quartet`] };
+    const response = await saveListing(listingPath, host, invalid);
+    assert.equal(response.status, 400, `Expected rejection of U+${codePoint.toString(16).toUpperCase()}`);
+    assert.equal((await response.json()).code, "invalid_input");
   }
   assert.equal((await expectJson(await saveListing(listingPath, guest, update), 404)).code, "event_unavailable");
   assert.deepEqual(await expectJson(await saveListing(listingPath, host, update), 200), { featuredArtists });
@@ -217,7 +231,7 @@ test("hosts edit featured artists independently of listing visibility", async (t
     const page = await request(path, guest);
     assert.equal(page.status, 200);
     assert.match((await page.text()).replaceAll("<!-- -->", ""),
-      /Featured artists<\/strong> Cloud Quartet · Marble Duo/);
+      /Featured artists<\/strong> Cloud Quartet · Écho 🎷/);
   }
   assert.doesNotMatch(await (await request(pagePath)).text(), /Cloud Quartet/);
 
