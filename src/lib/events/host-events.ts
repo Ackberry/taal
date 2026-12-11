@@ -52,6 +52,13 @@ export class HostEvents {
     }, { readOnly: true });
   }
 
+  async listOwnedDiscoverableEvents(uid: string) {
+    const snapshot = await this.events.where("ownerUid", "==", uid).where("listed", "==", true).select("name").get();
+    return snapshot.docs
+      .map((doc) => ({ eventId: doc.id, name: (doc.data() as Pick<EventRecord, "name">).name }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
+  }
+
   async updateListing(eventId: string, uid: string, update: EventListingUpdate): Promise<EventListingUpdate | null> {
     if (!isEventId(eventId)) return null;
 

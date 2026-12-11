@@ -161,6 +161,8 @@ Errors contain `{ code, message }`, with an optional `fields` map keyed by `name
 
 From `/host/events`, choose **List event** or **Hide event** on an event you own. Events start hidden, and the page shows the saved setting after refresh. Hiding an event preserves its ordinary URL, invites, and attendance.
 
+If you lose host approval, open **Your account** and choose **Hide event** under **Your listed events**. This section only shows listed events you own.
+
 Open **Featured artists** on an event to enter up to three names. Eligible viewers see the names in the saved order on homepage and host-profile cards and on the locked event page. Clear all fields and save to remove the section. The names come from the host's input and work without a Spotify connection.
 
 `PATCH /api/host/events/{eventId}/listing` requires the event owner’s verified session, the app’s origin, and a JSON body with exactly one of these fields.
