@@ -1,5 +1,5 @@
 import type { Timestamp } from "firebase-admin/firestore";
-import { privateDetailKeys, type PrivateEventDetails } from "./event-details-input";
+import { privateDetailKeys, type PrivateEventDetails } from "./event-details-input.ts";
 
 export type EventRecord = {
   ownerUid: string;
@@ -11,6 +11,9 @@ export type EventRecord = {
   creationFingerprint?: string;
   privateDetails?: PrivateEventDetails;
   mediaCount?: number;
+  spotifyPlaylist?: { id: string; name: string; accountId: string };
+  spotifyPlaylistLinkId?: string;
+  spotifyTracklist?: { revision: string; partCount: number };
 };
 
 export function selectPrivateEventDetails(event: EventRecord): PrivateEventDetails {

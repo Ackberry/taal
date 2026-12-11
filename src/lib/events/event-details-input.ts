@@ -1,4 +1,4 @@
-import { eventNameMaxLength } from "./host-event-input";
+import { eventNameMaxLength } from "./host-event-input.ts";
 
 export const privateDetailFields = {
   location: { label: "Venue or address", maxLength: 300 },

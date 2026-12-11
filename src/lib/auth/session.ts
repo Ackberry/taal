@@ -56,6 +56,8 @@ function unwrapFirebaseCookie(cookie: string): string | null {
   return tokenParts.join(".");
 }
 
+export type VerifiedSession = { uid: string; sessionKey: string };
+
 export class FirebaseSessions {
   private readonly auth;
   private readonly records;
@@ -98,14 +100,15 @@ export class FirebaseSessions {
     }
   }
 
-  async verify(cookie: string): Promise<{ uid: string } | null> {
+  async verify(cookie: string): Promise<VerifiedSession | null> {
     const identity = await this.verifyIdentity(cookie, true);
     if (!identity) return null;
 
-    const record = await this.recordFor(cookie).get();
+    const ref = this.recordFor(cookie);
+    const record = await ref.get();
     const expiresAt: unknown = record.get("expiresAt");
     return expiresAt instanceof Timestamp && expiresAt.toMillis() > Date.now()
-      ? { uid: identity.uid }
+      ? { uid: identity.uid, sessionKey: ref.id }
       : null;
   }
 

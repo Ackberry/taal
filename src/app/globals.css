@@ -21,6 +21,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -50,6 +51,7 @@ h1 {
 }
 
 input,
+select,
 textarea,
 .button,
 .text-button {
@@ -59,11 +61,16 @@ textarea,
 }
 
 input,
+select,
 textarea {
   width: 100%;
   border: 1px solid #7b747e;
   color: inherit;
   background: white;
+}
+
+select {
+  min-width: 0;
 }
 
 textarea {
@@ -93,9 +100,29 @@ textarea {
   text-decoration: underline;
 }
 
+button:disabled,
+.spotify-playlist-picker button[aria-disabled="true"] {
+  opacity: 0.65;
+}
+
 button:disabled {
   cursor: wait;
-  opacity: 0.65;
+}
+
+.spotify-playlist-picker button[aria-disabled="true"] {
+  cursor: default;
+}
+
+.spotify-playlist-picker h3 {
+  margin: 0;
+}
+
+.spotify-tracklist {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0;
+  padding-inline-start: 1.5rem;
+  overflow-wrap: anywhere;
 }
 
 .option-divider {
@@ -193,6 +220,10 @@ button:disabled {
 
 .host-events-page section {
   margin-top: 2rem;
+}
+
+.host-events-page .host-spotify-panel {
+  margin-block: 1rem;
 }
 
 .host-events-page a {

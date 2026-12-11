@@ -13,6 +13,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test:auth": "node --test tests/auth/session.test.mjs",
     "approve:test-host": "node scripts/approve-test-host.mjs",
+    "test:spotify": "node --conditions=react-server --test tests/spotify/*.test.mjs",
     "test:host-events": "node --test tests/events/host-events.test.mjs",
     "test:host-profile": "node --test tests/events/host-profile.test.mjs",
     "test:profile-announcements": "node --test tests/events/profile-announcements.test.mjs",
