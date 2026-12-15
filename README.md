@@ -288,3 +288,11 @@ Deploy the Firestore indexes and notification functions to the app’s Firebase 
 The Firestore creation trigger wakes the task queue after commit. A scheduled wake-up recovers pending work and resumes delivery at the daily reset. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
 
 Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
+
+## Host invitation issuance
+
+Set `TAAL_PROJECT_OWNER_UID` to the verified Firebase UID for the owner. From **Your account**, that person can open **Invite hosts**, enter the recipient’s email, and revoke a pending invitation. Enable the owner setting after the acceptance route is deployed so recipients can use the links they receive.
+
+`POST /api/host/invitations` and `PATCH /api/host/invitations` require a verified owner session, the app’s origin, and JSON. Send `{ email }` to issue an invitation. A successful response returns `{ id, email, expiresAt, status }`. The response is `201` for a new seven-day invitation or `200` for the recipient’s existing live invitation. Issuing an invitation queues email and grants no host access. Send `{ id }` with `PATCH` to revoke a live invitation. Success returns `204`, including a repeat revocation of the same unexpired invitation.
+
+Errors return `{ code, message }` with `400` for invalid input, `401` for an invalid session, `403` for the wrong origin, `404` for a non-owner or unavailable invitation, `415` for non-JSON, or `503` if unavailable. The response uses `Cache-Control: private, no-store` and the acceptance token is sent only in the recipient’s email.

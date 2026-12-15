@@ -25,6 +25,11 @@ export const queueEventUpdateEmail = onDocumentCreated({
   retry: true,
 }, enqueueEmailWork);
 
+export const queueHostInvitationEmail = onDocumentCreated({
+  document: "hostInvitations/{invitationId}",
+  retry: true,
+}, enqueueEmailWork);
+
 export const resumeEventEmail = onSchedule("every 1 minutes", enqueueEmailWork);
 
 export const deliverEventEmails = onTaskDispatched({

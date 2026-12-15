@@ -75,3 +75,43 @@ test("defers event updates before reset, skips quota overflow announcements, and
   assert.equal((await delivery.doc("change-b").get()).get("state"), "sent");
   assert.equal((await quota.doc("brevo").get()).get("window"), "2032-01-02");
 });
+
+test("delivers a pending host invitation and discards a revoked one", {
+  skip: !emulatorAddress && "Set FIRESTORE_EMULATOR_HOST to run the isolated queue test.",
+}, async (t) => {
+  const app = initializeApp({ projectId: "demo-taal-host-email" }, "host-invite-test");
+  const db = getFirestore(app);
+  const invitations = db.collection("hostInvitations");
+  const deliveries = db.collection("emailDeliveries");
+  t.after(() => Promise.all([db.collection("emailDeliveryControl"), invitations, deliveries].map((ref) => db.recursiveDelete(ref))));
+  const now = new Date("2032-01-01T13:00:00Z");
+  const createdAt = Timestamp.fromDate(now);
+  const token = "test-token";
+  const email = "invitee@example.test";
+  const batch = db.batch();
+  for (const id of ["pending", "revoked"]) {
+    batch.create(invitations.doc(id), {
+      email, expiresAt: timestamp("2032-01-03T00:00:00Z"),
+      ...(id === "revoked" && { revokedAt: createdAt }),
+    });
+    batch.create(deliveries.doc(id), {
+      token, invitationId: id, kind: "host-invite", priority: 0, state: "queued",
+      readyWindow: "0000-00-00", createdAt,
+    });
+  }
+  await batch.commit();
+  const sendLog = [];
+  await runEmailQueue({
+    db, appOrigin: "https://taal.example.test", timeZone: "UTC",
+    clock: () => now,
+    sendEmail: async (message) => { sendLog.push(message); return "sent"; },
+  });
+
+  assert.equal(sendLog.length, 1);
+  assert.equal(sendLog[0].email, email);
+  assert.match(sendLog[0].textContent, /https:\/\/taal.example.test\/host\/invite\/pending-test-token/);
+  assert.equal((await deliveries.doc("pending").get()).get("state"), "sent");
+  assert.equal((await deliveries.doc("revoked").get()).get("reason"), "invitation_unavailable");
+  assert.equal((await deliveries.doc("pending").get()).get("token"), undefined);
+  assert.equal((await deliveries.doc("revoked").get()).get("token"), undefined);
+});

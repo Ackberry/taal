@@ -81,7 +81,9 @@ function isCurrentRecipient(guest, recipient) {
 }
 
 function skip(transaction, ref, reason) {
-  transaction.update(ref, { state: "skipped", reason, finishedAt: FieldValue.serverTimestamp() });
+  transaction.update(ref, {
+    state: "skipped", reason, finishedAt: FieldValue.serverTimestamp(), token: FieldValue.delete(),
+  });
   return { status: "skipped", reason };
 }
 
@@ -97,18 +99,29 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
     if (delivery.kind === "announcement" && (originalWindow !== window || quota.used >= limit)) {
       return skip(transaction, ref, "announcement_quota");
     }
-    if (window > nextWindow(delivery.deferredWindow ?? originalWindow)) {
+    const hostInvite = delivery.kind === "host-invite";
+    if (!hostInvite && window > nextWindow(delivery.deferredWindow ?? originalWindow)) {
       return skip(transaction, ref, "expired");
     }
 
-    const eventRef = db.collection("events").doc(delivery.eventId);
-    const [eventDoc, guestDoc] = await transaction.getAll(
-      eventRef, eventRef.collection("participants").doc(delivery.recipient.participantId),
-    );
-    const event = eventDoc.data();
-    if (!event || !isCurrentRecipient(guestDoc.data(), delivery.recipient)) return skip(transaction, ref, "ineligible");
-    if (window !== originalWindow && event.startAt?.toMillis() <= now.getTime()) {
-      return skip(transaction, ref, "event_started");
+    let target;
+    if (hostInvite) {
+      const invite = (await transaction.get(db.collection("hostInvitations").doc(delivery.invitationId))).data();
+      if (!invite || invite.revokedAt || invite.acceptedAt || invite.expiresAt.toMillis() <= now.getTime()) {
+        return skip(transaction, ref, "invitation_unavailable");
+      }
+      target = { email: invite.email };
+    } else {
+      const eventRef = db.collection("events").doc(delivery.eventId);
+      const [eventDoc, guestDoc] = await transaction.getAll(
+        eventRef, eventRef.collection("participants").doc(delivery.recipient.participantId),
+      );
+      const event = eventDoc.data();
+      if (!event || !isCurrentRecipient(guestDoc.data(), delivery.recipient)) return skip(transaction, ref, "ineligible");
+      if (window !== originalWindow && event.startAt?.toMillis() <= now.getTime()) {
+        return skip(transaction, ref, "event_started");
+      }
+      target = { eventName: event.name };
     }
 
     if (quota.used >= limit) {
@@ -122,7 +135,7 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
 
     transaction.update(quotaRef, { used: quota.used + 1 });
     transaction.update(ref, { state: "submitting", claimedAt: Timestamp.fromDate(now) });
-    return { status: "claimed", delivery, eventName: event.name, used: quota.used + 1 };
+    return { status: "claimed", delivery, target, used: quota.used + 1 };
   });
 }
 
@@ -137,13 +150,21 @@ async function currentContact(auth, uid) {
 }
 
 function prepareMessage(appOrigin, claim, email) {
-  const { eventName, delivery } = claim;
+  const { target, delivery } = claim;
+  if (delivery.kind === "host-invite") {
+    const url = new URL(`/host/invite/${delivery.invitationId}-${delivery.token}`, appOrigin);
+    return {
+      email,
+      subject: "Taal · Invitation to host events",
+      textContent: `You’ve been invited to host events on Taal. Sign in with the invited Google account to accept.\n\n${url.href}`,
+    };
+  }
   const template = templates[delivery.kind];
   const eventUrl = new URL(`/events/${delivery.eventId}`, appOrigin);
   return {
     email,
     subject: `Taal · ${template.subject}`,
-    textContent: `${eventName}\n\n${template.text(delivery)}\n\nOpen the event in Taal: ${eventUrl.href}`,
+    textContent: `${target.eventName}\n\n${template.text(delivery)}\n\nOpen the event in Taal: ${eventUrl.href}`,
   };
 }
 
@@ -176,7 +197,7 @@ async function finishDelivery(db, ref, quotaRef, window, limit, result, now) {
         transaction.update(quotaRef, { used: Math.max(0, quota.used - 1) });
       }
       const state = result === "no_email" || result === "rejected" ? "skipped" : result;
-      transaction.update(ref, { state, reason: result, finishedAt: FieldValue.serverTimestamp() });
+      transaction.update(ref, { state, reason: result, finishedAt: FieldValue.serverTimestamp(), token: FieldValue.delete() });
     }
     return true;
   });
@@ -189,7 +210,9 @@ async function resolveInterruptedClaims(db, now) {
   if (claims.empty) return;
   const batch = db.batch();
   for (const claim of claims.docs) {
-    batch.update(claim.ref, { state: "unknown", reason: "interrupted_submission" }, { lastUpdateTime: claim.updateTime });
+    batch.update(claim.ref, {
+      state: "unknown", reason: "interrupted_submission", token: FieldValue.delete(),
+    }, { lastUpdateTime: claim.updateTime });
   }
   await batch.commit();
 }
@@ -225,7 +248,7 @@ export async function runEmailQueue({
     if (claim.status === "changed") continue;
     let outcome = claim.reason;
     if (claim.status === "claimed") {
-      const email = await currentContact(auth, claim.delivery.recipient.uid);
+      const email = claim.target.email ?? await currentContact(auth, claim.delivery.recipient.uid);
       if (windowFor(new Date(clock().getTime() + 15_000), timeZone) !== window) outcome = "boundary";
       else if (email === "retry") outcome = "retry";
       else outcome = email ? await sendEmail(prepareMessage(appOrigin, claim, email)) : "no_email";

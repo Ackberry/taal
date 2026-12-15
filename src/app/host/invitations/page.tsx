@@ -1,0 +1,23 @@
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import { getCurrentSession } from "@/lib/auth/session";
+import { HostInvitations } from "@/lib/events/host-invitations";
+import HostInvitationManager from "./host-invitation-manager";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export default async function HostInvitationsPage() {
+  const session = await getCurrentSession();
+  if (!session) redirect("/");
+  const invitations = await new HostInvitations().list(session.uid);
+  if (!invitations) notFound();
+
+  return (
+    <main className="page invite-page">
+      <p><Link className="text-button" href="/account">Back to account</Link></p>
+      <h1>Host invitations</h1>
+      <HostInvitationManager initialInvitations={invitations} />
+    </main>
+  );
+}
