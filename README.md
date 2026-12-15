@@ -278,3 +278,19 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions, and waitlist order.
+
+## Event check-in
+
+Confirmed guests can select **Show entry pass** on their event page. The event owner and confirmed guests with the event’s check-in grant can open `/events/{eventId}/check-in`. Camera scanning uses browser camera permission and a secure context. Scanners can also enter the pass code manually. The owner can grant or revoke scanning for confirmed guests on that page. Venue staff without a confirmed RSVP cannot receive a grant.
+
+All calls to `/api/events/{eventId}/check-in` require the app’s origin, a verified session, and JSON. Responses use `Cache-Control: private, no-store`.
+
+| Method | Input | Success |
+| --- | --- | --- |
+| `POST` | `{ action: "pass" }` | `200` with the confirmed caller’s opaque `token` and PNG `qrImage`. |
+| `POST` | `{ token }` | `200` with `{ status }`. Values are `admitted`, `already_checked_in`, and `invalid_pass`. |
+| `PATCH` | `{ participantId, allowed }` | Owner-only `204` after updating the selected confirmed guest’s grant. |
+
+Errors return `{ code, message }` with `400` for invalid input, `401` for an invalid session, `403` for the wrong origin, `404` for unavailable or unauthorized check-in, `415` for non-JSON, or `503` if unavailable.
+
+With Next.js and both Firebase emulators running, run `npm run test:check-in` to verify permissions, concurrent admission, and invalidated passes.

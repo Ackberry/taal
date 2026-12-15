@@ -13,7 +13,7 @@ type EventDetails = { startAt: string | null; referenceImages?: EventImageSummar
 
 type MemberEventView = { name: string; photo?: EventImageSummary } & (
   | { role: "host"; details: EventDetails }
-  | { role: "guest"; rsvpStatus: "confirmed"; details: EventDetails }
+  | { role: "guest"; rsvpStatus: "confirmed"; details: EventDetails; canCheckIn?: true }
   | { role: "guest"; rsvpStatus: "none" | "waitlisted" }
 );
 
@@ -41,7 +41,10 @@ function memberEventView(event: EventRecord, guest: EventParticipant | undefined
   const base = { name: event.name, role: "guest" } as const;
   switch (guest.rsvpStatus) {
     case "confirmed":
-      return { ...base, rsvpStatus: "confirmed", details: eventDetails(event) };
+      return {
+        ...base, rsvpStatus: "confirmed", details: eventDetails(event),
+        ...(guest.canCheckIn === true && { canCheckIn: true }),
+      };
     case "none":
     case "waitlisted":
       return { ...base, rsvpStatus: guest.rsvpStatus };
