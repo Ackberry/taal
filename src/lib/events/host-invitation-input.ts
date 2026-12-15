@@ -11,6 +11,13 @@ export function isHostInvitationId(value: unknown): value is string {
   return typeof value === "string" && invitationIdPattern.test(value);
 }
 
+export function parseHostInvitationLink(segment: unknown) {
+  if (typeof segment !== "string" || segment.length !== 80 || segment[36] !== "-") return null;
+  const id = segment.slice(0, 36);
+  const token = segment.slice(37);
+  return isHostInvitationId(id) && /^[A-Za-z0-9_-]{43}$/.test(token) ? { id, token } : null;
+}
+
 export type HostInvitationView = {
   id: string;
   email: string;

@@ -27,7 +27,10 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export default function SignInForm({ returnPath }: { returnPath: string }) {
+export default function SignInForm({ returnPath, googleOnly = false }: {
+  returnPath: string;
+  googleOnly?: boolean;
+}) {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
@@ -116,50 +119,54 @@ export default function SignInForm({ returnPath }: { returnPath: string }) {
         {pending === "google" ? "Opening Google…" : "Continue with Google"}
       </button>
 
-      <div className="option-divider">or</div>
+      {!googleOnly && (
+        <>
+          <div className="option-divider">or</div>
 
-      {confirmation ? (
-        <form className="stack" onSubmit={verifyCode}>
-          <p role="status">Code sent. Enter the six-digit code from your text.</p>
-          <label htmlFor="verification-code">Verification code</label>
-          <input
-            id="verification-code"
-            ref={codeInput}
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            autoComplete="one-time-code"
-            inputMode="numeric"
-            pattern="[0-9]{6}"
-            maxLength={6}
-            required
-          />
-          <button className="button" type="submit" disabled={busy}>
-            {pending === "verify" ? "Verifying…" : "Verify code"}
-          </button>
-          <button className="text-button" type="button" disabled={busy} onClick={resetCode}>
-            Use a different number or request a new code
-          </button>
-        </form>
-      ) : (
-        <form className="stack" onSubmit={sendCode}>
-          <label htmlFor="phone-number">U.S. phone number</label>
-          <input
-            id="phone-number"
-            ref={phoneInput}
-            type="tel"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
-            autoComplete="tel"
-            maxLength={40}
-            required
-          />
-          <button className="button" type="submit" disabled={busy}>
-            {pending === "sms" ? "Sending…" : "Get a code by text"}
-          </button>
-        </form>
+          {confirmation ? (
+            <form className="stack" onSubmit={verifyCode}>
+              <p role="status">Code sent. Enter the six-digit code from your text.</p>
+              <label htmlFor="verification-code">Verification code</label>
+              <input
+                id="verification-code"
+                ref={codeInput}
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                maxLength={6}
+                required
+              />
+              <button className="button" type="submit" disabled={busy}>
+                {pending === "verify" ? "Verifying…" : "Verify code"}
+              </button>
+              <button className="text-button" type="button" disabled={busy} onClick={resetCode}>
+                Use a different number or request a new code
+              </button>
+            </form>
+          ) : (
+            <form className="stack" onSubmit={sendCode}>
+              <label htmlFor="phone-number">U.S. phone number</label>
+              <input
+                id="phone-number"
+                ref={phoneInput}
+                type="tel"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                autoComplete="tel"
+                maxLength={40}
+                required
+              />
+              <button className="button" type="submit" disabled={busy}>
+                {pending === "sms" ? "Sending…" : "Get a code by text"}
+              </button>
+            </form>
+          )}
+        </>
       )}
       {error && <p className="error" role="alert">{error}</p>}
-      <div ref={captchaContainer} />
+      {!googleOnly && <div ref={captchaContainer} />}
     </div>
   );
 }

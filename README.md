@@ -296,3 +296,11 @@ Set `TAAL_PROJECT_OWNER_UID` to the verified Firebase UID for the owner. From **
 `POST /api/host/invitations` and `PATCH /api/host/invitations` require a verified owner session, the app’s origin, and JSON. Send `{ email }` to issue an invitation. A successful response returns `{ id, email, expiresAt, status }`. The response is `201` for a new seven-day invitation or `200` for the recipient’s existing live invitation. Issuing an invitation queues email and grants no host access. Send `{ id }` with `PATCH` to revoke a live invitation. Success returns `204`, including a repeat revocation of the same unexpired invitation.
 
 Errors return `{ code, message }` with `400` for invalid input, `401` for an invalid session, `403` for the wrong origin, `404` for a non-owner or unavailable invitation, `415` for non-JSON, or `503` if unavailable. The response uses `Cache-Control: private, no-store` and the acceptance token is sent only in the recipient’s email.
+
+## Accepting a host invitation
+
+An emailed host invitation resumes after Google sign-in. The visitor sees an explicit acceptance action only when the invitation is live and the verified Google email matches the recipient. Opening the page alone does not create host approval. On acceptance, the app consumes the link and approves the signed-in Firebase UID in one Firestore transaction, then opens `/host/events`.
+
+`POST /api/host/invitations/accept` requires a verified session, the app’s origin, and JSON `{ invite }` containing the full invitation path segment. It returns `204` on success. Errors return `{ code, message }` with `400` for missing input, `401` for an invalid session, `403` for the wrong origin, `404` for an unavailable or wrong-recipient link, `415` for non-JSON, or `503` if unavailable. Responses use `Cache-Control: private, no-store`. Verify Railway’s handling of invitation paths in staging with a disposable link before sending real invitations.
+
+For emulator tests, capture an owner session with the `signIn()` helper in `tests/events/emulator-session.mjs`. Use that UID for the local app’s `TAAL_PROJECT_OWNER_UID` and pass the path to the saved emulator session as `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Run `node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs`.

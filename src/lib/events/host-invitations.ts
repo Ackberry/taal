@@ -7,7 +7,7 @@ import { isHostInvitationId, normalizeHostInviteEmail, type HostInvitationView }
 
 const invitationDurationMs = 7 * 24 * 60 * 60_000;
 
-type HostInvitation = {
+export type HostInvitation = {
   email: string;
   tokenHash: string;
   expiresAt: Timestamp;
