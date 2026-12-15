@@ -13,6 +13,7 @@ export default async function HomePage() {
     return (
       <main className="page">
         <h1>Sign in to Taal</h1>
+        <p>Taal is for private events and collaborative playlists.</p>
         <SignInForm returnPath="/" />
       </main>
     );
