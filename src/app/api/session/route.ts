@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { FirebaseSessions, InvalidSessionCredentials, sessionCookieName, sessionCookieOptions } from "@/lib/auth/session";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -10,10 +11,10 @@ function sessionError(status: number, code: string, message: string) {
   return NextResponse.json({ code, message }, { status, headers });
 }
 
-function getOriginError(request: Request): NextResponse | null {
+function getOriginError(request: Request, unavailable: ReturnType<typeof startServerOperation>): Response | null {
   switch (checkSameOrigin(request)) {
     case "unavailable":
-      return sessionError(503, "session_unavailable", "Sign-in is unavailable right now.");
+      return unavailable("session_unavailable", "Sign-in is unavailable right now.");
     case "invalid":
       return sessionError(403, "invalid_origin", "This request couldn’t be verified.");
     case "allowed":
@@ -22,7 +23,8 @@ function getOriginError(request: Request): NextResponse | null {
 }
 
 export async function POST(request: Request) {
-  const originError = getOriginError(request);
+  const unavailable = startServerOperation("session.create");
+  const originError = getOriginError(request, unavailable);
   if (originError) return originError;
 
   const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -47,13 +49,13 @@ export async function POST(request: Request) {
       return sessionError(401, "invalid_sign_in", "We couldn’t verify that sign-in. Try signing in again.");
     }
 
-    console.error("Firebase could not create a Taal session.");
-    return sessionError(503, "session_unavailable", "Sign-in is unavailable right now. Try again later.");
+    return unavailable("session_unavailable", "Sign-in is unavailable right now. Try again later.");
   }
 }
 
 export async function DELETE(request: NextRequest) {
-  const originError = getOriginError(request);
+  const unavailable = startServerOperation("session.revoke");
+  const originError = getOriginError(request, unavailable);
   if (originError) return originError;
 
   const cookie = request.cookies.get(sessionCookieName)?.value;
@@ -61,8 +63,7 @@ export async function DELETE(request: NextRequest) {
     try {
       await new FirebaseSessions().revoke(cookie);
     } catch {
-      console.error("Taal could not revoke a session.");
-      return sessionError(503, "session_unavailable", "We couldn’t sign you out. Try again.");
+      return unavailable("session_unavailable", "We couldn’t sign you out. Try again.");
     }
   }
 

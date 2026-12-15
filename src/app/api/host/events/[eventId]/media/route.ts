@@ -4,6 +4,7 @@ import { EventImageError } from "@/lib/events/event-image";
 import { isEventImageId } from "@/lib/events/event-media-record";
 import { EventImageLimitError, HostEventMedia } from "@/lib/events/host-event-media";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 import { EventMediaInputError, readEventImageUpload } from "./read-upload";
 
 export const runtime = "nodejs";
@@ -17,9 +18,10 @@ function mediaError(status: number, code: string, message: string) {
 }
 
 async function changeMedia(request: Request, { params }: RouteContext<"/api/host/events/[eventId]/media">) {
+  const unavailable = startServerOperation(request.method === "POST" ? "host_event.media.upload" : "host_event.media.remove");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return mediaError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return mediaError(503, "media_unavailable", "Event media editing is unavailable.");
+  if (origin === "unavailable") return unavailable("media_unavailable", "Event media editing is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -46,8 +48,7 @@ async function changeMedia(request: Request, { params }: RouteContext<"/api/host
       return mediaError(error.code === "image_too_large" ? 413 : 400, error.code, error.message);
     }
     if (error instanceof EventImageLimitError) return mediaError(409, "image_limit_reached", error.message);
-    console.error("Taal could not update event media.");
-    return mediaError(503, "media_unavailable", "Couldn’t update event images. Try again later.");
+    return unavailable("media_unavailable", "Couldn’t update event images. Try again later.");
   }
 }
 

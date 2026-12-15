@@ -3,6 +3,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { featuredArtistLimit, featuredArtistNameLimit, parseEventListingUpdate } from "@/lib/events/event-listing-input";
 import { HostEvents } from "@/lib/events/host-events";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -13,9 +14,10 @@ function listingError(status: number, code: string, message: string) {
 }
 
 export async function PATCH(request: Request, { params }: RouteContext<"/api/host/events/[eventId]/listing">) {
+  const unavailable = startServerOperation("host_event.listing.update");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return listingError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return listingError(503, "events_unavailable", "Event listing settings are unavailable.");
+  if (origin === "unavailable") return unavailable("events_unavailable", "Event listing settings are unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -37,7 +39,6 @@ export async function PATCH(request: Request, { params }: RouteContext<"/api/hos
     if (!result) return listingError(404, "event_unavailable", "This event is unavailable.");
     return NextResponse.json(result, { headers });
   } catch {
-    console.error("Taal could not update the event listing.");
-    return listingError(503, "events_unavailable", "Couldn’t save the event listing. Try again later.");
+    return unavailable("events_unavailable", "Couldn’t save the event listing. Try again later.");
   }
 }

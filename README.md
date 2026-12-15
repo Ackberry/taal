@@ -278,3 +278,9 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions, and waitlist order.
+
+## Diagnosing pilot request failures
+
+Unexpected failures in session handling, core host event and invite writes, invite redemption, and RSVP return the usual error code and HTTP status with a `referenceId`. The generic message includes the same ID so a guest can report it. Search for this ID in Railway’s application logs. Each JSON entry contains the operation, reference ID, elapsed milliseconds, and the stable error code. The log call receives no request data or raw exception.
+
+Before the pilot, use a disposable invite in staging to check whether Railway’s HTTP logs capture the invite path. Also simulate an unavailable dependency in staging and use the response reference ID to locate the matching application log.
