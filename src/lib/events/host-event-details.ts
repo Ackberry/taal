@@ -4,6 +4,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { privateDetailKeys, type EditableEventDetails, type EventDetailsPatch } from "./event-details-input";
 import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
+import { queueEventUpdate } from "./event-update-queue";
 
 export class HostEventDetails {
   private readonly events;
@@ -41,6 +42,7 @@ export class HostEventDetails {
       }
 
       if (changedFields.length) {
+        await queueEventUpdate(transaction, ref, auditRef.id, changedFields);
         transaction.update(ref, { name, privateDetails });
         transaction.create(auditRef, {
           action: "event_details_updated",
