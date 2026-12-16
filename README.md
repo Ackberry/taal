@@ -259,11 +259,11 @@ Errors return `{ code, message }`. Expect `400` for invalid input, missing expir
 
 Errors contain `{ code, message }`. Expect `400` for a missing invite value, `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable invite, `415` for a non-JSON request, and `503` when redemption is unavailable. After 10 attempts against matching links in a 10-minute window for the same event and account, further attempts return `429` with a `Retry-After` header in seconds. Attempts by a blocked account count toward the limit.
 
-The browser entry point is `GET /invite/{slug}-{token}`. It checks availability on the server before showing sign-in. An invalid, expired, or disabled link returns the default 404. After Google or SMS verification, the browser reloads that same invite and sends the redemption request. On success it navigates to `/events/{eventId}`.
+The browser entry point is `GET /invite/{slug}-{token}`. It checks availability on the server before showing sign-in. An invalid, expired, or disabled link returns Taal’s 404 page with a link to the homepage. After Google or SMS verification, the browser reloads that same invite and sends the redemption request. On success it navigates to `/events/{eventId}`.
 
 ## Event view interface
 
-`GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. Eligible verified accounts without active membership see a locked preview for listed events. A verified account without access receives the default 404. Opening the event URL does not create membership.
+`GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. Eligible verified accounts without active membership see a locked preview for listed events. A verified account without access receives Taal’s 404 page. Opening the event URL does not create membership.
 
 `GET /api/events/{eventId}` requires a verified session. Active guests receive `{ name, role: "guest", rsvpStatus }`, with RSVP status `none`, `waitlisted`, or `confirmed`. Confirmed guests also receive `details` with `startAt` and the optional fields listed under the host event details interface. The event owner receives `{ name, role: "host", details }` with the same details shape. The start time is an ISO timestamp or null for TBA. Unset optional fields are omitted from the API response. The page displays TBA when `location` is unset. Both the page and endpoint use the current membership and RSVP status to determine which fields to return.
 
