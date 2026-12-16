@@ -1,7 +1,8 @@
 import "server-only";
 
-import { getFirestore, type DocumentReference, type Query, type Transaction } from "firebase-admin/firestore";
+import { FieldPath, getFirestore, type DocumentReference, type Query, type QueryDocumentSnapshot, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
+import { decodeDiscoveryCursor, discoveryCursorKey, encodeDiscoveryCursor } from "./discovery-cursor.ts";
 import { eventImageSummary, eventPhotoDocumentId, type EventImageRecord, type EventImageSummary } from "./event-media-record.ts";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
 import type { EventRecord } from "./event-record";
@@ -19,6 +20,8 @@ export type EventListing = {
 };
 
 export type EventListingCard = { listing: EventListing; locked: boolean };
+
+const discoveryPageSize = 24;
 
 export function canDiscoverEvent(event: EventRecord, participant: EventParticipant | undefined) {
   return event.listed === true && !participant?.blockedAt;
@@ -68,14 +71,45 @@ export async function readEventListingCards(
   );
 }
 
+export async function readDiscoveryPage(viewer: { uid: string; sessionKey: string }, cursor?: string) {
+  const db = getFirestore(getFirebaseAdminApp());
+  let key = cursor ? await discoveryCursorKey(db, viewer.sessionKey) : null;
+  const emptyPage: { cards: EventListingCard[]; nextCursor?: string } = { cards: [] };
+  if (cursor && !key) return emptyPage;
+
+  const after = cursor && key ? decodeDiscoveryCursor(cursor, key) : null;
+  const listed = db.collection("events").where("listed", "==", true).orderBy(FieldPath.documentId());
+  const query = (after ? listed.startAfter(after) : listed).limit(discoveryPageSize + 1);
+  const { cards, lastExamined } = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(query);
+    const page = snapshot.docs.slice(0, discoveryPageSize);
+    return {
+      cards: await projectListingDocuments(transaction, page, viewer.uid),
+      lastExamined: snapshot.size > discoveryPageSize ? page.at(-1)?.id : undefined,
+    };
+  }, { readOnly: true });
+  if (!lastExamined) return { cards };
+
+  key ??= await discoveryCursorKey(db, viewer.sessionKey);
+  return key ? { cards, nextCursor: encodeDiscoveryCursor(lastExamined, key) } : emptyPage;
+}
+
 export async function projectEventListingCards(
   transaction: Transaction,
   query: Query,
   viewerUid: string,
 ): Promise<EventListingCard[]> {
-  const participantKey = eventAccountKey(viewerUid);
   const snapshot = await transaction.get(query);
-  const cards = await Promise.all(snapshot.docs.map(async (doc) => {
+  return projectListingDocuments(transaction, snapshot.docs, viewerUid);
+}
+
+async function projectListingDocuments(
+  transaction: Transaction,
+  docs: QueryDocumentSnapshot[],
+  viewerUid: string,
+): Promise<EventListingCard[]> {
+  const participantKey = eventAccountKey(viewerUid);
+  const cards = await Promise.all(docs.map(async (doc) => {
     const event = doc.data() as EventRecord;
     const guestSnapshot = await transaction.get(doc.ref.collection("participants").doc(participantKey));
     const guest = guestSnapshot.data() as EventParticipant | undefined;
