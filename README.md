@@ -36,6 +36,12 @@ Open `http://localhost:3000`. The emulator supplies a simulated Google sign-in a
 
 For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
 
+## Diagnosing pilot request failures
+
+Unexpected failures in session handling, core host event and invite writes, invite redemption, and RSVP return the usual error code and HTTP status with a `referenceId`. The generic message includes the same ID so a guest can report it. Search for this ID in Railway’s application logs. Each JSON entry contains the operation, reference ID, elapsed milliseconds, and the stable error code. The log call receives no request data or raw exception.
+
+Before the pilot, use a disposable invite in staging to check whether Railway’s HTTP logs capture the invite path. Also simulate an unavailable dependency in staging and use the response reference ID to locate the matching application log.
+
 ## Event image storage
 
 For local event image work, add `storage` to the emulator startup command and set `FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199` when starting Next.js. The app uses the demo project’s local bucket. Run `npm run test:event-images` for image validation and `npm run test:event-image-storage` against the Storage emulator for upload, retrieval, and deletion.

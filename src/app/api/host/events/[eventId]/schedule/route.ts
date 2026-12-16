@@ -3,6 +3,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { EventStartInPastError } from "@/lib/events/event-start";
 import { HostEventSchedule } from "@/lib/events/host-event-schedule";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 import { parseUtcTimestamp } from "@/lib/time/utc-timestamp";
 
 export const runtime = "nodejs";
@@ -14,9 +15,10 @@ function scheduleError(status: number, code: string, message: string, fields?: {
 }
 
 export async function PATCH(request: Request, { params }: RouteContext<"/api/host/events/[eventId]/schedule">) {
+  const unavailable = startServerOperation("host_event.schedule.update");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return scheduleError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return scheduleError(503, "events_unavailable", "Event scheduling is unavailable.");
+  if (origin === "unavailable") return unavailable("events_unavailable", "Event scheduling is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -41,7 +43,6 @@ export async function PATCH(request: Request, { params }: RouteContext<"/api/hos
     if (error instanceof EventStartInPastError) {
       return scheduleError(400, "invalid_input", error.message, { startAt: error.message });
     }
-    console.error("Taal could not reschedule an event.");
-    return scheduleError(503, "events_unavailable", "Couldn’t save the event start. Try again later.");
+    return unavailable("events_unavailable", "Couldn’t save the event start. Try again later.");
   }
 }

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth/session";
 import { GuestRsvp } from "@/lib/events/guest-rsvp";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -12,9 +13,10 @@ function rsvpError(status: number, code: string, message: string) {
 }
 
 export async function POST(request: Request, { params }: RouteContext<"/api/events/[eventId]/rsvp">) {
+  const unavailable = startServerOperation("rsvp.submit");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return rsvpError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return rsvpError(503, "rsvp_unavailable", "RSVP is unavailable.");
+  if (origin === "unavailable") return unavailable("rsvp_unavailable", "RSVP is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -26,7 +28,6 @@ export async function POST(request: Request, { params }: RouteContext<"/api/even
 
     return NextResponse.json({ rsvpStatus }, { headers });
   } catch {
-    console.error("Taal could not save an RSVP.");
-    return rsvpError(503, "rsvp_unavailable", "RSVP is unavailable right now.");
+    return unavailable("rsvp_unavailable", "RSVP is unavailable right now.");
   }
 }

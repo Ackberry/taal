@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth/session";
 import { InviteRedemption } from "@/lib/events/invite-redemption";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -15,9 +16,10 @@ function redemptionError(status: number, code: string, message: string, retryAft
 }
 
 export async function POST(request: Request) {
+  const unavailable = startServerOperation("invite.redeem");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return redemptionError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return redemptionError(503, "redemption_unavailable", "Invite redemption is unavailable.");
+  if (origin === "unavailable") return unavailable("redemption_unavailable", "Invite redemption is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -43,7 +45,6 @@ export async function POST(request: Request) {
         return redemptionError(429, "rate_limited", "Too many attempts. Try again later.", result.retryAfter);
     }
   } catch {
-    console.error("Taal could not redeem an invite.");
-    return redemptionError(503, "redemption_unavailable", "Invite redemption is unavailable right now.");
+    return unavailable("redemption_unavailable", "Invite redemption is unavailable right now.");
   }
 }
