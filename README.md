@@ -271,6 +271,22 @@ Eligible verified nonmembers receive `{ role: "preview", eventId, name, banner?,
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `404` for a missing event or an account without access, and `503` when event data is unavailable.
 
+## Event check-in
+
+Confirmed guests can select **Show entry pass** on their event page. The event owner and confirmed guests with the event’s check-in grant can open `/events/{eventId}/check-in`. Camera scanning uses browser camera permission and a secure context. Scanners can also enter the pass code manually. The owner can grant or revoke scanning for confirmed guests on that page. Venue staff without a confirmed RSVP cannot receive a grant.
+
+All calls to `/api/events/{eventId}/check-in` require the app’s origin, a verified session, and JSON. Responses use `Cache-Control: private, no-store`.
+
+| Method | Input | Success |
+| --- | --- | --- |
+| `POST` | `{ action: "pass" }` | `200` with the confirmed caller’s opaque `token` and PNG `qrImage`. |
+| `POST` | `{ token }` | `200` with `{ status }`. Values are `admitted`, `already_checked_in`, and `invalid_pass`. |
+| `PATCH` | `{ participantId, allowed }` | Owner-only `204` after updating the selected confirmed guest’s grant. |
+
+Errors return `{ code, message }` with `400` for invalid input, `401` for an invalid session, `403` for the wrong origin, `404` for unavailable or unauthorized check-in, `415` for non-JSON, or `503` if unavailable.
+
+With Next.js and both Firebase emulators running, run `npm run test:check-in` to verify permissions, concurrent admission, and invalidated passes.
+
 ## RSVP interface
 
 `POST /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. The server uses the event ID and the signed-in account’s membership to decide the outcome. A successful response returns `200` and `{ rsvpStatus }` with `confirmed` or `waitlisted`. Repeat submissions return the guest’s current saved status. Fetch the event view for details available to that guest.

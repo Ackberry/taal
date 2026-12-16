@@ -22,6 +22,7 @@
 - Give the event host an **Edit permissions** action for each guest with a confirmed RSVP. The host can add or remove individual permissions, including publishing announcements and editing event details. Changes take effect immediately and preserve the guest’s membership and RSVP status. Using either permission requires a current confirmed RSVP.
 - Use a separate, unguessable token for each link. After Firebase verification, check the token, its expiration, and whether it is disabled on the server before redeeming the invite. Disabling or expiring a link stops future redemptions and leaves existing memberships, RSVPs, and permission grants in place.
 - Check event membership and RSVP status on the server before returning invite-only information, searching Spotify for an event, or accepting a song request. Exact event details and new song requests require a current confirmed RSVP. Members who have yet to RSVP or are waitlisted can open the event page and view their RSVP status.
+- Give confirmed guests an event-scoped QR entry pass. The event owner and confirmed guests with a current **Check in guests** grant can scan and admit guests. The owner can revoke a grant at any time. Record at most one admission per confirmed RSVP. Cancellation or removal invalidates the pass, and a later confirmation gets a fresh pass. Venue staff need a confirmed RSVP before the owner can grant check-in access. [GitHub issue #18](https://github.com/Ackberry/taal/issues/18)
 
 ## Event discovery and host profiles
 

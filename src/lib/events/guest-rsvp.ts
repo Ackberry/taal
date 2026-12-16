@@ -40,6 +40,8 @@ export class GuestRsvp {
       transaction.update(guestRef, {
         rsvpStatus,
         waitlistPosition: rsvpStatus === "waitlisted" ? rsvpSequence : null,
+        entryPass: null,
+        canCheckIn: false,
       });
       return rsvpStatus;
     });

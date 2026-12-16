@@ -74,6 +74,8 @@ export class InviteRedemption {
           rsvpStatus: "none",
           waitlistPosition: null,
           joinedAt: now,
+          entryPass: null,
+          canCheckIn: false,
         };
         transaction.set(participantRef, membership, { merge: true });
       }

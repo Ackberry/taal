@@ -75,6 +75,8 @@ export class HostEventCapacity {
           blockedAt,
           rsvpStatus: "none",
           waitlistPosition: null,
+          entryPass: null,
+          canCheckIn: false,
         });
       }
 
