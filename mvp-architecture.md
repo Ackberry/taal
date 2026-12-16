@@ -43,7 +43,7 @@ The host can open **Edit permissions** on a confirmed attendee’s row and selec
 
 ## Access by event state
 
-Each guest row assumes a verified Firebase session. On the ordinary event URL, active members see their RSVP and status view. Eligible accounts without active membership see the limited preview if the event is listed. Serve the signed-out homepage without loading or embedding event or host data. Additional signed-out homepage content is deferred. [GitHub issue #7](https://github.com/Ackberry/taal/issues/7)
+Each guest row assumes a verified Firebase session. On the ordinary event URL, active members see their RSVP and status view. Eligible accounts without active membership see the limited preview if the event is listed. Serve the signed-out homepage with static product copy and the sign-in options, without loading or embedding event or host data. [GitHub issue #7](https://github.com/Ackberry/taal/issues/7)
 
 | Event relationship | Ordinary event URL | Exact details and board | Request songs while open | Publish announcements | Edit event details |
 | --- | --- | --- | --- | --- | --- |
