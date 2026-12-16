@@ -7,6 +7,7 @@ import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transacti
 import { prepareEventImage } from "./event-image";
 import { eventImageLimit, eventPhotoDocumentId, isEventImageId, type EventImageKind, type EventImageRecord, type EventImageSummary } from "./event-media-record";
 import { isEventId, type EventRecord } from "./event-record";
+import { queueEventUpdate } from "./event-update-queue";
 
 type MediaUpload = { kind: EventImageKind; image: Buffer; alt: string };
 
@@ -46,9 +47,11 @@ export class HostEventMedia {
       if (current?.ownerUid !== uid) return null;
 
       const previous = mediaSnapshot.data() as EventImageRecord | undefined;
-      if (!previous) {
-        const count = current.mediaCount ?? (await transaction.get(media)).size;
-        if (count >= eventImageLimit) return { status: "full" } as const;
+      const count = previous ? null : current.mediaCount ?? (await transaction.get(media)).size;
+      if (count !== null && count >= eventImageLimit) return { status: "full" } as const;
+      const changedFields = [kind === "photo" ? "photo" : "referenceImages"] as const;
+      await queueEventUpdate(transaction, eventRef, auditRef.id, [...changedFields]);
+      if (count !== null) {
         // Count-changing uploads and removals write the same event document.
         transaction.update(eventRef, { mediaCount: count + 1 });
       }
@@ -56,7 +59,7 @@ export class HostEventMedia {
       transaction.create(auditRef, {
         action: "event_details_updated",
         actorUid: uid,
-        changedFields: [kind === "photo" ? "photo" : "referenceImages"],
+        changedFields,
         createdAt: FieldValue.serverTimestamp(),
       });
       return { status: "saved", previous } as const;
@@ -82,6 +85,7 @@ export class HostEventMedia {
       if (event?.ownerUid !== uid || image?.kind !== "reference") return null;
 
       const count = event.mediaCount ?? (await transaction.get(media)).size;
+      await queueEventUpdate(transaction, eventRef, auditRef.id, ["referenceImages"]);
       transaction.update(eventRef, { mediaCount: count - 1 });
       transaction.delete(imageRef);
       transaction.create(auditRef, {

@@ -278,3 +278,29 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions, and waitlist order.
+
+## Event update emails
+
+A successful change to event details, schedule, event photo, or reference images records the confirmed audience and changed field labels in the same Firestore transaction. The Firebase worker resolves eligible recipients through Firebase Auth, checks their current access and contact address before delivery, and uses the ordinary event URL. Unchanged or rejected edits and host-only settings do not create email records.
+
+Deploy the Firestore indexes and notification functions to the app’s Firebase project with a Node 22 Functions runtime. In the Functions environment, set `TAAL_APP_ORIGIN` to the canonical HTTPS origin, `BREVO_SENDER_EMAIL` to a verified sender, and `BREVO_QUOTA_TIME_ZONE` to the IANA time zone whose local midnight matches the Brevo account reset. Supply `BREVO_API_KEY` as a Firebase Functions secret. Use a dedicated Brevo account for Taal so the worker’s shared 300-send budget covers all quota usage. The function that enqueues tasks needs permission to enqueue the delivery task, and Cloud Tasks needs permission to invoke the task function.
+
+The Firestore creation trigger wakes the task queue after commit. A scheduled wake-up recovers pending work and resumes delivery at the daily reset. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
+
+Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
+
+## Host invitation issuance
+
+Set `TAAL_PROJECT_OWNER_UID` to the verified Firebase UID for the owner. From **Your account**, that person can open **Invite hosts**, enter the recipient’s email, and revoke a pending invitation. Enable the owner setting after the acceptance route is deployed so recipients can use the links they receive.
+
+`POST /api/host/invitations` and `PATCH /api/host/invitations` require a verified owner session, the app’s origin, and JSON. Send `{ email }` to issue an invitation. A successful response returns `{ id, email, expiresAt, status }`. The response is `201` for a new seven-day invitation or `200` for the recipient’s existing live invitation. Issuing an invitation queues email and grants no host access. Send `{ id }` with `PATCH` to revoke a live invitation. Success returns `204`, including a repeat revocation of the same unexpired invitation.
+
+Errors return `{ code, message }` with `400` for invalid input, `401` for an invalid session, `403` for the wrong origin, `404` for a non-owner or unavailable invitation, `415` for non-JSON, or `503` if unavailable. The response uses `Cache-Control: private, no-store` and the acceptance token is sent only in the recipient’s email.
+
+## Accepting a host invitation
+
+An emailed host invitation resumes after Google sign-in. The visitor sees an explicit acceptance action only when the invitation is live and the verified Google email matches the recipient. Opening the page alone does not create host approval. On acceptance, the app consumes the link and approves the signed-in Firebase UID in one Firestore transaction, then opens `/host/events`.
+
+`POST /api/host/invitations/accept` requires a verified session, the app’s origin, and JSON `{ invite }` containing the full invitation path segment. It returns `204` on success. Errors return `{ code, message }` with `400` for missing input, `401` for an invalid session, `403` for the wrong origin, `404` for an unavailable or wrong-recipient link, `415` for non-JSON, or `503` if unavailable. Responses use `Cache-Control: private, no-store`. Verify Railway’s handling of invitation paths in staging with a disposable link before sending real invitations.
+
+For emulator tests, capture an owner session with the `signIn()` helper in `tests/events/emulator-session.mjs`. Use that UID for the local app’s `TAAL_PROJECT_OWNER_UID` and pass the path to the saved emulator session as `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Run `node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs`.

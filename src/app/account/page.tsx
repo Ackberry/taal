@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import SignOutButton from "@/app/auth/sign-out-button";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEvents } from "@/lib/events/host-events";
+import { isProjectOwner } from "@/lib/events/host-invitations";
 import { HostProfiles } from "@/lib/events/host-profiles";
 import HideEventButton from "./hide-event-button";
 import HostDisplayNameForm from "./host-display-name-form";
@@ -17,6 +18,7 @@ export default async function AccountPage() {
     <main className="page">
       <h1>You’re signed in</h1>
       <p><Link href="/">Discover events</Link></p>
+      {isProjectOwner(session.uid) && <p><Link href="/host/invitations" prefetch={false}>Invite hosts</Link></p>}
       {host && (
         <>
           <p><Link href="/host/events">Manage your events</Link></p>
