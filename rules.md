@@ -71,18 +71,6 @@
 - Each event has its own announcement board. The event host and guests the host authorizes to post can publish announcements for that event. Guest access to the board, including posting, requires a current confirmed RSVP. Waitlisted guests can read earlier announcements on the board after they are approved.
 - When the host or an authorized guest publishes an event announcement, notify guests who have a confirmed RSVP and an email address at the time of publication. Send a generic email saying there is a new announcement, using the link and content rules under [RSVP, guest confirmation, and event updates](#rsvp-guest-confirmation-and-event-updates). Guests can read the announcement and catch up on earlier posts in Taal after approval.
 
-## Event email quota
-
-When Brevo’s daily email quota is exhausted, apply these rules to pending event emails and any created before the next reset.
-
-| Email | Overflow behavior |
-| --- | --- |
-| RSVP confirmation | Carry it into the next quota window. Send only if the RSVP that triggered it is still confirmed. A canceled RSVP followed by a new confirmation uses the new confirmation’s email. |
-| Attendee-facing event update | Carry it into the next quota window. Send only to a guest who still has a confirmed RSVP and event access. Show the changed field labels and link to the current event details. |
-| Event announcement | Skip the email for any recipient still pending once quota runs out, including emails created while sending is paused. The post stays on the event’s announcement board. |
-
-Before sending a carried email, check the guest’s current event access, confirmed RSVP, latest contact email, and the event’s current start time. Skip it if the guest is ineligible, has no email, the event is unavailable to the guest, or the known start time has arrived. A TBA start can still qualify. A carried email expires when the next quota window ends, including if that window also runs out of quota. [GitHub issue #9](https://github.com/Ackberry/taal/issues/9)
-
 ## Host approval and playlist creation
 
 - Guest submissions appear in a list for the host to review. The host selects one or more tracks and clicks **Add** to approve them and send them to Spotify.
