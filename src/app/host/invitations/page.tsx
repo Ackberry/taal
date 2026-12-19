@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
+import { isHostInvitationIssuanceEnabled } from "@/lib/events/host-invitation-rollout";
 import { HostInvitations } from "@/lib/events/host-invitations";
 import HostInvitationManager from "./host-invitation-manager";
 
@@ -17,7 +18,7 @@ export default async function HostInvitationsPage() {
     <main className="page invite-page">
       <p><Link className="text-button" href="/account">Back to account</Link></p>
       <h1>Host invitations</h1>
-      <HostInvitationManager initialInvitations={invitations} />
+      <HostInvitationManager initialInvitations={invitations} issuanceEnabled={isHostInvitationIssuanceEnabled()} />
     </main>
   );
 }

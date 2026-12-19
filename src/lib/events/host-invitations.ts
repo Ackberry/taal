@@ -3,6 +3,7 @@ import "server-only";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import { isHostInvitationIssuanceEnabled } from "./host-invitation-rollout";
 import { isHostInvitationId, normalizeHostInviteEmail, type HostInvitationView } from "./host-invitation-input";
 
 const invitationDurationMs = 7 * 24 * 60 * 60_000;
@@ -47,7 +48,7 @@ export class HostInvitations {
 
   async issue(uid: string, address: unknown) {
     const email = normalizeHostInviteEmail(address);
-    if (!isProjectOwner(uid) || !email) return null;
+    if (!isProjectOwner(uid) || !isHostInvitationIssuanceEnabled() || !email) return null;
 
     const invitation = this.invitations.doc(randomUUID());
     const recipient = this.db.collection("hostInvitationRecipients").doc(hashHostInvitationValue(email));

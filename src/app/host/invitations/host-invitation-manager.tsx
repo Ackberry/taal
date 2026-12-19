@@ -3,8 +3,9 @@
 import { useState, type FormEvent } from "react";
 import type { HostInvitationView } from "@/lib/events/host-invitation-input";
 
-export default function HostInvitationManager({ initialInvitations }: {
+export default function HostInvitationManager({ initialInvitations, issuanceEnabled }: {
   initialInvitations: HostInvitationView[];
+  issuanceEnabled: boolean;
 }) {
   const [invitations, setInvitations] = useState(initialInvitations);
   const [email, setEmail] = useState("");
@@ -46,13 +47,15 @@ export default function HostInvitationManager({ initialInvitations }: {
 
   return (
     <>
-      <form className="stack invite-panel" onSubmit={issue}>
-        <label htmlFor="host-invite-email">Recipient email</label>
-        <input id="host-invite-email" type="email" autoComplete="email" maxLength={254}
-          value={email} onChange={(event) => setEmail(event.target.value)} required />
-        <p>The invitation expires in seven days.</p>
-        <button type="submit" className="button" disabled={pending}>Send host invitation</button>
-      </form>
+      {issuanceEnabled ? (
+        <form className="stack invite-panel" onSubmit={issue}>
+          <label htmlFor="host-invite-email">Recipient email</label>
+          <input id="host-invite-email" type="email" autoComplete="email" maxLength={254}
+            value={email} onChange={(event) => setEmail(event.target.value)} required />
+          <p>The invitation expires in seven days.</p>
+          <button type="submit" className="button" disabled={pending}>Send host invitation</button>
+        </form>
+      ) : <p>Sending host invitations is not enabled.</p>}
       <p role="status">{message}</p>
       {invitations.length > 0 && (
         <section aria-labelledby="recent-invitations">
