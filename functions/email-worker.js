@@ -35,43 +35,59 @@ async function expandBatch(db, auth, timeZone) {
   if (!batch) return false;
   const { eventId, labels, recipients, createdAt } = batch.data();
   const { users } = await auth.getUsers(recipients.map(({ uid }) => ({ uid })));
-  const addressable = new Set(users.filter(({ email, disabled }) => email && !disabled).map(({ uid }) => uid));
+  const accounts = new Map(users.map((user) => [user.uid, user]));
+  const readyWindow = windowFor(createdAt.toDate(), timeZone);
 
   await db.runTransaction(async (transaction) => {
     if ((await transaction.get(batch.ref)).get("state") !== "pending") return;
     let deliveryCount = 0;
     for (const recipient of recipients) {
-      if (!addressable.has(recipient.uid)) continue;
-      transaction.create(db.collection("emailDeliveries").doc(`${batch.id}-${recipient.participantId}`), {
-        kind: "event-update", priority: 0, eventId, labels, recipient, createdAt, state: "queued",
-        readyWindow: windowFor(createdAt.toDate(), timeZone),
-      });
-      deliveryCount++;
+      const account = accounts.get(recipient.uid);
+      const ref = db.collection("emailDeliveries").doc(`${batch.id}-${recipient.participantId}`);
+      const delivery = { kind: "event-update", priority: 0, eventId, labels, recipient, createdAt };
+      if (!account || account.disabled || !account.email) {
+        transaction.create(ref, {
+          ...delivery, state: "skipped", reason: !account || account.disabled ? "ineligible" : "no_email",
+          finishedAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        transaction.create(ref, { ...delivery, state: "queued", readyWindow });
+        deliveryCount++;
+      }
     }
-    transaction.update(batch.ref, { state: "expanded", recipients: FieldValue.delete(), deliveryCount });
+    transaction.update(batch.ref, {
+      state: "expanded", recipients: FieldValue.delete(), deliveryCount, skippedCount: recipients.length - deliveryCount,
+    });
   });
   return true;
 }
 
 async function synchronizeQuota(db, quota, window, timeZone, limit) {
-  const changed = await db.runTransaction(async (transaction) => {
+  const control = await db.runTransaction(async (transaction) => {
     const current = (await transaction.get(quota)).data();
-    if (current && current.window >= window) return false;
+    if (current && current.window >= window) return { ...current, opened: false };
     transaction.set(quota, { window, used: 0 });
-    return !!current;
+    return { window, used: 0, opened: true, reset: !!current };
   });
 
-  if (changed) report({ operation: "email_quota_reset", window, nextWindow: nextWindow(window), timeZone, limit });
+  if (control.reset) report({ operation: "email_quota_reset", window, nextWindow: nextWindow(window), timeZone, limit });
+  return control;
 }
 
 async function findDelivery(db, window, allowAnnouncements) {
   for (const priority of allowAnnouncements ? priorities : [0]) {
     const [delivery] = (await db.collection("emailDeliveries").where("state", "==", "queued")
-      .where("priority", "==", priority).where("readyWindow", "<=", window)
-      .orderBy("readyWindow").orderBy("createdAt").limit(1).get()).docs;
+      .where("priority", "==", priority).where("readyWindow", "==", window)
+      .orderBy("createdAt").limit(1).get()).docs;
     if (delivery) return delivery.ref;
   }
   return null;
+}
+
+async function reportHeldDeliveries(db, window, exhausted) {
+  const { count } = (await db.collection("emailDeliveries").where("state", "==", "queued")
+    .where("readyWindow", exhausted ? "<=" : "<", window).count().get()).data();
+  if (count) report({ operation: "email_queue_held", window, count });
 }
 
 function isCurrentRecipient(guest, recipient) {
@@ -90,16 +106,17 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
     const [deliveryDoc, quotaDoc] = await transaction.getAll(ref, quotaRef);
     const delivery = deliveryDoc.data();
     const quota = quotaDoc.data();
-    if (delivery?.state !== "queued" || delivery.readyWindow > window) return { status: "changed" };
+    if (delivery?.state !== "queued" || delivery.readyWindow !== window) return { status: "changed" };
     if (quota?.window !== window || quota.pauseUntil?.toMillis() > now.getTime()) return { status: "paused" };
 
+    // Older builds could move readyWindow forward. Restore the originating window
+    // so legacy deferred records cannot be sent under a fresh quota.
     const originalWindow = windowFor(delivery.createdAt.toDate(), timeZone);
-    if (delivery.kind === "announcement" && (originalWindow !== window || quota.used >= limit)) {
-      return skip(transaction, ref, "announcement_quota");
+    if (originalWindow !== window) {
+      transaction.update(ref, { readyWindow: originalWindow });
+      return { status: "held" };
     }
-    if (window > nextWindow(delivery.deferredWindow ?? originalWindow)) {
-      return skip(transaction, ref, "expired");
-    }
+    if (quota.used >= limit) return { status: "exhausted" };
 
     const eventRef = db.collection("events").doc(delivery.eventId);
     const [eventDoc, guestDoc] = await transaction.getAll(
@@ -107,18 +124,6 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
     );
     const event = eventDoc.data();
     if (!event || !isCurrentRecipient(guestDoc.data(), delivery.recipient)) return skip(transaction, ref, "ineligible");
-    if (window !== originalWindow && event.startAt?.toMillis() <= now.getTime()) {
-      return skip(transaction, ref, "event_started");
-    }
-
-    if (quota.used >= limit) {
-      transaction.update(ref, {
-        readyWindow: nextWindow(window),
-        deferredWindow: delivery.deferredWindow ?? window,
-        reason: "quota_deferred",
-      });
-      return { status: "deferred", reason: "quota_deferred" };
-    }
 
     transaction.update(quotaRef, { used: quota.used + 1 });
     transaction.update(ref, { state: "submitting", claimedAt: Timestamp.fromDate(now) });
@@ -157,12 +162,7 @@ async function finishDelivery(db, ref, quotaRef, window, limit, result, now) {
 
     if (result === "quota") {
       if (sameWindow) transaction.update(quotaRef, { used: limit });
-      transaction.update(ref, {
-        state: delivery.kind === "announcement" ? "skipped" : "queued",
-        readyWindow: nextWindow(window),
-        deferredWindow: delivery.deferredWindow ?? window,
-        reason: delivery.kind === "announcement" ? "announcement_quota" : "quota_deferred",
-      });
+      transaction.update(ref, { state: "queued", reason: "quota" });
     } else if (result === "retry" || result === "boundary") {
       if (sameWindow) {
         transaction.update(quotaRef, {
@@ -199,23 +199,30 @@ export async function runEmailQueue({
 }) {
   const started = clock();
   await resolveInterruptedClaims(db, started);
+  let reportBacklog = false;
   for (let index = 0; index < 3; index++) {
     if (!await expandBatch(db, auth, timeZone)) break;
+    reportBacklog = true;
   }
   const pendingBatches = await db.collection("eventEmailBatches").where("state", "==", "pending").limit(1).get();
 
   const quota = db.collection("emailDeliveryControl").doc("brevo");
   let syncedWindow;
-  let reportedExhaustion = false;
+  let exhausted = false;
   const counts = {};
   for (let index = 0; index < 24; index++) {
     const now = clock();
     if (now.getTime() - started.getTime() > 65_000) break;
     const window = windowFor(now, timeZone);
     if (window !== syncedWindow) {
-      await synchronizeQuota(db, quota, window, timeZone, limit);
+      const control = await synchronizeQuota(db, quota, window, timeZone, limit);
       syncedWindow = window;
-      reportedExhaustion = false;
+      reportBacklog ||= control.opened;
+      if (control.window !== window || control.pauseUntil?.toMillis() > now.getTime()) break;
+      if (control.used >= limit) {
+        exhausted = true;
+        break;
+      }
     }
 
     const ref = await findDelivery(db, window, pendingBatches.empty);
@@ -223,6 +230,15 @@ export async function runEmailQueue({
     const claim = await claimDelivery(db, ref, quota, window, timeZone, limit, now);
     if (claim.status === "paused") break;
     if (claim.status === "changed") continue;
+    if (claim.status === "held") {
+      reportBacklog = true;
+      continue;
+    }
+    if (claim.status === "exhausted") {
+      exhausted = true;
+      reportBacklog = true;
+      break;
+    }
     let outcome = claim.reason;
     if (claim.status === "claimed") {
       const email = await currentContact(auth, claim.delivery.recipient.uid);
@@ -233,13 +249,15 @@ export async function runEmailQueue({
     }
     counts[outcome] = (counts[outcome] ?? 0) + 1;
 
-    if (!reportedExhaustion && (claim.status === "deferred" || outcome === "quota" ||
-        (outcome === "sent" && claim.used === limit) || outcome === "announcement_quota")) {
+    if (outcome === "quota" || ((outcome === "sent" || outcome === "unknown") && claim.used === limit)) {
+      exhausted = true;
+      reportBacklog = true;
       report({ operation: "email_quota_exhausted", window, nextWindow: nextWindow(window), timeZone, limit });
-      reportedExhaustion = true;
+      break;
     }
     if (outcome === "retry" || outcome === "boundary") break;
   }
 
   if (Object.keys(counts).length) report({ operation: "email_queue", window: syncedWindow, outcomes: counts });
+  if (reportBacklog && syncedWindow) await reportHeldDeliveries(db, syncedWindow, exhausted);
 }

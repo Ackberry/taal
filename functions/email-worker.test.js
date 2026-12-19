@@ -1,77 +1,204 @@
 import assert from "node:assert/strict";
+import console from "node:console";
 import process from "node:process";
 import test from "node:test";
-import { initializeApp } from "firebase-admin/app";
+import { deleteApp, initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { runEmailQueue } from "./email-worker.js";
 
-const emulatorAddress = process.env.FIRESTORE_EMULATOR_HOST;
+const skip = !process.env.FIRESTORE_EMULATOR_HOST && "Set FIRESTORE_EMULATOR_HOST to run the isolated queue tests.";
 const timestamp = (value) => Timestamp.fromDate(new Date(value));
 
-test("defers event updates before reset, skips quota overflow announcements, and sends each update once", {
-  skip: !emulatorAddress && "Set FIRESTORE_EMULATOR_HOST to run the isolated queue test.",
-}, async (t) => {
-  const app = initializeApp({ projectId: "demo-taal-email-worker" });
+async function fixture(t, name) {
+  const app = initializeApp({ projectId: `demo-taal-${name}` }, name);
   const db = getFirestore(app);
   const event = db.collection("events").doc("queue-test");
   const batches = db.collection("eventEmailBatches");
-  const delivery = db.collection("emailDeliveries");
-  const quota = db.collection("emailDeliveryControl");
-  t.after(() => Promise.all([event, batches, delivery, quota].map((ref) => db.recursiveDelete(ref))));
+  const deliveries = db.collection("emailDeliveries");
+  const quota = db.collection("emailDeliveryControl").doc("brevo");
+  t.after(async () => {
+    try {
+      await Promise.all([event, batches, deliveries, quota].map((ref) => db.recursiveDelete(ref)));
+    } finally {
+      await deleteApp(app);
+    }
+  });
 
-  let now = new Date("2032-01-01T23:58:00Z");
   const joinedAt = timestamp("2032-01-01T00:00:00Z");
-  const members = ["a", "b", "c"].map((id) => ({ participantId: id, uid: id, joinedAt }));
+  const members = Object.fromEntries(["a", "b", "c", "disabled", "missing"].map((id) => [
+    id, { participantId: id, uid: id, joinedAt },
+  ]));
+  const seed = db.batch().create(event, {
+    name: "Event listing name", startAt: timestamp("2032-01-03T00:00:00Z"),
+    privateDetails: { location: "Private location" },
+  });
+  for (const recipient of Object.values(members)) {
+    seed.create(event.collection("participants").doc(recipient.participantId), {
+      uid: recipient.uid, joinedAt, rsvpStatus: "confirmed", membershipStatus: "active",
+    });
+  }
+  await seed.commit();
+
   const users = new Map([["a", "guest-a@example.test"], ["b", "guest-b@example.test"]]);
   const auth = {
     async getUsers(ids) {
-      return { users: ids.map(({ uid }) => ({ uid, email: users.get(uid) })) };
+      return { users: ids.filter(({ uid }) => uid !== "missing").map(({ uid }) => ({
+        uid, email: uid === "disabled" ? "disabled@example.test" : users.get(uid), disabled: uid === "disabled",
+      })) };
     },
     async getUser(uid) {
       return { uid, email: users.get(uid) };
     },
   };
   const sendLog = [];
-  const run = () => runEmailQueue({
+  let now = new Date("2032-01-01T23:58:00Z");
+  const run = (options) => runEmailQueue({
     db, auth, limit: 1, timeZone: "UTC", appOrigin: "https://taal.example.test",
     clock: () => now,
     sendEmail: async (message) => { sendLog.push(message); return "sent"; },
+    ...options,
   });
-  const createdAt = Timestamp.fromDate(now);
-  const batch = db.batch().create(event, {
-    name: "Event listing name", startAt: timestamp("2032-01-03T00:00:00Z"),
-    privateDetails: { location: "Private location" },
+  const queue = (id, recipients, labels = ["Venue or address"]) => batches.doc(id).create({
+    eventId: event.id, labels, createdAt: Timestamp.fromDate(now),
+    recipients: recipients.map((recipient) => members[recipient]), state: "pending",
   });
-  for (const recipient of members) {
-    batch.create(event.collection("participants").doc(recipient.participantId), {
-      uid: recipient.uid, joinedAt, rsvpStatus: "confirmed", membershipStatus: "active",
-    });
+  const seedDelivery = (id, kind, readyWindow) => deliveries.doc(id).create({
+    eventId: event.id, recipient: members.b, kind, priority: kind === "announcement" ? 1 : 0,
+    labels: ["Old venue"], state: "queued", createdAt: timestamp("2032-01-01T23:50:00Z"), readyWindow,
+  });
+  return { batches, deliveries, quota, users, sendLog, queue, seedDelivery, run,
+    setTime: (time) => { now = new Date(time); } };
+}
+
+test("local quota holds old updates and announcements, leaving fresh work and no-email records intact", { skip }, async (t) => {
+  const logger = t.mock.method(console, "info", () => {});
+  const f = await fixture(t, "email-local-quota");
+  await f.queue("change", ["a", "b", "c", "disabled", "missing"]);
+  await f.seedDelivery("announcement", "announcement", "2032-01-01");
+  await f.seedDelivery("legacy-carried", "event-update", "2032-01-02");
+
+  await f.run();
+  assert.equal(f.sendLog.length, 1);
+  assert.equal(f.sendLog[0].email, f.users.get("a"));
+  assert.match(f.sendLog[0].textContent, /Event listing name.*Updated: Venue or address/s);
+  assert.match(f.sendLog[0].textContent, /https:\/\/taal.example.test\/events\/queue-test/);
+  assert.doesNotMatch(f.sendLog[0].textContent, /Private location|invite/);
+  const oldSnapshots = [];
+  for (const id of ["change-b", "announcement"]) {
+    const held = await f.deliveries.doc(id).get();
+    assert.equal(held.get("state"), "queued");
+    assert.equal(held.get("readyWindow"), "2032-01-01");
+    assert.equal(held.get("finishedAt"), undefined);
+    oldSnapshots.push(held);
   }
-  batch.create(batches.doc("change"), {
-    eventId: event.id, labels: ["Venue or address"], createdAt, recipients: members, state: "pending",
-  });
-  batch.create(delivery.doc("announcement"), {
-    eventId: event.id, recipient: members[0], kind: "announcement", priority: 1,
-    state: "queued", createdAt, readyWindow: "2032-01-01",
-  });
-  await batch.commit();
+  assert.ok(logger.mock.calls.map(({ arguments: [line] }) => JSON.parse(line)).some(
+    (record) => record.operation === "email_queue_held" && record.window === "2032-01-01" && record.count === 2,
+  ));
+  const noEmail = await f.deliveries.doc("change-c").get();
+  assert.equal(noEmail.get("state"), "skipped");
+  assert.equal(noEmail.get("reason"), "no_email");
+  assert.ok(noEmail.get("finishedAt") instanceof Timestamp);
+  for (const id of ["disabled", "missing"]) {
+    const skipped = await f.deliveries.doc(`change-${id}`).get();
+    assert.equal(skipped.get("state"), "skipped");
+    assert.equal(skipped.get("reason"), "ineligible");
+  }
+  const expanded = await f.batches.doc("change").get();
+  assert.equal(expanded.get("deliveryCount"), 2);
+  assert.equal(expanded.get("skippedCount"), 3);
 
-  await run();
-  assert.equal(sendLog.length, 1);
-  assert.equal(sendLog[0].email, users.get("a"));
-  assert.match(sendLog[0].textContent, /Event listing name.*Updated: Venue or address/s);
-  assert.match(sendLog[0].textContent, /https:\/\/taal.example.test\/events\/queue-test/);
-  assert.doesNotMatch(sendLog[0].textContent, /Private location|invite/);
-  assert.equal((await delivery.doc("change-b").get()).get("reason"), "quota_deferred");
-  assert.equal((await delivery.doc("change-c").get()).exists, false);
-  assert.equal((await delivery.doc("announcement").get()).get("reason"), "announcement_quota");
+  // A pending batch that missed its window remains a durable, unsent delivery.
+  await f.queue("late-expansion", ["b"], ["Old reference images"]);
+  f.setTime("2032-01-02T00:01:00Z");
+  await f.queue("fresh", ["b"], ["New name"]);
+  f.users.set("b", "new-address@example.test");
+  await f.run();
+  await f.run();
+  assert.equal(f.sendLog.length, 2);
+  assert.equal(f.sendLog[1].email, "new-address@example.test");
+  assert.match(f.sendLog[1].textContent, /Updated: New name/);
+  assert.equal((await f.deliveries.doc("fresh-b").get()).get("state"), "sent");
+  assert.equal((await f.quota.get()).get("window"), "2032-01-02");
 
-  now = new Date("2032-01-02T00:01:00Z");
-  users.set("b", "new-address@example.test");
-  await run();
-  await run();
-  assert.equal(sendLog.length, 2);
-  assert.equal(sendLog[1].email, "new-address@example.test");
-  assert.equal((await delivery.doc("change-b").get()).get("state"), "sent");
-  assert.equal((await quota.doc("brevo").get()).get("window"), "2032-01-02");
+  f.setTime("2032-01-04T00:01:00Z");
+  await f.run();
+  assert.equal(f.sendLog.length, 2);
+  for (const previous of oldSnapshots) {
+    assert.deepEqual((await previous.ref.get()).data(), previous.data());
+  }
+  for (const id of ["legacy-carried", "late-expansion-b"]) {
+    const held = await f.deliveries.doc(id).get();
+    assert.equal(held.get("state"), "queued");
+    assert.equal(held.get("readyWindow"), "2032-01-01");
+  }
+  assert.equal((await f.deliveries.doc("change-c").get()).get("finishedAt").toMillis(), noEmail.get("finishedAt").toMillis());
+});
+
+test("provider quota stops further submissions, even below the local cap", { skip }, async (t) => {
+  const f = await fixture(t, "email-provider-quota");
+  await f.queue("old", ["a", "b"]);
+  const rejected = [];
+  await f.run({ limit: 5, sendEmail: async (message) => { rejected.push(message.email); return "quota"; } });
+  assert.deepEqual(rejected, ["guest-a@example.test"]);
+  assert.equal((await f.quota.get()).get("used"), 5);
+  await f.run({ limit: 5 });
+  assert.equal(f.sendLog.length, 0);
+  const providerHeld = await f.deliveries.doc("old-a").get();
+  assert.equal(providerHeld.get("state"), "queued");
+  assert.equal(providerHeld.get("reason"), "quota");
+  assert.equal(providerHeld.get("readyWindow"), "2032-01-01");
+  assert.equal((await f.deliveries.doc("old-b").get()).get("state"), "queued");
+
+  f.setTime("2032-01-02T12:00:00Z");
+  await f.queue("fresh", ["b"], ["New schedule"]);
+  await f.run({ limit: 5 });
+  assert.deepEqual(f.sendLog.map(({ email }) => email), ["guest-b@example.test"]);
+  assert.match(f.sendLog[0].textContent, /Updated: New schedule/);
+  assert.deepEqual((await providerHeld.ref.get()).data(), providerHeld.data());
+  assert.equal((await f.quota.get()).get("used"), 1);
+});
+
+test("a transient retry pauses the current window and releases its quota permit", { skip }, async (t) => {
+  const f = await fixture(t, "email-retry");
+  await f.queue("change", ["a"]);
+  await f.run({ sendEmail: async () => "retry" });
+  const retried = await f.deliveries.doc("change-a").get();
+  assert.equal(retried.get("state"), "queued");
+  assert.equal(retried.get("reason"), "retry");
+  assert.equal((await f.quota.get()).get("used"), 0);
+
+  f.setTime("2032-01-01T23:58:30Z");
+  await f.run();
+  assert.equal(f.sendLog.length, 0);
+  f.setTime("2032-01-01T23:59:01Z");
+  await f.run();
+  await f.run();
+  assert.equal(f.sendLog.length, 1);
+  assert.equal((await retried.ref.get()).get("state"), "sent");
+});
+
+test("the boundary guard releases its permit without sending old work after reset", { skip }, async (t) => {
+  const f = await fixture(t, "email-boundary");
+  f.setTime("2032-01-01T23:59:51Z");
+  await f.queue("old", ["a"]);
+  await f.run();
+  assert.equal(f.sendLog.length, 0);
+  assert.equal((await f.quota.get()).get("used"), 0);
+  assert.equal((await f.deliveries.doc("old-a").get()).get("reason"), "boundary");
+
+  f.setTime("2032-01-02T00:00:10Z");
+  await f.queue("fresh", ["b"]);
+  await f.run();
+  assert.deepEqual(f.sendLog.map(({ email }) => email), ["guest-b@example.test"]);
+  assert.equal((await f.deliveries.doc("old-a").get()).get("state"), "queued");
+});
+
+test("parallel worker runs share the same atomic quota reservation", { skip }, async (t) => {
+  const f = await fixture(t, "email-atomic-quota");
+  await f.queue("change", ["a", "b"]);
+  await Promise.all([f.run(), f.run()]);
+  assert.deepEqual(f.sendLog.map(({ email }) => email), ["guest-a@example.test"]);
+  assert.equal((await f.quota.get()).get("used"), 1);
+  assert.equal((await f.deliveries.doc("change-a").get()).get("state"), "sent");
+  assert.equal((await f.deliveries.doc("change-b").get()).get("state"), "queued");
 });
