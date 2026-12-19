@@ -77,9 +77,19 @@ async function synchronizeQuota(db, quota, window, timeZone, limit) {
 
 async function findDelivery(db, window, allowAnnouncements) {
   for (const priority of allowAnnouncements ? priorities : [0]) {
-    const [delivery] = (await db.collection("emailDeliveries").where("state", "==", "queued")
-      .where("priority", "==", priority).where("readyWindow", "in", [hostInviteWindow, window])
-      .orderBy("createdAt").limit(1).get()).docs;
+    const queued = db.collection("emailDeliveries").where("state", "==", "queued").where("priority", "==", priority);
+    // Older invitation workers replaced the sentinel with a date after quota exhaustion.
+    // Only invitations may be looked up from an earlier window; event overflow stays held.
+    const [current, legacy] = await Promise.all([
+      queued.where("readyWindow", "in", [hostInviteWindow, window]).orderBy("createdAt").limit(1).get(),
+      queued.where("kind", "==", "host-invite").where("readyWindow", ">", hostInviteWindow)
+        .where("readyWindow", "<", window).orderBy("readyWindow").orderBy("createdAt").limit(1).get(),
+    ]);
+    const [ready] = current.docs;
+    const [carriedInvite] = legacy.docs;
+    const delivery = carriedInvite && (!ready || carriedInvite.get("createdAt") < ready.get("createdAt"))
+      ? carriedInvite
+      : ready;
     if (delivery) return delivery.ref;
   }
   return null;
@@ -88,8 +98,8 @@ async function findDelivery(db, window, allowAnnouncements) {
 async function reportHeldDeliveries(db, window, exhausted) {
   let held = db.collection("emailDeliveries").where("state", "==", "queued")
     .where("readyWindow", exhausted ? "<=" : "<", window);
-  // Host invitations use their own seven-day expiry, not the deferred event-overflow rules.
-  if (!exhausted) held = held.where("readyWindow", ">", hostInviteWindow);
+  // Due host invitations use their own seven-day expiry, not the deferred event-overflow rules.
+  if (!exhausted) held = held.where("kind", "in", Object.keys(templates));
   const { count } = (await held.count().get()).data();
   if (count) report({ operation: "email_queue_held", window, count });
 }
@@ -114,7 +124,10 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
     const quota = quotaDoc.data();
     if (delivery?.state !== "queued") return { status: "changed" };
     const hostInvite = delivery.kind === "host-invite";
-    if (delivery.readyWindow !== (hostInvite ? hostInviteWindow : window)) return { status: "changed" };
+    const ready = hostInvite
+      ? typeof delivery.readyWindow === "string" && delivery.readyWindow <= window
+      : delivery.readyWindow === window;
+    if (!ready) return { status: "changed" };
     if (quota?.window !== window || quota.pauseUntil?.toMillis() > now.getTime()) return { status: "paused" };
 
     if (!hostInvite) {
