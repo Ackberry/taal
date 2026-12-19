@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth/session";
 import { isHostInvitationId, normalizeHostInviteEmail } from "@/lib/events/host-invitation-input";
+import { isHostInvitationIssuanceEnabled } from "@/lib/events/host-invitation-rollout";
 import { HostInvitations, isProjectOwner } from "@/lib/events/host-invitations";
 import { checkSameOrigin } from "@/lib/http/same-origin";
 
@@ -22,6 +23,9 @@ async function manageInvitation(request: Request) {
     if (!session) return failure(401, "sign_in_required", "Sign in to manage host invitations.");
     const unavailable = () => failure(404, "invitation_unavailable", "This host invitation is unavailable.");
     if (!isProjectOwner(session.uid)) return unavailable();
+    if (request.method === "POST" && !isHostInvitationIssuanceEnabled()) {
+      return failure(503, "invitation_issuance_disabled", "Sending host invitations is not enabled.");
+    }
 
     const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") return failure(415, "invalid_content_type", "The request must use JSON.");

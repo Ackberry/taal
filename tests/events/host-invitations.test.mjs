@@ -10,6 +10,7 @@ import { appOrigin, signIn } from "./emulator-session.mjs";
 process.env.FIRESTORE_EMULATOR_HOST ??= "127.0.0.1:8080";
 const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
 const ownerFixture = process.env.TAAL_TEST_PROJECT_OWNER_SESSION_FILE;
+const expectEnabled = process.env.TAAL_TEST_HOST_INVITATIONS_ENABLED === "true";
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
 function manage(account, body, method = "POST") {
@@ -20,8 +21,25 @@ function manage(account, body, method = "POST") {
   });
 }
 
+test("disabled issuance prevents writes while owner management remains available", {
+  skip: (!ownerFixture || expectEnabled) && "Use a synthetic owner session against a deployment with sending disabled.",
+}, async () => {
+  const owner = JSON.parse(await readFile(ownerFixture, "utf8"));
+  const email = `disabled-${randomUUID()}@example.test`;
+  const response = await manage(owner, { email });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, "invitation_issuance_disabled");
+  assert.equal((await db.collection("hostInvitationRecipients").doc(digest(email)).get()).exists, false);
+  assert.equal((await db.collection("hostInvitations").where("email", "==", email).limit(1).get()).empty, true);
+  const page = await fetch(`${appOrigin}/host/invitations`, { headers: { cookie: owner.cookie } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Sending host invitations is not enabled/);
+  assert.doesNotMatch(html, /Send host invitation<\/button/);
+});
+
 test("only the project owner can issue or revoke a scoped, deduplicated host invitation", {
-  skip: !ownerFixture && "Set TAAL_TEST_PROJECT_OWNER_SESSION_FILE to an emulator owner session.",
+  skip: (!ownerFixture || !expectEnabled) && "Use a synthetic owner session against a deployment with sending enabled.",
 }, async (t) => {
   const owner = JSON.parse(await readFile(ownerFixture, "utf8"));
   const [host, guest] = await Promise.all([signIn(), signIn()]);
