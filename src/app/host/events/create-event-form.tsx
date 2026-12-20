@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent } from "react";
 import { eventNameMaxLength, type EventFieldErrors, type HostEvent } from "@/lib/events/host-event-input";
-import { localDateTimeValue, useBrowserTimeZone } from "@/lib/time/browser-time";
+import { ambiguousStartMessage, parseLocalDateTime, useBrowserTimeZone } from "@/lib/time/browser-time";
 
 export default function CreateEventForm() {
   const router = useRouter();
@@ -23,13 +23,15 @@ export default function CreateEventForm() {
     const name = String(data.get("name") ?? "").trim();
     const localStart = String(data.get("startAt") ?? "");
     const capacityText = String(data.get("capacity") ?? "").trim();
-    const start = tba ? null : new Date(localStart);
+    const start = tba ? null : parseLocalDateTime(localStart);
     const capacity = capacityText ? Number(capacityText) : null;
     const inputErrors: EventFieldErrors = {};
     if (!name || name.length > eventNameMaxLength) {
       inputErrors.name = `Enter an event name up to ${eventNameMaxLength} characters.`;
     }
-    if (start && (!Number.isFinite(start.getTime()) || localDateTimeValue(start) !== localStart)) {
+    if (start?.status === "ambiguous") {
+      inputErrors.startAt = ambiguousStartMessage;
+    } else if (start?.status === "invalid") {
       inputErrors.startAt = "Choose a valid start date and time in your time zone or mark it TBA.";
     }
     if (capacity !== null && (!/^\d+$/.test(capacityText) || !Number.isSafeInteger(capacity) || capacity < 1)) {
@@ -46,7 +48,7 @@ export default function CreateEventForm() {
 
     setPending(true);
     try {
-      const details = { name, startAt: start?.toISOString() ?? null, capacity };
+      const details = { name, startAt: start?.status === "valid" ? start.date.toISOString() : null, capacity };
       const payload = JSON.stringify(details);
       if (submission.current?.payload !== payload) {
         submission.current = { payload, requestId: crypto.randomUUID() };
