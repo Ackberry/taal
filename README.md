@@ -278,3 +278,15 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions, and waitlist order.
+
+## Event update emails
+
+A successful change to event details, schedule, event photo, or reference images records the confirmed audience and changed field labels in the same Firestore transaction. The Firebase worker resolves eligible recipients through Firebase Auth, checks their current access and contact address before delivery, and uses the ordinary event URL. Unchanged or rejected edits and host-only settings do not create email records.
+
+Deploy the Firestore indexes and notification functions to the app’s Firebase project with a Node 22 Functions runtime. In the Functions environment, set `TAAL_APP_ORIGIN` to the canonical HTTPS origin, `BREVO_SENDER_EMAIL` to a verified sender, and `BREVO_QUOTA_TIME_ZONE` to the IANA time zone whose local midnight matches the Brevo account reset. Supply `BREVO_API_KEY` as a Firebase Functions secret. Use a dedicated Brevo account for Taal so the worker’s shared 300-send budget covers all quota usage. The function that enqueues tasks needs permission to enqueue the delivery task, and Cloud Tasks needs permission to invoke the task function.
+
+The Firestore creation trigger wakes the task queue after commit. A scheduled wake-up recovers pending work. Within the same quota window, event updates take precedence over lower-priority notifications. When either the local budget or Brevo quota is exhausted, the worker stops sending. Unsubmitted deliveries remain in Firestore with their original quota window. At reset, only fresh work for the new window can send: there is no automatic carry-over, expiry, or quota-based dismissal pending [issue #9](https://github.com/Ackberry/taal/issues/9). The worker reports the held queue count as `email_queue_held` when a window opens, new batches expand, or quota is reached.
+
+Recipients without a saved Firebase Auth email are recorded as `skipped` with `no_email` and don't consume quota. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
+
+Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
