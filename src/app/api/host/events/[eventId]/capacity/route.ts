@@ -3,6 +3,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { parseCapacityChange } from "@/lib/events/host-capacity-input";
 import { CapacityChangeError, HostEventCapacity } from "@/lib/events/host-event-capacity";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -13,9 +14,10 @@ function capacityError(status: number, code: string, message: string, requiredRe
 }
 
 export async function PATCH(request: Request, { params }: RouteContext<"/api/host/events/[eventId]/capacity">) {
+  const unavailable = startServerOperation("host_event.capacity.update");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return capacityError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return capacityError(503, "events_unavailable", "Capacity editing is unavailable.");
+  if (origin === "unavailable") return unavailable("events_unavailable", "Capacity editing is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -40,7 +42,6 @@ export async function PATCH(request: Request, { params }: RouteContext<"/api/hos
         : "Attendance has changed. Reload the guest list and choose who to remove again.";
       return capacityError(409, error.code, message, error.requiredRemovals);
     }
-    console.error("Taal could not update event capacity.");
-    return capacityError(503, "events_unavailable", "Couldn’t save capacity. Try again later.");
+    return unavailable("events_unavailable", "Couldn’t save capacity. Try again later.");
   }
 }

@@ -3,6 +3,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { HostInviteError, HostInvites } from "@/lib/events/host-invites";
 import { inviteTokenPattern, parseInviteInput, type HostInvite } from "@/lib/events/invite-input";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -18,9 +19,10 @@ async function writeInvite(
   operation: (body: unknown, eventId: string, uid: string) => Promise<HostInvite | null>,
   successStatus: number,
 ) {
+  const unavailable = startServerOperation(request.method === "POST" ? "host_invite.create" : "host_invite.disable");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return inviteError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return inviteError(503, "invites_unavailable", "Invites are unavailable.");
+  if (origin === "unavailable") return unavailable("invites_unavailable", "Invites are unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -49,8 +51,7 @@ async function writeInvite(
       }
     }
 
-    console.error("Taal could not save an event invite.");
-    return inviteError(503, "invites_unavailable", "Invites are unavailable right now. Try again later.");
+    return unavailable("invites_unavailable", "Invites are unavailable right now. Try again later.");
   }
 }
 

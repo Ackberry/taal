@@ -3,6 +3,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { parseEventDetailsPatch, type EventDetailsErrors } from "@/lib/events/event-details-input";
 import { HostEventDetails } from "@/lib/events/host-event-details";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -13,9 +14,10 @@ function eventError(status: number, code: string, message: string, fields?: Even
 }
 
 export async function PATCH(request: Request, { params }: RouteContext<"/api/host/events/[eventId]/details">) {
+  const unavailable = startServerOperation("host_event.details.update");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return eventError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return eventError(503, "events_unavailable", "Event editing is unavailable.");
+  if (origin === "unavailable") return unavailable("events_unavailable", "Event editing is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -36,7 +38,6 @@ export async function PATCH(request: Request, { params }: RouteContext<"/api/hos
     if (!details) return eventError(404, "event_unavailable", "This event is unavailable.");
     return NextResponse.json(details, { headers });
   } catch {
-    console.error("Taal could not update event details.");
-    return eventError(503, "events_unavailable", "Couldn’t save the event details. Try again later.");
+    return unavailable("events_unavailable", "Couldn’t save the event details. Try again later.");
   }
 }

@@ -4,6 +4,7 @@ import { EventStartInPastError } from "@/lib/events/event-start";
 import { parseEventCreation, type EventFieldErrors } from "@/lib/events/host-event-input";
 import { HostEventError, HostEvents } from "@/lib/events/host-events";
 import { checkSameOrigin } from "@/lib/http/same-origin";
+import { startServerOperation } from "@/lib/http/server-operation";
 
 export const runtime = "nodejs";
 
@@ -14,9 +15,10 @@ function eventError(status: number, code: string, message: string, fields?: Even
 }
 
 export async function POST(request: Request) {
+  const unavailable = startServerOperation("host_event.create");
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return eventError(403, "invalid_origin", "This request couldn’t be verified.");
-  if (origin === "unavailable") return eventError(503, "events_unavailable", "Event creation is unavailable.");
+  if (origin === "unavailable") return unavailable("events_unavailable", "Event creation is unavailable.");
 
   try {
     const session = await getCurrentSession();
@@ -45,7 +47,6 @@ export async function POST(request: Request) {
       return eventError(409, error.code, "This submission was already used to create a different event.");
     }
 
-    console.error("Taal could not create an event.");
-    return eventError(503, "events_unavailable", "Couldn’t create the event right now. Try again later.");
+    return unavailable("events_unavailable", "Couldn’t create the event right now. Try again later.");
   }
 }
