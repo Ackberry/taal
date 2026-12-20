@@ -202,3 +202,84 @@ test("parallel worker runs share the same atomic quota reservation", { skip }, a
   assert.equal((await f.deliveries.doc("change-a").get()).get("state"), "sent");
   assert.equal((await f.deliveries.doc("change-b").get()).get("state"), "queued");
 });
+
+test("delivers a pending host invitation and discards a revoked one", {
+  skip,
+}, async (t) => {
+  const app = initializeApp({ projectId: "demo-taal-host-email" }, "host-invite-test");
+  const db = getFirestore(app);
+  const invitations = db.collection("hostInvitations");
+  const deliveries = db.collection("emailDeliveries");
+  t.after(() => Promise.all([db.collection("emailDeliveryControl"), invitations, deliveries].map((ref) => db.recursiveDelete(ref))));
+  let now = new Date("2032-01-01T13:00:00Z");
+  const createdAt = Timestamp.fromDate(now);
+  const token = "test-token";
+  const email = "invitee@example.test";
+  const batch = db.batch();
+  for (const id of ["pending", "revoked"]) {
+    batch.create(invitations.doc(id), {
+      email, expiresAt: timestamp("2032-01-03T00:00:00Z"),
+      ...(id === "revoked" && { revokedAt: createdAt }),
+    });
+    batch.create(deliveries.doc(id), {
+      token, invitationId: id, kind: "host-invite", priority: 0, state: "queued",
+      readyWindow: "0000-00-00",
+      createdAt: id === "revoked" ? timestamp("2032-01-01T12:59:00Z") : createdAt,
+    });
+  }
+  await batch.commit();
+  const sendLog = [];
+  const run = () => runEmailQueue({
+    db, appOrigin: "https://taal.example.test", timeZone: "UTC", limit: 1,
+    clock: () => now,
+    sendEmail: async (message) => { sendLog.push(message); return "sent"; },
+  });
+  await db.collection("emailDeliveryControl").doc("brevo").set({ window: "2032-01-01", used: 1 });
+  await run();
+  assert.equal(sendLog.length, 0);
+  now = new Date("2032-01-02T13:00:00Z");
+  await run();
+  now = new Date("2032-01-02T13:00:01Z");
+  await run();
+
+  assert.equal(sendLog.length, 1);
+  assert.equal(sendLog[0].email, email);
+  assert.match(sendLog[0].textContent, /https:\/\/taal.example.test\/host\/invite\/pending-test-token/);
+  assert.equal((await deliveries.doc("pending").get()).get("state"), "sent");
+  assert.equal((await deliveries.doc("revoked").get()).get("reason"), "invitation_unavailable");
+  assert.equal((await deliveries.doc("pending").get()).get("token"), undefined);
+  assert.equal((await deliveries.doc("revoked").get()).get("token"), undefined);
+});
+
+test("due legacy invitation rows do not block fresh work, strand live invites, or send expired invites", { skip }, async (t) => {
+  const f = await fixture(t, "email-legacy-invitations");
+  const db = f.deliveries.firestore;
+  const invitations = db.collection("hostInvitations");
+  t.after(() => db.recursiveDelete(invitations));
+  const batch = db.batch();
+  for (const [id, readyWindow, expiresAt] of [
+    ["live-before", "2032-01-02", "2032-01-08T00:00:00Z"],
+    ["expired-before", "2032-01-02", "2032-01-03T00:00:00Z"],
+    ["live-today", "2032-01-03", "2032-01-08T00:00:00Z"],
+    ["live-tomorrow", "2032-01-04", "2032-01-08T00:00:00Z"],
+  ]) {
+    batch.create(invitations.doc(id), { email: `${id}@example.test`, expiresAt: timestamp(expiresAt) });
+    batch.create(f.deliveries.doc(id), {
+      kind: "host-invite", priority: 0, state: "queued", invitationId: id, token: "fixture-token", readyWindow,
+      createdAt: timestamp("2032-01-01T12:00:00Z"),
+    });
+  }
+  await batch.commit();
+
+  f.setTime("2032-01-03T12:00:00Z");
+  await f.queue("fresh-event", ["a"]);
+  await f.run({ limit: 8 });
+  await f.run({ limit: 8 });
+
+  assert.deepEqual(f.sendLog.map(({ email }) => email).sort(), [
+    "guest-a@example.test", "live-before@example.test", "live-today@example.test",
+  ]);
+  assert.equal((await f.deliveries.doc("expired-before").get()).get("reason"), "invitation_unavailable");
+  assert.equal((await f.deliveries.doc("expired-before").get()).get("token"), undefined);
+  assert.equal((await f.deliveries.doc("live-tomorrow").get()).get("state"), "queued");
+});
