@@ -72,7 +72,8 @@ export default function EditEventCapacityForm({ eventId, event }: { eventId: str
   }
 
   return (
-    <form className="stack invite-panel" method="post" onSubmit={saveCapacity}>
+    <form className="stack invite-panel" method="post" aria-labelledby="edit-capacity-heading" onSubmit={saveCapacity}>
+      <h2 id="edit-capacity-heading">Edit RSVP capacity</h2>
       <p>{confirmedGuests.length} confirmed · {waitlistedCount} waitlisted</p>
       <fieldset className="stack invite-expiration" disabled={pending}>
         <label className="invite-choice">

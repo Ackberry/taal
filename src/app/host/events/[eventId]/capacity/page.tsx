@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEventCapacity } from "@/lib/events/host-event-capacity";
+import ConfirmEventGuestForm from "./confirm-event-guest-form";
 import EditEventCapacityForm from "./edit-event-capacity-form";
 
 export const runtime = "nodejs";
@@ -17,8 +18,9 @@ export default async function EditEventCapacityPage({ params }: PageProps<"/host
   return (
     <main className="page invite-page host-events-page">
       <Link href="/host/events">Back to host events</Link>
-      <h1>Edit RSVP capacity</h1>
+      <h1>Guests and capacity</h1>
       <p className="invite-event-name">{event.name}</p>
+      <ConfirmEventGuestForm eventId={eventId} />
       <EditEventCapacityForm eventId={eventId} event={event} />
     </main>
   );

@@ -89,8 +89,8 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
                   <Link href={`/host/events/${eventId}/schedule`} aria-label={`Edit start for ${name}`}>
                     Edit start
                   </Link>
-                  <Link href={`/host/events/${eventId}/capacity`} aria-label={`Edit RSVP capacity for ${name}`}>
-                    Edit capacity
+                  <Link href={`/host/events/${eventId}/capacity`} aria-label={`Manage guests and capacity for ${name}`}>
+                    Manage guests and capacity
                   </Link>
                   <Link href={`/host/events/${eventId}/media`} aria-label={`Manage images for ${name}`}>
                     Manage images
