@@ -9,6 +9,8 @@ import { appOrigin, signIn } from "./emulator-session.mjs";
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
 const startAt = "2031-04-13T16:47:00.000Z";
+const rsvpButton = /<button[^>]*>RSVP<\/button>/;
+const cancelButton = /<button[^>]*>Cancel RSVP<\/button>/;
 
 async function createEvent(fields = {}) {
   const event = db.collection("events").doc("test-" + randomUUID());
@@ -83,8 +85,9 @@ test("concurrent RSVPs for the final spot save one outcome per guest", async () 
   const event = await createEvent({ capacity: 1 });
   const guests = await Promise.all([signIn(), signIn()]);
   const members = await Promise.all(guests.map((guest) => addMember(event, guest)));
-  const rsvpButton = /<button[^>]*>RSVP<\/button>/;
-  assert.match(await eventPage(event, guests[0]), rsvpButton);
+  const beforeRsvp = await eventPage(event, guests[0]);
+  assert.match(beforeRsvp, rsvpButton);
+  assert.doesNotMatch(beforeRsvp, cancelButton);
   const outcomes = await Promise.all(guests.map(async (guest) => savedOutcome(await submit(event, guest))));
   assert.deepEqual([...outcomes].sort(), ["confirmed", "waitlisted"]);
 
@@ -104,6 +107,7 @@ test("concurrent RSVPs for the final spot save one outcome per guest", async () 
 
     const page = await eventPage(event, guest);
     assert.doesNotMatch(page, rsvpButton);
+    assert.match(page, cancelButton);
     if (outcomes[index] === "confirmed") {
       assert.match(page, /You’re going/);
       assert.ok(page.includes(startAt));
@@ -151,6 +155,7 @@ test("cancellation requires a verified same-origin guest with an active RSVP", a
   assert.equal((await cancel(event)).status, 401);
   assert.equal((await cancel(event, guest, "https://example.test")).status, 403);
   assert.equal((await cancel(event, host)).status, 404);
+  assert.doesNotMatch(await eventPage(event, host), cancelButton);
   assert.equal((await cancel(event, otherGuest)).status, 404);
 
   const ineligible = await addMember(event, otherGuest);
@@ -218,6 +223,11 @@ test("leaving the waitlist preserves its order and re-entry joins at the end", a
   const preview = await fetch(appOrigin + "/api/events/" + event.id, { headers: { cookie: guest.cookie } });
   assert.equal(preview.status, 200);
   assert.deepEqual(await preview.json(), { role: "preview", eventId: event.id, name: "Test event" });
+  const previewPage = await eventPage(event, guest);
+  assert.match(previewPage, /Ask the host for an invitation to join/);
+  assert.doesNotMatch(previewPage, rsvpButton);
+  assert.doesNotMatch(previewPage, cancelButton);
+  assert.ok(!previewPage.includes(startAt));
   assert.equal((await submit(event, guest)).status, 404);
 
   const slug = "fresh-rsvp";
@@ -237,6 +247,7 @@ test("leaving the waitlist preserves its order and re-entry joins at the end", a
   });
   assert.equal(redemption.status, 200, await redemption.clone().text());
   assert.equal((await member.get()).get("rsvpStatus"), "none");
+  assert.match(await eventPage(event, guest), rsvpButton);
   assert.equal(await savedOutcome(await submit(event, guest)), "waitlisted");
   assert.equal((await member.get()).get("waitlistPosition"), 4);
 });

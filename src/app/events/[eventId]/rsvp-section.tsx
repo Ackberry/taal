@@ -20,28 +20,32 @@ export default function RsvpSection({
   const button = useRef<HTMLButtonElement>(null);
   const statusText = useRef<HTMLParagraphElement>(null);
   const moveFocusOnResult = useRef(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
   const [error, setError] = useState(false);
-  const pending = submitting || refreshing;
+  const pending = saving || refreshing;
+  const canCancel = rsvpStatus !== "none";
+  const pendingLabel = canCancel ? "Canceling your RSVP…" : "Saving your RSVP…";
 
   useEffect(() => {
-    // Keep keyboard focus in this section when the refreshed result replaces the button.
+    // Announce a new RSVP result before the focused button becomes a cancellation action.
     if (rsvpStatus !== "none" && moveFocusOnResult.current) {
       moveFocusOnResult.current = false;
       statusText.current?.focus();
     }
   }, [rsvpStatus]);
 
-  async function submitRsvp() {
+  async function saveRsvp() {
     if (pending) return;
 
-    setSubmitting(true);
+    setSaving(true);
     setError(false);
     try {
-      const response = await fetch(`/api/events/${eventId}/rsvp`, { method: "POST" });
+      const response = await fetch(`/api/events/${eventId}/rsvp`, {
+        method: canCancel ? "DELETE" : "POST",
+      });
       if (response.ok || response.status === 401 || response.status === 404) {
-        moveFocusOnResult.current = response.ok && document.activeElement === button.current;
+        moveFocusOnResult.current = !canCancel && response.ok && document.activeElement === button.current;
         startRefresh(() => router.refresh());
       } else {
         setError(true);
@@ -49,7 +53,7 @@ export default function RsvpSection({
     } catch {
       setError(true);
     } finally {
-      setSubmitting(false);
+      setSaving(false);
     }
   }
 
@@ -58,14 +62,17 @@ export default function RsvpSection({
       <h2 id="event-rsvp">RSVP status</h2>
       <div className="stack">
         <p ref={statusText} role="status" tabIndex={-1}>
-          {pending && rsvpStatus === "none" ? "Saving your RSVP…" : rsvpLabels[rsvpStatus]}
+          {pending ? pendingLabel : rsvpLabels[rsvpStatus]}
         </p>
-        {rsvpStatus === "none" && (
-          <button ref={button} className="button" type="button" aria-disabled={pending} onClick={submitRsvp}>
-            RSVP
-          </button>
+        <button ref={button} className={canCancel ? "button button-secondary" : "button"}
+          type="button" aria-disabled={pending} onClick={saveRsvp}>
+          {canCancel ? "Cancel RSVP" : "RSVP"}
+        </button>
+        {error && (
+          <p className="error" role="alert">
+            {canCancel ? "We couldn’t cancel your RSVP. Try again." : "We couldn’t save your RSVP. Try again."}
+          </p>
         )}
-        {error && <p className="error" role="alert">We couldn’t save your RSVP. Try again.</p>}
       </div>
     </section>
   );
