@@ -28,7 +28,7 @@ export async function readEventAttendance(transaction: Transaction, participants
 export function promoteWaitlistedGuests(transaction: Transaction, waitlisted: AttendanceEntry[], openSpots: number) {
   const promoted = waitlisted.slice(0, Math.max(0, openSpots));
   for (const { ref } of promoted) {
-    transaction.update(ref, { rsvpStatus: "confirmed", waitlistPosition: null });
+    transaction.update(ref, { rsvpStatus: "confirmed", waitlistPosition: null, entryPass: null, canCheckIn: false });
   }
   return promoted.length;
 }

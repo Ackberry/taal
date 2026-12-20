@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import SignInForm from "@/app/auth/sign-in-form";
 import EventMediaImage, { eventImageUrl } from "@/app/event-media-image";
@@ -6,6 +7,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { readEventView } from "@/lib/events/event-access";
 import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
 import { isEventId } from "@/lib/events/event-record";
+import EntryPass from "./entry-pass";
 import RsvpSection from "./rsvp-section";
 
 export const runtime = "nodejs";
@@ -51,6 +53,10 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
       <h1>{event.name}</h1>
       {event.role === "guest" && (
         <RsvpSection eventId={eventId} rsvpStatus={event.rsvpStatus} />
+      )}
+      {event.role === "guest" && event.rsvpStatus === "confirmed" && <EntryPass eventId={eventId} />}
+      {(event.role === "host" || ("canCheckIn" in event && event.canCheckIn)) && (
+        <p><Link className="text-button" href={`/events/${eventId}/check-in`}>Check in guests</Link></p>
       )}
       {event.photo && <div className="event-photo"><EventMediaImage eventId={eventId} image={event.photo} eager /></div>}
       {"details" in event && (
