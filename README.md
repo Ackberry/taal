@@ -36,7 +36,9 @@ Open `http://localhost:3000`. The emulator supplies a simulated Google sign-in a
 
 For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
 
-### Contact email API
+### Contact email settings
+
+Sign in by SMS and open **Your account** to add or correct the address used for event updates. The form loads the saved address when the page opens.
 
 `PATCH /api/account/contact-email` requires the app’s origin, a verified SMS session, and a JSON body containing only `{ contactEmail }`. The server trims surrounding spaces and validates the address before saving it for the account in the session. A successful response is `200 { contactEmail }` with the saved address. Taal stores this unverified address in Firestore for communications. Firebase Authentication retains the verified sign-in details used for authentication and manual guest lookup.
 

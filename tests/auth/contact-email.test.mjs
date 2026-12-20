@@ -21,6 +21,12 @@ function patchEmail(account, body, { origin = appOrigin, contentType = "applicat
   });
 }
 
+async function accountPage(account) {
+  const response = await fetch(`${appOrigin}/account`, { headers: { cookie: account.cookie } });
+  assert.equal(response.status, 200);
+  return response.text();
+}
+
 async function expectResponse(response, status, expected) {
   assert.equal(response.status, status, await response.clone().text());
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -34,9 +40,12 @@ test("an SMS guest can add and correct a private contact email", async (t) => {
   const record = db.collection("guestContacts").doc(guest.uid);
   t.after(() => record.delete());
 
+  assert.match(await accountPage(guest), /<input[^>]*id="contact-email"[^>]*value=""/);
+
   const contactEmail = "Guest+updates@Example.test";
   await expectResponse(await patchEmail(guest, { contactEmail: ` ${contactEmail} ` }), 200, { contactEmail });
   assert.equal((await record.get()).get("contactEmail"), contactEmail);
+  assert.match(await accountPage(guest), /<input[^>]*id="contact-email"[^>]*value="Guest\+updates@Example\.test"/);
 
   for (const invalid of ["", "missing-domain@", "bad..dots@example.test", "bad@example.-test", "bad@example.test\n"]) {
     await expectResponse(await patchEmail(guest, { contactEmail: invalid }), 400, "invalid_input");
@@ -46,6 +55,7 @@ test("an SMS guest can add and correct a private contact email", async (t) => {
   const corrected = "corrected@example.test";
   await expectResponse(await patchEmail(guest, { contactEmail: corrected }), 200, { contactEmail: corrected });
   assert.equal((await record.get()).get("contactEmail"), corrected);
+  assert.match(await accountPage(guest), /<input[^>]*id="contact-email"[^>]*value="corrected@example\.test"/);
   assert.equal((await auth.getUser(guest.uid)).email, undefined);
 
   const directRead = await fetch(
@@ -72,6 +82,7 @@ test("only a same-origin SMS session can edit its own contact email", async (t) 
 
   assert.equal((await guestRecord.get()).get("contactEmail"), body.contactEmail);
   assert.equal((await otherRecord.get()).exists, false);
+  assert.doesNotMatch(await accountPage(google), /<input[^>]*id="contact-email"/);
 });
 
 test("a saved contact email cannot identify an SMS guest in manual host lookup", async (t) => {
