@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import process from "node:process";
 import { URLSearchParams } from "node:url";
 
@@ -29,4 +29,33 @@ export async function signIn() {
   });
   assert.equal(session.status, 204);
   return { uid, email, cookie: session.headers.get("set-cookie").split(";")[0], idToken };
+}
+
+export async function signInByPhone() {
+  const line = String(randomInt(100, 200)).padStart(4, "0");
+  const phone = `+1202555${line}`;
+  async function authRequest(action, body) {
+    const response = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:${action}?key=demo-key`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  }
+
+  const { sessionInfo } = await authRequest("sendVerificationCode", { phoneNumber: phone });
+  const codes = await fetch(`${authOrigin}/emulator/v1/projects/demo-taal/verificationCodes`);
+  assert.equal(codes.status, 200);
+  const { verificationCodes } = await codes.json();
+  const code = verificationCodes.find((entry) => entry.sessionInfo === sessionInfo)?.code;
+  assert.match(code, /^[0-9]{6}$/);
+  const { idToken, localId: uid } = await authRequest("signInWithPhoneNumber", { sessionInfo, code });
+  const session = await fetch(`${appOrigin}/api/session`, {
+    method: "POST",
+    headers: { origin: appOrigin, "content-type": "application/json" },
+    body: JSON.stringify({ idToken }),
+  });
+  assert.equal(session.status, 204);
+  return { uid, idToken, cookie: session.headers.get("set-cookie").split(";")[0], formattedPhone: `(202) 555-${line}` };
 }

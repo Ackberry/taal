@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "test:auth": "node --test tests/auth/session.test.mjs",
+    "test:contact-email": "node --test tests/auth/contact-email.test.mjs",
     "approve:test-host": "node scripts/approve-test-host.mjs",
     "test:spotify": "node --conditions=react-server --test tests/spotify/*.test.mjs",
     "test:host-guests": "node --test tests/events/host-event-guests.test.mjs",
