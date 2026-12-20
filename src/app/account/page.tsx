@@ -1,17 +1,23 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import SignOutButton from "@/app/auth/sign-out-button";
+import { GuestContacts } from "@/lib/auth/guest-contacts";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEvents } from "@/lib/events/host-events";
 import { isProjectOwner } from "@/lib/events/host-invitations";
 import { HostProfiles } from "@/lib/events/host-profiles";
+import ContactEmailForm from "./contact-email-form";
 import HideEventButton from "./hide-event-button";
 import HostDisplayNameForm from "./host-display-name-form";
 
 export default async function AccountPage() {
   const session = await getCurrentSession();
   if (!session) redirect("/");
-  const host = await new HostProfiles().readOwn(session.uid);
+  const signedInByPhone = session.signInProvider === "phone";
+  const [host, contactEmail] = await Promise.all([
+    new HostProfiles().readOwn(session.uid),
+    signedInByPhone ? new GuestContacts().readEmail(session.uid) : null,
+  ]);
   const listedEvents = host ? [] : await new HostEvents().listOwnedDiscoverableEvents(session.uid);
 
   return (
@@ -39,6 +45,7 @@ export default async function AccountPage() {
           </ul>
         </section>
       )}
+      {signedInByPhone && <ContactEmailForm initialContactEmail={contactEmail} />}
       <SignOutButton />
     </main>
   );

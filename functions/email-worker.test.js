@@ -15,10 +15,11 @@ async function fixture(t, name) {
   const event = db.collection("events").doc("queue-test");
   const batches = db.collection("eventEmailBatches");
   const deliveries = db.collection("emailDeliveries");
+  const contacts = db.collection("guestContacts");
   const quota = db.collection("emailDeliveryControl").doc("brevo");
   t.after(async () => {
     try {
-      await Promise.all([event, batches, deliveries, quota].map((ref) => db.recursiveDelete(ref)));
+      await Promise.all([event, batches, deliveries, quota, contacts].map((ref) => db.recursiveDelete(ref)));
     } finally {
       await deleteApp(app);
     }
@@ -66,7 +67,7 @@ async function fixture(t, name) {
     eventId: event.id, recipient: members.b, kind, priority: kind === "announcement" ? 1 : 0,
     labels: ["Old venue"], state: "queued", createdAt: timestamp("2032-01-01T23:50:00Z"), readyWindow,
   });
-  return { batches, deliveries, quota, users, sendLog, queue, seedDelivery, run,
+  return { batches, deliveries, quota, contacts, users, sendLog, queue, seedDelivery, run,
     setTime: (time) => { now = new Date(time); } };
 }
 
@@ -132,6 +133,29 @@ test("local quota holds old updates and announcements, leaving fresh work and no
     assert.equal(held.get("readyWindow"), "2032-01-01");
   }
   assert.equal((await f.deliveries.doc("change-c").get()).get("finishedAt").toMillis(), noEmail.get("finishedAt").toMillis());
+});
+
+test("a queued event update uses a phone-only guest’s latest saved email", { skip }, async (t) => {
+  const f = await fixture(t, "email-corrected-contact");
+  const contact = f.contacts.doc("c");
+  const original = "original@example.test";
+  const corrected = "corrected@example.test";
+  await contact.set({ contactEmail: original });
+  await f.queue("change", ["a", "c"]);
+
+  // One permit lets the first delivery send while the second stays queued.
+  await f.run();
+  assert.deepEqual(f.sendLog.map(({ email }) => email), [f.users.get("a")]);
+  const pending = await f.deliveries.doc("change-c").get();
+  assert.equal(pending.get("state"), "queued");
+  assert.doesNotMatch(JSON.stringify(pending.data()), /original@example\.test/);
+
+  await contact.set({ contactEmail: corrected });
+  await f.run({ limit: 2 });
+  assert.deepEqual(f.sendLog.map(({ email }) => email), [f.users.get("a"), corrected]);
+  const sent = await pending.ref.get();
+  assert.equal(sent.get("state"), "sent");
+  assert.doesNotMatch(JSON.stringify(sent.data()), /(?:original|corrected)@example\.test/);
 });
 
 test("provider quota stops further submissions, even below the local cap", { skip }, async (t) => {

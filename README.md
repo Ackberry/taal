@@ -36,6 +36,14 @@ Open `http://localhost:3000`. The emulator supplies a simulated Google sign-in a
 
 For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
 
+### Contact email settings
+
+Sign in by SMS and open **Your account** to add or correct the address used for event updates. The form loads the saved address when the page opens.
+
+`PATCH /api/account/contact-email` requires the app’s origin, a verified SMS session, and a JSON body containing only `{ contactEmail }`. The server trims surrounding spaces and validates the address before saving it for the account in the session. A successful response is `200 { contactEmail }` with the saved address. Taal stores this unverified address in Firestore for communications. Firebase Authentication retains the verified sign-in details used for authentication and manual guest lookup.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for malformed JSON or an invalid address, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `403 sms_sign_in_required` for a session from another provider, `415 invalid_content_type` for a non-JSON request, and `503 contact_email_unavailable` if the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:contact-email` with Next.js and the Auth and Firestore emulators running.
+
 ## Event image storage
 
 For local event image work, add `storage` to the emulator startup command and set `FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199` when starting Next.js. The app uses the demo project’s local bucket. Run `npm run test:event-images` for image validation and `npm run test:event-image-storage` against the Storage emulator for upload, retrieval, and deletion.
@@ -299,7 +307,7 @@ Deploy the Firestore indexes and notification functions to the app’s Firebase 
 
 The Firestore creation trigger wakes the task queue after commit. A scheduled wake-up recovers pending work. Within the same quota window, event updates take precedence over lower-priority notifications. When either the local budget or Brevo quota is exhausted, the worker stops sending. Unsubmitted deliveries remain in Firestore with their original quota window. At reset, only fresh work for the new window can send: there is no automatic carry-over, expiry, or quota-based dismissal pending [issue #9](https://github.com/Ackberry/taal/issues/9). The worker reports the held queue count as `email_queue_held` when a window opens, new batches expand, or quota is reached.
 
-Recipients without a saved Firebase Auth email are recorded as `skipped` with `no_email` and don't consume quota. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
+Recipients without a saved contact email or a Firebase Auth email are recorded as `skipped` with `no_email` and don't consume quota. The worker looks up the current address by account UID before sending, preferring the saved contact email. Event update delivery records store the recipient UID and membership information. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
 
 Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
 

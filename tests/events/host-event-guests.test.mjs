@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
-import { appOrigin, signIn } from "./emulator-session.mjs";
+import { appOrigin, signIn, signInByPhone } from "./emulator-session.mjs";
 
 const authHost = "127.0.0.1:9099";
 process.env.FIREBASE_AUTH_EMULATOR_HOST = authHost;
@@ -57,36 +57,6 @@ async function expectResponse(response, status, fields) {
   const body = await response.json();
   if (status === 200) assert.deepEqual(body, fields);
   else assert.equal(body.code, fields.code);
-}
-
-async function signInByPhone() {
-  const line = String(randomInt(100, 200)).padStart(4, "0");
-  const phone = `+1202555${line}`;
-  const authOrigin = `http://${authHost}`;
-  async function authRequest(action, body) {
-    const response = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:${action}?key=demo-key`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.json();
-  }
-
-  const { sessionInfo } = await authRequest("sendVerificationCode", { phoneNumber: phone });
-  const codes = await fetch(`${authOrigin}/emulator/v1/projects/demo-taal/verificationCodes`);
-  assert.equal(codes.status, 200);
-  const { verificationCodes } = await codes.json();
-  const code = verificationCodes.find((entry) => entry.sessionInfo === sessionInfo)?.code;
-  assert.match(code, /^[0-9]{6}$/);
-  const { idToken, localId: uid } = await authRequest("signInWithPhoneNumber", { sessionInfo, code });
-  const session = await fetch(`${appOrigin}/api/session`, {
-    method: "POST",
-    headers: { origin: appOrigin, "content-type": "application/json" },
-    body: JSON.stringify({ idToken }),
-  });
-  assert.equal(session.status, 204);
-  return { uid, cookie: session.headers.get("set-cookie").split(";")[0], formattedPhone: `(202) 555-${line}` };
 }
 
 const confirmed = { rsvpStatus: "confirmed" };

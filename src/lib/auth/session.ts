@@ -56,7 +56,12 @@ function unwrapFirebaseCookie(cookie: string): string | null {
   return tokenParts.join(".");
 }
 
-export type VerifiedSession = { uid: string; sessionKey: string; googleEmail?: string };
+export type VerifiedSession = {
+  uid: string;
+  sessionKey: string;
+  signInProvider: string;
+  googleEmail?: string;
+};
 
 export class FirebaseSessions {
   private readonly auth;
@@ -109,10 +114,11 @@ export class FirebaseSessions {
     const expiresAt: unknown = record.get("expiresAt");
     if (!(expiresAt instanceof Timestamp) || expiresAt.toMillis() <= Date.now()) return null;
 
-    const googleEmail = identity.firebase.sign_in_provider === "google.com" && identity.email_verified
+    const signInProvider = identity.firebase.sign_in_provider;
+    const googleEmail = signInProvider === "google.com" && identity.email_verified
       ? identity.email
       : undefined;
-    return { uid: identity.uid, sessionKey: ref.id, ...(googleEmail && { googleEmail }) };
+    return { uid: identity.uid, sessionKey: ref.id, signInProvider, ...(googleEmail && { googleEmail }) };
   }
 
   async revoke(cookie: string): Promise<void> {

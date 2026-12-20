@@ -30,6 +30,11 @@ function report(entry) {
   console.info(JSON.stringify(entry));
 }
 
+function savedContactEmail(snapshot) {
+  const email = snapshot.get("contactEmail");
+  return typeof email === "string" && email.length > 0 ? email : null;
+}
+
 async function expandBatch(db, auth, timeZone) {
   const [batch] = (await db.collection("eventEmailBatches").where("state", "==", "pending")
     .orderBy("createdAt").limit(1).get()).docs;
@@ -37,6 +42,10 @@ async function expandBatch(db, auth, timeZone) {
   const { eventId, labels, recipients, createdAt } = batch.data();
   const { users } = await auth.getUsers(recipients.map(({ uid }) => ({ uid })));
   const accounts = new Map(users.map((user) => [user.uid, user]));
+  const contacts = db.collection("guestContacts");
+  const contactRefs = users.filter((user) => !user.disabled && !user.email).map(({ uid }) => contacts.doc(uid));
+  const savedContacts = contactRefs.length > 0 ? await db.getAll(...contactRefs) : [];
+  const hasSavedEmail = new Set(savedContacts.filter(savedContactEmail).map(({ id }) => id));
   const readyWindow = windowFor(createdAt.toDate(), timeZone);
 
   await db.runTransaction(async (transaction) => {
@@ -46,7 +55,7 @@ async function expandBatch(db, auth, timeZone) {
       const account = accounts.get(recipient.uid);
       const ref = db.collection("emailDeliveries").doc(`${batch.id}-${recipient.participantId}`);
       const delivery = { kind: "event-update", priority: 0, eventId, labels, recipient, createdAt };
-      if (!account || account.disabled || !account.email) {
+      if (!account || account.disabled || (!account.email && !hasSavedEmail.has(recipient.uid))) {
         transaction.create(ref, {
           ...delivery, state: "skipped", reason: !account || account.disabled ? "ineligible" : "no_email",
           finishedAt: FieldValue.serverTimestamp(),
@@ -166,10 +175,13 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
   });
 }
 
-async function currentContact(auth, uid) {
+async function currentContact(db, auth, uid) {
   try {
     const user = await auth.getUser(uid);
-    return user.disabled ? null : user.email ?? null;
+    if (user.disabled) return null;
+
+    const contact = await db.collection("guestContacts").doc(uid).get();
+    return savedContactEmail(contact) ?? user.email ?? null;
   } catch (error) {
     if (error?.code === "auth/user-not-found") return null;
     return "retry";
@@ -286,7 +298,7 @@ export async function runEmailQueue({
     }
     let outcome = claim.reason;
     if (claim.status === "claimed") {
-      const email = claim.target.email ?? await currentContact(auth, claim.delivery.recipient.uid);
+      const email = claim.target.email ?? await currentContact(db, auth, claim.delivery.recipient.uid);
       if (windowFor(new Date(clock().getTime() + 15_000), timeZone) !== window) outcome = "boundary";
       else if (email === "retry") outcome = "retry";
       else outcome = email ? await sendEmail(prepareMessage(appOrigin, claim, email)) : "no_email";
