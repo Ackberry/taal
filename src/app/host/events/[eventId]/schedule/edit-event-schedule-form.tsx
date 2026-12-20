@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import EventStartTime from "../../event-start-time";
-import { localDateTimeValue, useBrowserTimeZone, useLocalDateTimeValue } from "@/lib/time/browser-time";
+import { ambiguousStartMessage, parseLocalDateTime, useBrowserTimeZone, useLocalDateTimeValue } from "@/lib/time/browser-time";
 
 export default function EditEventScheduleForm({ eventId, startAt }: { eventId: string; startAt: string | null }) {
   const [savedStart, setSavedStart] = useState(startAt);
@@ -22,14 +22,17 @@ export default function EditEventScheduleForm({ eventId, startAt }: { eventId: s
     setError("");
     setInvalidStart(false);
 
-    const start = new Date(localStart);
-    if (!Number.isFinite(start.getTime()) || localDateTimeValue(start) !== localStart) {
-      setInvalidStart(true);
-      setError("Choose a valid start date and time in your time zone.");
+    if (savedStart && localStart === savedLocalStart) {
+      setStatus("No changes to save.");
       return;
     }
-    if (localStart === savedLocalStart) {
-      setStatus("No changes to save.");
+
+    const start = parseLocalDateTime(localStart);
+    if (start.status !== "valid") {
+      setInvalidStart(true);
+      setError(start.status === "ambiguous"
+        ? ambiguousStartMessage
+        : "Choose a valid start date and time in your time zone.");
       return;
     }
 
@@ -38,7 +41,7 @@ export default function EditEventScheduleForm({ eventId, startAt }: { eventId: s
       const response = await fetch(`/api/host/events/${eventId}/schedule`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ startAt: start.toISOString() }),
+        body: JSON.stringify({ startAt: start.date.toISOString() }),
       });
       const result = await response.json();
       if (!response.ok) {
