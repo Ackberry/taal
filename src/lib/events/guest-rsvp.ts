@@ -44,4 +44,34 @@ export class GuestRsvp {
       return rsvpStatus;
     });
   }
+
+  async cancel(eventId: string, uid: string): Promise<boolean> {
+    if (!isEventId(eventId)) return false;
+
+    const eventRef = this.db.collection("events").doc(eventId);
+    const participants = eventRef.collection("participants");
+    const guestRef = participants.doc(eventAccountKey(uid));
+
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
+      const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
+      const event = eventSnapshot.data() as EventRecord | undefined;
+      const guest = guestSnapshot.data() as EventParticipant | undefined;
+      if (!event || event.ownerUid === uid || !guest || guest.blockedAt) return false;
+      if (guest.membershipStatus === "canceled") return true;
+      if (guest.membershipStatus !== "active" || guest.rsvpStatus === "none") return false;
+
+      if (guest.rsvpStatus === "confirmed") {
+        const { confirmed, waitlisted } = await readEventAttendance(transaction, participants);
+        const openSpots = (event.capacity ?? Infinity) - (confirmed.length - 1);
+        promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
+      }
+
+      transaction.update(guestRef, {
+        membershipStatus: "canceled",
+        rsvpStatus: "none",
+        waitlistPosition: null,
+      });
+      return true;
+    });
+  }
 }

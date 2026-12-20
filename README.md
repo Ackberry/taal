@@ -275,9 +275,11 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 `POST /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. The server uses the event ID and the signed-in account’s membership to decide the outcome. A successful response returns `200` and `{ rsvpStatus }` with `confirmed` or `waitlisted`. Repeat submissions return the guest’s current saved status. Fetch the event view for details available to that guest.
 
+`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP and ends their membership. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
+
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
-With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions, and waitlist order.
+With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions and cancellations, waitlist order, and re-entry.
 
 ## Event update emails
 
