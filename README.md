@@ -279,6 +279,14 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions, and waitlist order.
 
+## Host guest confirmation API
+
+`POST /api/host/events/{eventId}/guests` requires the event owner’s verified session, the app’s origin, and JSON `{ signIn }`. Enter the full verified Google sign-in email or U.S. sign-in phone number. Email matches are case-insensitive and U.S. phone formatting is normalized. A successful request returns `200` with `{ rsvpStatus: "confirmed" }`. The guest can open the ordinary event URL without redeeming an invite. Repeating a successful addition returns the same status and consumes no extra spot.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for an inaccessible event, `404 guest_unavailable` for an ineligible or unmatched account, `409 capacity_reached` when no eligible spot remains after applying waitlist priority, `415 invalid_content_type`, or `503 events_unavailable`. A rejected addition leaves attendance unchanged. Responses use `Cache-Control: no-store`.
+
+With Next.js and both emulators running, run `npm run test:host-guests` to check account eligibility, event access, and capacity.
+
 ## Event update emails
 
 A successful change to event details, schedule, event photo, or reference images records the confirmed audience and changed field labels in the same Firestore transaction. The Firebase worker resolves eligible recipients through Firebase Auth, checks their current access and contact address before delivery, and uses the ordinary event URL. Unchanged or rejected edits and host-only settings do not create email records.
