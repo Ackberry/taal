@@ -11,22 +11,43 @@ function rsvpError(status: number, code: string, message: string) {
   return NextResponse.json({ code, message }, { status, headers });
 }
 
-export async function POST(request: Request, { params }: RouteContext<"/api/events/[eventId]/rsvp">) {
+async function writeRsvp(
+  request: Request,
+  { params }: RouteContext<"/api/events/[eventId]/rsvp">,
+  action: "submit" | "cancel",
+) {
   const origin = checkSameOrigin(request);
   if (origin === "invalid") return rsvpError(403, "invalid_origin", "This request couldn’t be verified.");
   if (origin === "unavailable") return rsvpError(503, "rsvp_unavailable", "RSVP is unavailable.");
 
   try {
     const session = await getCurrentSession();
-    if (!session) return rsvpError(401, "sign_in_required", "Sign in to RSVP.");
+    if (!session) return rsvpError(401, "sign_in_required",
+      action === "cancel" ? "Sign in to cancel your RSVP." : "Sign in to RSVP.");
 
     const { eventId } = await params;
-    const rsvpStatus = await new GuestRsvp().submit(eventId, session.uid);
+    const rsvp = new GuestRsvp();
+    if (action === "cancel") {
+      if (!(await rsvp.cancel(eventId, session.uid))) {
+        return rsvpError(404, "event_unavailable", "This event is unavailable.");
+      }
+      return new NextResponse(null, { status: 204, headers });
+    }
+
+    const rsvpStatus = await rsvp.submit(eventId, session.uid);
     if (!rsvpStatus) return rsvpError(404, "event_unavailable", "This event is unavailable.");
 
     return NextResponse.json({ rsvpStatus }, { headers });
   } catch {
-    console.error("Taal could not save an RSVP.");
+    console.error(action === "cancel" ? "Taal could not cancel an RSVP." : "Taal could not save an RSVP.");
     return rsvpError(503, "rsvp_unavailable", "RSVP is unavailable right now.");
   }
+}
+
+export function POST(request: Request, context: RouteContext<"/api/events/[eventId]/rsvp">) {
+  return writeRsvp(request, context, "submit");
+}
+
+export function DELETE(request: Request, context: RouteContext<"/api/events/[eventId]/rsvp">) {
+  return writeRsvp(request, context, "cancel");
 }

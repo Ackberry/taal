@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
@@ -9,6 +9,8 @@ import { appOrigin, signIn } from "./emulator-session.mjs";
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
 const startAt = "2031-04-13T16:47:00.000Z";
+const rsvpButton = /<button[^>]*>RSVP<\/button>/;
+const cancelButton = /<button[^>]*>Cancel RSVP<\/button>/;
 
 async function createEvent(fields = {}) {
   const event = db.collection("events").doc("test-" + randomUUID());
@@ -36,8 +38,16 @@ async function addMember(event, account, fields = {}) {
 }
 
 function submit(event, account, origin = appOrigin) {
+  return requestRsvp("POST", event, account, origin);
+}
+
+function cancel(event, account, origin = appOrigin) {
+  return requestRsvp("DELETE", event, account, origin);
+}
+
+function requestRsvp(method, event, account, origin) {
   return fetch(appOrigin + "/api/events/" + event.id + "/rsvp", {
-    method: "POST",
+    method,
     headers: { origin, ...(account && { cookie: account.cookie }) },
   });
 }
@@ -75,8 +85,9 @@ test("concurrent RSVPs for the final spot save one outcome per guest", async () 
   const event = await createEvent({ capacity: 1 });
   const guests = await Promise.all([signIn(), signIn()]);
   const members = await Promise.all(guests.map((guest) => addMember(event, guest)));
-  const rsvpButton = /<button[^>]*>RSVP<\/button>/;
-  assert.match(await eventPage(event, guests[0]), rsvpButton);
+  const beforeRsvp = await eventPage(event, guests[0]);
+  assert.match(beforeRsvp, rsvpButton);
+  assert.doesNotMatch(beforeRsvp, cancelButton);
   const outcomes = await Promise.all(guests.map(async (guest) => savedOutcome(await submit(event, guest))));
   assert.deepEqual([...outcomes].sort(), ["confirmed", "waitlisted"]);
 
@@ -96,6 +107,7 @@ test("concurrent RSVPs for the final spot save one outcome per guest", async () 
 
     const page = await eventPage(event, guest);
     assert.doesNotMatch(page, rsvpButton);
+    assert.match(page, cancelButton);
     if (outcomes[index] === "confirmed") {
       assert.match(page, /You’re going/);
       assert.ok(page.includes(startAt));
@@ -132,4 +144,110 @@ test("an event without capacity confirms existing waitlisted guests and new RSVP
   assert.deepEqual(await Promise.all(duplicate.map(savedOutcome)), ["confirmed", "confirmed"]);
   assert.equal((await earlier.get()).get("rsvpStatus"), "confirmed");
   assert.equal((await event.get()).get("rsvpSequence"), 2);
+});
+
+test("cancellation requires a verified same-origin guest with an active RSVP", async () => {
+  const [host, guest, otherGuest] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent({ ownerUid: host.uid, capacity: 1 });
+  await addMember(event, host, { rsvpStatus: "confirmed" });
+  const member = await addMember(event, guest, { rsvpStatus: "confirmed" });
+  const before = (await member.get()).data();
+  assert.equal((await cancel(event)).status, 401);
+  assert.equal((await cancel(event, guest, "https://example.test")).status, 403);
+  assert.equal((await cancel(event, host)).status, 404);
+  assert.doesNotMatch(await eventPage(event, host), cancelButton);
+  assert.equal((await cancel(event, otherGuest)).status, 404);
+
+  const ineligible = await addMember(event, otherGuest);
+  assert.equal((await cancel(event, otherGuest)).status, 404);
+  await ineligible.update({ rsvpStatus: "waitlisted", waitlistPosition: 1, blockedAt: Timestamp.now() });
+  assert.equal((await cancel(event, otherGuest)).status, 404);
+  assert.deepEqual((await member.get()).data(), before);
+  assert.equal((await ineligible.get()).get("rsvpStatus"), "waitlisted");
+});
+
+test("duplicate cancellation of a confirmed RSVP releases one spot and revokes private access", async () => {
+  const [guest, first, second, incoming] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const event = await createEvent({ capacity: 1, rsvpSequence: 2 });
+  const member = await addMember(event, guest, { rsvpStatus: "confirmed" });
+  const earlier = await addMember(event, first, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const later = await addMember(event, second, { rsvpStatus: "waitlisted", waitlistPosition: 2 });
+  const newcomer = await addMember(event, incoming);
+
+  const [firstCancel, duplicate, submission] = await Promise.all([
+    cancel(event, guest), cancel(event, guest), submit(event, incoming),
+  ]);
+  for (const response of [firstCancel, duplicate, await cancel(event, guest)]) {
+    assert.equal(response.status, 204, await response.clone().text());
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(await response.text(), "");
+  }
+  assert.equal(await savedOutcome(submission), "waitlisted");
+
+  const canceled = (await member.get()).data();
+  assert.equal(canceled.membershipStatus, "canceled");
+  assert.equal(canceled.rsvpStatus, "none");
+  assert.equal(canceled.waitlistPosition, null);
+  assert.equal((await earlier.get()).get("rsvpStatus"), "confirmed");
+  assert.equal((await later.get()).get("rsvpStatus"), "waitlisted");
+  assert.equal((await later.get()).get("waitlistPosition"), 2);
+  assert.equal((await newcomer.get()).get("waitlistPosition"), 3);
+
+  const headers = { cookie: guest.cookie };
+  assert.equal((await fetch(appOrigin + "/api/events/" + event.id, { headers })).status, 404);
+  assert.equal((await fetch(appOrigin + "/events/" + event.id, { headers })).status, 404);
+  assert.equal((await submit(event, guest)).status, 404);
+});
+
+test("leaving the waitlist preserves its order and re-entry joins at the end", async () => {
+  const [host, confirmed, guest, first, second] = await Promise.all([
+    signIn(), signIn(), signIn(), signIn(), signIn(),
+  ]);
+  const event = await createEvent({ ownerUid: host.uid, listed: true, capacity: 1, rsvpSequence: 3 });
+  const attendee = await addMember(event, confirmed, { rsvpStatus: "confirmed" });
+  const member = await addMember(event, guest, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const earlier = await addMember(event, first, { rsvpStatus: "waitlisted", waitlistPosition: 2 });
+  const later = await addMember(event, second, { rsvpStatus: "waitlisted", waitlistPosition: 3 });
+  const earlierBefore = (await earlier.get()).data();
+  const laterBefore = (await later.get()).data();
+
+  assert.equal((await cancel(event, guest)).status, 204);
+  const canceled = (await member.get()).data();
+  assert.equal(canceled.membershipStatus, "canceled");
+  assert.equal(canceled.waitlistPosition, null);
+  assert.equal(canceled.rsvpStatus, "none");
+  assert.equal((await attendee.get()).get("rsvpStatus"), "confirmed");
+  assert.deepEqual((await earlier.get()).data(), earlierBefore);
+  assert.deepEqual((await later.get()).data(), laterBefore);
+
+  const preview = await fetch(appOrigin + "/api/events/" + event.id, { headers: { cookie: guest.cookie } });
+  assert.equal(preview.status, 200);
+  assert.deepEqual(await preview.json(), { role: "preview", eventId: event.id, name: "Test event" });
+  const previewPage = await eventPage(event, guest);
+  assert.match(previewPage, /Ask the host for an invitation to join/);
+  assert.doesNotMatch(previewPage, rsvpButton);
+  assert.doesNotMatch(previewPage, cancelButton);
+  assert.ok(!previewPage.includes(startAt));
+  assert.equal((await submit(event, guest)).status, 404);
+
+  const slug = "fresh-rsvp";
+  const token = randomBytes(32).toString("base64url");
+  await db.collection("eventInvites").doc(token).create({
+    eventId: event.id,
+    slug,
+    createdAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+    expirationMode: "manual",
+    disabledAt: null,
+  });
+  const redemption = await fetch(appOrigin + "/api/invites/redeem", {
+    method: "POST",
+    headers: { origin: appOrigin, cookie: guest.cookie, "content-type": "application/json" },
+    body: JSON.stringify({ invite: slug + "-" + token }),
+  });
+  assert.equal(redemption.status, 200, await redemption.clone().text());
+  assert.equal((await member.get()).get("rsvpStatus"), "none");
+  assert.match(await eventPage(event, guest), rsvpButton);
+  assert.equal(await savedOutcome(await submit(event, guest)), "waitlisted");
+  assert.equal((await member.get()).get("waitlistPosition"), 4);
 });
