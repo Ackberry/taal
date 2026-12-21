@@ -229,7 +229,7 @@ With Next.js and both Firebase emulators running, run `npm run test:event-schedu
 
 ## Host event capacity interface
 
-From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor uses confirmed guests’ verified sign-in emails or phone numbers to identify removal options and shows a count for the waitlist. It refreshes attendance after a conflict and keeps the requested limit for review.
+From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor shows confirmed and waitlisted counts and offers confirmed guests as removal options when lowering capacity. It refreshes attendance after a conflict and keeps the requested limit for review.
 
 `PATCH /api/host/events/{eventId}/capacity` requires the event owner’s verified session, the app’s origin, and a JSON body with `capacity` and optional `removeParticipantIds`. Set `capacity` to a positive safe integer or `null` for unlimited. Send unique confirmed participant IDs only when the confirmed count exceeds the new limit.
 
@@ -300,6 +300,18 @@ From **Your events**, open **Manage guests and capacity** for the event. Enter t
 Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for an inaccessible event, `404 guest_unavailable` for an ineligible or unmatched account, `409 capacity_reached` when no eligible spot remains after applying waitlist priority, `415 invalid_content_type`, or `503 events_unavailable`. A rejected addition leaves attendance unchanged. Responses use `Cache-Control: no-store`.
 
 With Next.js and both emulators running, run `npm run test:host-guests` to check account eligibility, event access, and capacity.
+
+## Host guest removal
+
+On **Guests and capacity**, the **Guest roster** shows active guests with their RSVP status. Select **Remove** and confirm to end a guest’s membership and block them from this event. The capacity stays the same. If a confirmed place opens, the longest-waiting guest is confirmed.
+
+`DELETE /api/host/events/{eventId}/guests/{participantId}` requires the event owner’s verified session and the app’s origin. Use the participant ID from the roster. The request takes no body.
+
+Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
+
+With Next.js and both Firebase emulators running, run `npm run test:host-guests` to verify event-scoped blocking and waitlist promotions.
 
 ## Event update emails
 

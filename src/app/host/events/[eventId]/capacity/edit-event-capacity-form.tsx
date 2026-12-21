@@ -2,19 +2,26 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type FormEvent } from "react";
-import type { HostCapacityView } from "@/lib/events/host-capacity-input";
+import type { HostGuest } from "@/lib/events/host-capacity-input";
 
-export default function EditEventCapacityForm({ eventId, event }: { eventId: string; event: HostCapacityView }) {
+type Props = {
+  eventId: string;
+  savedCapacity: number | null;
+  confirmedGuests: HostGuest[];
+  waitlistedCount: number;
+};
+
+export default function EditEventCapacityForm({ eventId, savedCapacity, confirmedGuests, waitlistedCount }: Props) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
-  const [capacityText, setCapacityText] = useState(event.capacity?.toString() ?? "");
-  const [unlimited, setUnlimited] = useState(event.capacity === null);
+  const [capacityText, setCapacityText] = useState(savedCapacity?.toString() ?? "");
+  const [unlimited, setUnlimited] = useState(savedCapacity === null);
   const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
 
-  const { confirmedGuests, waitlistedCount } = event;
+  const selectedGuests = confirmedGuests.filter(({ participantId }) => selected.includes(participantId));
   const capacity = unlimited ? null : Number(capacityText);
   const validLimit = capacity === null || (/^\d+$/.test(capacityText) && Number.isSafeInteger(capacity) && capacity > 0);
   const requiredRemovals = validLimit && capacity !== null ? Math.max(0, confirmedGuests.length - capacity) : 0;
@@ -35,7 +42,7 @@ export default function EditEventCapacityForm({ eventId, event }: { eventId: str
       setError("Enter a positive whole number or choose Unlimited RSVPs.");
       return;
     }
-    if (selected.length < requiredRemovals) {
+    if (selectedGuests.length < requiredRemovals) {
       setError("Select enough confirmed guests to remove before saving.");
       return;
     }
@@ -45,7 +52,7 @@ export default function EditEventCapacityForm({ eventId, event }: { eventId: str
       const response = await fetch(`/api/host/events/${eventId}/capacity`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ capacity, removeParticipantIds: requiredRemovals ? selected : [] }),
+        body: JSON.stringify({ capacity, removeParticipantIds: requiredRemovals ? selectedGuests.map(({ participantId }) => participantId) : [] }),
       });
       const result = await response.json();
       if (!response.ok) {
@@ -108,7 +115,7 @@ export default function EditEventCapacityForm({ eventId, event }: { eventId: str
               <span>{label}</span>
             </label>
           ))}
-          <p aria-live="polite">{selected.length} selected</p>
+          <p aria-live="polite">{selectedGuests.length} selected</p>
         </fieldset>
       )}
       <button className="button" type="submit" disabled={pending}>
