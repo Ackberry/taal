@@ -67,8 +67,53 @@ test("whole-word terms do not match when a consonant is doubled", () => {
   }
 });
 
-test("two ordinary words that spell a term only when joined pass", () => {
-  for (const { term } of screenedTerms.filter((entry) => entry.term.length >= 6)) {
+const halves = (term, separator) => {
+  const middle = Math.floor(term.length / 2);
+  return `${term.slice(0, middle)}${separator}${term.slice(middle)}`;
+};
+
+test("terms split in two by a space or punctuation are caught", () => {
+  for (const { term } of screenedTerms.filter((entry) => entry.anywhere)) {
+    for (const separator of [" ", ".", " . ", "-", "_", "*", "'"]) {
+      assert.equal(isScreenedRequesterName(halves(term, separator)), true, JSON.stringify(separator));
+    }
+  }
+  for (const { term } of screenedTerms) {
+    for (const separator of [".", "-", "_", "*", "'"]) {
+      assert.equal(isScreenedRequesterName(`DJ ${halves(term, separator)}`), true, JSON.stringify(separator));
+    }
+  }
+});
+
+test("letters with a stroke or slash are folded", () => {
+  const stroke = { o: "\u00f8", l: "\u0142", d: "\u0111", h: "\u0127" };
+  for (const { term } of screenedTerms.filter((entry) => /[oldh]/.test(entry.term))) {
+    assert.equal(isScreenedRequesterName(swap(term, stroke)), true);
+  }
+});
+
+test("terms with extra endings are caught with those endings", () => {
+  const withEndings = screenedTerms.filter((entry) => entry.endings?.length);
+  assert.ok(withEndings.length > 0);
+  for (const { term, endings } of withEndings) {
+    for (const ending of endings) assert.equal(isScreenedRequesterName(`${term}${ending}`), true);
+  }
+});
+
+test("a name followed by an initial passes", () => {
+  const title = (word) => `${word[0].toUpperCase()}${word.slice(1)}`;
+  for (const { term } of screenedTerms.filter((entry) => !entry.anywhere)) {
+    for (const cut of [1, 2]) {
+      const given = term.slice(0, -cut);
+      if (given.length <= 2) continue;
+      const name = `${title(given)} ${term.slice(-cut).toUpperCase()}`;
+      assert.equal(isScreenedRequesterName(name), false, `#${screenedTerms.findIndex((entry) => entry.term === term)} ${cut}`);
+    }
+  }
+});
+
+test("two ordinary words that spell a whole-word term only when joined pass", () => {
+  for (const { term } of screenedTerms.filter((entry) => !entry.anywhere && entry.term.length >= 6)) {
     const middle = Math.floor(term.length / 2);
     const name = `${term[0].toUpperCase()}${term.slice(1, middle)} ${term[middle].toUpperCase()}${term.slice(middle + 1)}`;
     // Skip splits where one half is itself a screened term.

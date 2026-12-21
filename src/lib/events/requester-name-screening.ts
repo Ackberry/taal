@@ -2,9 +2,10 @@ import "server-only";
 
 /**
  * A term screened out of requester names. `anywhere` terms also match inside longer words; use it only
- * for long terms that are not part of ordinary names. Other terms match whole words only.
+ * for long terms that are not part of ordinary names. Other terms match whole words only, with a plural
+ * ending or one of their `endings`.
  */
-export type ScreenedTerm = { term: string; anywhere?: boolean };
+export type ScreenedTerm = { term: string; anywhere?: boolean; endings?: readonly string[] };
 
 // CONTENT WARNING: intentionally offensive data. These are slurs used only to refuse song request names.
 // Keep the list on the server, never show it to users or write it to logs, and spell entries in lowercase
@@ -20,7 +21,7 @@ export const screenedTerms: readonly ScreenedTerm[] = [
   { term: "gook" },
   { term: "beaner" },
   { term: "tranny" },
-  { term: "retard" },
+  { term: "retard", endings: ["ed"] },
   { term: "wetback", anywhere: true },
   { term: "towelhead", anywhere: true },
   { term: "raghead", anywhere: true },
@@ -37,17 +38,25 @@ const lookalikes: Record<string, string> = {
   // Latin lookalikes that NFKC keeps: the dotless i, the Latin alpha, and the small capitals that
   // fancy-text generators produce.
   "ı": "i", "ɑ": "a",
+  // Letters with a stroke or slash, which do not decompose.
+  "ø": "o", "ł": "l", "đ": "d", "ħ": "h", "ß": "ss",
   "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ɢ": "g", "ʜ": "h", "ɪ": "i", "ᴊ": "j",
   "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u",
   "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
 };
 const ambiguousOne = new Set(["1", "!", "|"]);
 
-/** Folds a name into lowercase ASCII words. Anything that is not a letter after folding separates words. */
-function foldWords(name: string, one: "i" | "l"): string[] {
+/**
+ * Folds a name into lowercase ASCII. Returns the whitespace-separated tokens, each with its letter segments.
+ * Punctuation, symbols, and emoji inside a token are tried both as joiners and as separators.
+ */
+function foldTokens(name: string, one: "i" | "l"): { joined: string; segments: string[] }[] {
   const letters = name.normalize("NFKC").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
   const mapped = Array.from(letters, (char) => ambiguousOne.has(char) ? one : lookalikes[char] ?? char).join("");
-  return mapped.split(/[^a-z]+/).filter(Boolean);
+  return mapped.split(/\s+/).map((token) => ({
+    joined: token.replace(/[^a-z]+/g, ""),
+    segments: token.split(/[^a-z]+/).filter(Boolean),
+  })).filter(({ joined }) => joined);
 }
 
 // A run of a letter must appear at least as often as in the term, so stretched spellings still match while a
@@ -58,33 +67,34 @@ function letterRuns(term: string, stretch: "all" | "vowels"): string {
     stretch === "all" || "aeiou".includes(run[0]) ? `${run[0]}{${run.length},}` : run).join("");
 }
 
-const matchers = screenedTerms.map(({ term, anywhere }) => ({
-  word: new RegExp(`^${letterRuns(term, anywhere ? "all" : "vowels")}(?:e?s|z)?$`),
+const matchers = screenedTerms.map(({ term, anywhere, endings = [] }) => ({
+  word: new RegExp(`^${letterRuns(term, anywhere ? "all" : "vowels")}(?:e?s|z${endings.map((ending) => `|${ending}`).join("")})?$`),
   inside: anywhere ? new RegExp(letterRuns(term, "all")) : null,
 }));
 
-// Adjacent words are joined only when all but one are fragments of at most two letters, as when letters are
-// spaced or split by punctuation. Two ordinary words that happen to spell a term when joined do not match.
+// Whitespace-separated tokens are joined only when every one is a fragment of at most two letters, as when
+// letters are spaced out. A name followed by an initial, or two ordinary words, do not match when joined.
 const fragmentLength = 2;
 
 /**
  * Whether a requester name contains an obvious slur. The name is folded to lowercase ASCII (NFKC,
- * accents removed, lookalike digits and letters mapped). A term matches a word, or adjacent words joined
- * when all but one are short fragments, so spaced or punctuated spellings are caught. `anywhere` terms also
- * match inside a longer word. This catches casual evasion, not determined misspellings.
+ * accents removed, lookalike digits and letters mapped). A term matches a token with its punctuation
+ * removed, a letter segment of a token, or spaced-out fragments joined together. `anywhere` terms also
+ * match inside the whole name with every separator removed. This catches casual evasion, not determined
+ * misspellings.
  */
 export function isScreenedRequesterName(name: string): boolean {
   for (const one of ["i", "l"] as const) {
-    const words = foldWords(name, one);
+    const tokens = foldTokens(name, one);
+    const whole = tokens.map(({ joined }) => joined).join("");
     for (const { word, inside } of matchers) {
-      for (let start = 0; start < words.length; start++) {
-        if (inside?.test(words[start])) return true;
+      if (inside?.test(whole)) return true;
+      for (let start = 0; start < tokens.length; start++) {
+        const { joined, segments } = tokens[start];
+        if (word.test(joined) || segments.some((segment) => word.test(segment))) return true;
         let run = "";
-        let longWords = 0;
-        for (let end = start; end < words.length; end++) {
-          run += words[end];
-          if (words[end].length > fragmentLength) longWords++;
-          if (longWords > 1) break;
+        for (let end = start; end < tokens.length && tokens[end].joined.length <= fragmentLength; end++) {
+          run += tokens[end].joined;
           if (word.test(run)) return true;
         }
       }
