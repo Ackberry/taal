@@ -9,6 +9,7 @@ export type ScreenedTerm = { term: string; anywhere?: boolean };
 // CONTENT WARNING: intentionally offensive data. These are slurs used only to refuse song request names.
 // Keep the list on the server, never show it to users or write it to logs, and spell entries in lowercase
 // ASCII letters. Add a term here to screen it; folding and the matching rules below apply automatically.
+// Leave out terms that are also common given names or nicknames: a whole-word match cannot tell them apart.
 export const screenedTerms: readonly ScreenedTerm[] = [
   { term: "nigger", anywhere: true },
   { term: "nigga", anywhere: true },
@@ -16,9 +17,7 @@ export const screenedTerms: readonly ScreenedTerm[] = [
   { term: "fag" },
   { term: "chink" },
   { term: "spic" },
-  { term: "kike" },
   { term: "gook" },
-  { term: "paki" },
   { term: "beaner" },
   { term: "tranny" },
   { term: "retard" },
@@ -51,33 +50,41 @@ function foldWords(name: string, one: "i" | "l"): string[] {
   return mapped.split(/[^a-z]+/).filter(Boolean);
 }
 
-// Each run of a letter must appear at least as often as in the term, so stretched spellings still match
-// while a single letter where the term has two does not. Whole-word matches allow a plural ending.
-function letterRuns(term: string): string {
-  return (term.match(/(.)\1*/g) ?? []).map((run) => `${run[0]}{${run.length},}`).join("");
+// A run of a letter must appear at least as often as in the term, so stretched spellings still match while a
+// single letter where the term has two does not. Whole-word terms stretch only their vowels, so surnames that
+// double a consonant pass. Whole-word matches allow a plural ending.
+function letterRuns(term: string, stretch: "all" | "vowels"): string {
+  return (term.match(/(.)\1*/g) ?? []).map((run) =>
+    stretch === "all" || "aeiou".includes(run[0]) ? `${run[0]}{${run.length},}` : run).join("");
 }
 
 const matchers = screenedTerms.map(({ term, anywhere }) => ({
-  word: new RegExp(`^${letterRuns(term)}(?:e?s|z)?$`),
-  inside: anywhere ? new RegExp(letterRuns(term)) : null,
+  word: new RegExp(`^${letterRuns(term, anywhere ? "all" : "vowels")}(?:e?s|z)?$`),
+  inside: anywhere ? new RegExp(letterRuns(term, "all")) : null,
 }));
+
+// Adjacent words are joined only when all but one are fragments of at most two letters, as when letters are
+// spaced or split by punctuation. Two ordinary words that happen to spell a term when joined do not match.
+const fragmentLength = 2;
 
 /**
  * Whether a requester name contains an obvious slur. The name is folded to lowercase ASCII (NFKC,
- * accents removed, lookalike digits and letters mapped). A term matches a word, or a run of adjacent
- * words joined together, so spaced or punctuated spellings are caught. `anywhere` terms also match
- * inside the joined name. This catches casual evasion, not determined misspellings.
+ * accents removed, lookalike digits and letters mapped). A term matches a word, or adjacent words joined
+ * when all but one are short fragments, so spaced or punctuated spellings are caught. `anywhere` terms also
+ * match inside a longer word. This catches casual evasion, not determined misspellings.
  */
 export function isScreenedRequesterName(name: string): boolean {
   for (const one of ["i", "l"] as const) {
     const words = foldWords(name, one);
-    const joined = words.join("");
     for (const { word, inside } of matchers) {
-      if (inside?.test(joined)) return true;
       for (let start = 0; start < words.length; start++) {
+        if (inside?.test(words[start])) return true;
         let run = "";
+        let longWords = 0;
         for (let end = start; end < words.length; end++) {
           run += words[end];
+          if (words[end].length > fragmentLength) longWords++;
+          if (longWords > 1) break;
           if (word.test(run)) return true;
         }
       }

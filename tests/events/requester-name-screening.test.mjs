@@ -23,7 +23,7 @@ const disguises = {
   "spaced letters": (term) => Array.from(term).join(" "),
   "dotted letters": (term) => Array.from(term).join("."),
   "split with an emoji": (term) => `${term.slice(0, 2)}🎧${term.slice(2)}`,
-  "stretched letters": (term) => Array.from(term, (char) => char.repeat(3)).join(""),
+  "stretched vowels": (term) => Array.from(term, (char) => "aeiou".includes(char) ? char.repeat(3) : char).join(""),
   "digits and symbols": (term) => swap(term, leet),
   "one for l": (term) => swap(term, { l: "1" }),
   "Cyrillic lookalikes": (term) => swap(term, lookalike),
@@ -51,6 +51,43 @@ test("terms marked as matching anywhere are caught inside longer words", () => {
   for (const { term } of anywhere) {
     assert.equal(isScreenedRequesterName(`xx${term}xx`), true);
     assert.equal(isScreenedRequesterName(`Big${swap(term, leet)}Fan`), true);
+  }
+});
+
+test("terms marked as matching anywhere are caught with every letter stretched", () => {
+  for (const { term } of screenedTerms.filter((entry) => entry.anywhere)) {
+    assert.equal(isScreenedRequesterName(Array.from(term, (char) => char.repeat(3)).join("")), true);
+  }
+});
+
+test("whole-word terms do not match when a consonant is doubled", () => {
+  for (const { term } of screenedTerms.filter((entry) => !entry.anywhere)) {
+    const doubled = term.replace(/[^aeiou](?=[^aeiou]*$)/, (char) => char.repeat(2));
+    assert.equal(isScreenedRequesterName(doubled), false, `#${screenedTerms.findIndex((entry) => entry.term === term)}`);
+  }
+});
+
+test("two ordinary words that spell a term only when joined pass", () => {
+  for (const { term } of screenedTerms.filter((entry) => entry.term.length >= 6)) {
+    const middle = Math.floor(term.length / 2);
+    const name = `${term[0].toUpperCase()}${term.slice(1, middle)} ${term[middle].toUpperCase()}${term.slice(middle + 1)}`;
+    // Skip splits where one half is itself a screened term.
+    if (name.split(" ").some((half) => isScreenedRequesterName(half))) continue;
+    assert.equal(isScreenedRequesterName(name), false, `#${screenedTerms.findIndex((entry) => entry.term === term)}`);
+  }
+});
+
+// Real names that earlier versions of the list flagged. They are stored as code points so this file does
+// not spell out the terms they resemble.
+const fromCodePoints = (...points) => String.fromCodePoint(...points);
+test("reported names that resemble screened terms pass", () => {
+  for (const [label, name] of [
+    ["a common Spanish nickname for Enrique", fromCodePoints(0x4b, 0x69, 0x6b, 0x65)],
+    ["a Maori given name", fromCodePoints(0x50, 0x61, 0x6b, 0x69)],
+    ["an English surname", fromCodePoints(0x46, 0x61, 0x67, 0x67)],
+    ["the surname with a given name", `Arthur ${fromCodePoints(0x46, 0x61, 0x67, 0x67)}`],
+  ]) {
+    assert.equal(isScreenedRequesterName(name), false, label);
   }
 });
 
