@@ -64,7 +64,7 @@ export class HostEventGuests {
         : waitlisted.length;
       if (openSpots <= queueIndex) return "capacity_reached";
 
-      // A waitlisted guest is confirmed by this promotion along with everyone ahead of them.
+      // Promotion fills open spots in queue order, which includes a waitlisted target; each promoted guest gets an email.
       const confirmations = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
       if (queueIndex === waitlisted.length) {
         const participant: EventParticipant = {
