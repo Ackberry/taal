@@ -30,6 +30,7 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
   const router = useRouter();
   const inputId = useId();
   const latestRequest = useRef<AbortController | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState>({ status: "idle" });
   const [selected, setSelected] = useState<SpotifyTrack | null>(null);
@@ -98,7 +99,7 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
       <form className="stack" role="search" onSubmit={handleSubmit}>
         <label htmlFor={inputId}>Song title or artist</label>
         <div className="track-search-controls">
-          <input id={inputId} type="search" name="q" value={query} maxLength={maxQueryLength}
+          <input ref={inputRef} id={inputId} type="search" name="q" value={query} maxLength={maxQueryLength}
             autoComplete="off" enterKeyHint="search" onChange={(event) => setQuery(event.target.value)} />
           <button className="button" type="submit">
             {loading ? "Searching…" : "Search"}
@@ -110,7 +111,11 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
         <div className="stack">
           <p className="error" role="alert">{search.message}</p>
           {search.canRetry && (
-            <button className="button button-secondary" type="button" onClick={() => void runSearch(search.query)}>
+            <button className="button button-secondary" type="button" onClick={() => {
+              // The retry button unmounts while searching, so keep keyboard focus on the search field.
+              inputRef.current?.focus();
+              void runSearch(search.query);
+            }}>
               Try again
             </button>
           )}
