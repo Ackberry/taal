@@ -398,3 +398,20 @@ test("a batch without a kind is still delivered as an event update", { skip }, a
   assert.match(f.sendLog[0].subject, /Event details changed/);
   assert.match(f.sendLog[0].textContent, /Updated: Venue or address/);
 });
+
+test("a batch with an unknown kind is set aside without holding later batches", { skip }, async (t) => {
+  const f = await fixture(t, "email-unknown-kind");
+  await f.batches.doc("future").create({
+    kind: "future-kind", eventId: "queue-test", createdAt: timestamp("2032-01-01T23:57:00Z"),
+    recipients: [{ participantId: "a", uid: "a", joinedAt: timestamp("2032-01-01T00:00:00Z") }], state: "pending",
+  });
+  await f.queue("update", ["b"]);
+  await f.run();
+  const future = await f.batches.doc("future").get();
+  assert.equal(future.get("state"), "unsupported");
+  assert.equal(future.get("reason"), "unknown_kind");
+  assert.equal((await f.deliveries.where("kind", "==", "future-kind").count().get()).data().count, 0);
+  assert.equal((await f.batches.doc("update").get()).get("state"), "expanded");
+  assert.equal(f.sendLog.length, 1);
+  assert.equal(f.sendLog[0].email, "guest-b@example.test");
+});
