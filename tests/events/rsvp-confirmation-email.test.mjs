@@ -94,7 +94,6 @@ test("a direct confirmation records one confirmation email without private detai
   const [batch, ...extra] = await confirmationBatches(event);
   assert.equal(extra.length, 0);
   const joinedAt = (await member.get()).get("joinedAt");
-  assert.equal(batch.id, `rsvp-${event.id}-${member.id}-${joinedAt.toMillis()}`);
   const { createdAt, recipients, ...fields } = batch.data();
   assert.ok(createdAt instanceof Timestamp);
   assert.deepEqual(fields, { kind: "rsvp-confirmation", eventId: event.id, state: "pending" });
@@ -201,7 +200,9 @@ test("a host's manual addition records one email for each guest it confirms", as
   const joinedAt = (await redeemedRef.get()).get("joinedAt");
   await expectStatus(await addGuest(event, host, redeemed), 200);
   assert.equal((await redeemedRef.get()).get("joinedAt").toMillis(), joinedAt.toMillis());
-  assert.ok((await batches.doc(`rsvp-${event.id}-${redeemedRef.id}-${joinedAt.toMillis()}`).get()).exists);
+  const redeemedBatches = (await confirmationBatches(event)).flatMap((batch) => batch.get("recipients"))
+    .filter(({ participantId }) => participantId === redeemedRef.id);
+  assert.deepEqual(redeemedBatches.map((recipient) => recipient.joinedAt.toMillis()), [joinedAt.toMillis()]);
   await expectConfirmations(event, [newcomerRef, redeemedRef]);
 
   // Confirming a waitlisted guest also confirms everyone ahead of them in the queue.
@@ -239,11 +240,27 @@ test("a guest who cancels and rejoins gets a new confirmation for the new member
   assert.notEqual(secondJoinedAt.toMillis(), firstJoinedAt.toMillis());
   await expectStatus(await rsvp(event, guest), 200);
 
-  const ids = (await confirmationBatches(event)).map(({ id }) => id).sort();
-  assert.deepEqual(ids, [
-    `rsvp-${event.id}-${ref.id}-${firstJoinedAt.toMillis()}`,
-    `rsvp-${event.id}-${ref.id}-${secondJoinedAt.toMillis()}`,
+  const confirmations = await confirmationBatches(event);
+  assert.equal(new Set(confirmations.map(({ id }) => id)).size, 2);
+  assert.deepEqual(confirmations.flatMap((batch) => batch.get("recipients"))
+    .map(({ participantId, joinedAt }) => `${participantId}-${joinedAt.toMillis()}`).sort(), [
+    `${ref.id}-${firstJoinedAt.toMillis()}`,
+    `${ref.id}-${secondJoinedAt.toMillis()}`,
   ].sort());
+});
+
+test("a rejoin with an unchanged membership start still confirms the guest", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  const joinedAt = Timestamp.now();
+  const ref = await addMember(event, guest, { joinedAt });
+  await expectStatus(await rsvp(event, guest), 200);
+  await expectStatus(await cancel(event, guest), 204);
+
+  // Simulate a rejoin in the same millisecond as the previous membership start.
+  await ref.update({ membershipStatus: "active", rsvpStatus: "none", waitlistPosition: null, joinedAt });
+  assert.deepEqual(await expectStatus(await rsvp(event, guest), 200), { rsvpStatus: "confirmed" });
+  assert.deepEqual(await confirmationCounts(event), { [ref.id]: 2 });
 });
 
 test("concurrent RSVPs record one confirmation per confirmed guest", async (t) => {

@@ -7,19 +7,15 @@ export type RsvpConfirmation = { ref: DocumentReference; participant: EventParti
 
 const batchSize = 100;
 
-// A participant can be confirmed at most once per membership: cancellation, removal, and rejoining
-// all start a new membership with a fresh `joinedAt`. Keying a batch by its first confirmation makes
-// the record unique to that transition, so a duplicate write fails the transaction instead of sending twice.
-// Participant IDs derive from the account alone, so the key also names the event.
-function confirmationKey(event: DocumentReference, { ref, participant }: RsvpConfirmation) {
-  const joinedAt = participant.joinedAt?.toMillis();
-  return typeof joinedAt === "number" ? `rsvp-${event.id}-${ref.id}-${joinedAt}` : null;
-}
-
 /**
  * Records confirmation emails for guests whose RSVP becomes confirmed in this transaction.
  * Call after all transaction reads. The email worker resolves each recipient's contact address,
  * skips guests without one, and re-checks the confirmation before sending.
+ *
+ * Batches use generated IDs, so a record cannot collide with an earlier one and fail the action.
+ * The transaction itself prevents duplicates: writes from failed or retried attempts are discarded,
+ * and a guest who is already confirmed returns before any write. Delivery IDs derive from the batch
+ * and participant, so worker task retries stay idempotent.
  */
 export function queueRsvpConfirmations(
   transaction: Transaction,
@@ -32,8 +28,7 @@ export function queueRsvpConfirmations(
   const batches = event.firestore.collection("eventEmailBatches");
   for (let index = 0; index < eligible.length; index += batchSize) {
     const chunk = eligible.slice(index, index + batchSize);
-    const key = confirmationKey(event, chunk[0]);
-    transaction.create(key ? batches.doc(key) : batches.doc(), {
+    transaction.create(batches.doc(), {
       kind: "rsvp-confirmation",
       eventId: event.id,
       recipients: chunk.map(({ ref, participant }) => ({
