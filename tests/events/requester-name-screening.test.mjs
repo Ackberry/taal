@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import process from "node:process";
 import test from "node:test";
+import { URL } from "node:url";
 import { isScreenedRequesterName, screenedTerms } from "../../src/lib/events/requester-name-screening.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
 
@@ -77,4 +79,41 @@ test("a flagged name is reported on the name field, and a corrected name is acce
     fields: { trackId: "invalid", name: "flagged" },
   });
   assert.deepEqual(parseSongRequestInput({ trackId, name: "Sam" }), { trackId, name: "Sam" });
+});
+
+test("common names across languages and name shapes pass", () => {
+  for (const name of [
+    // Multi-word names, apostrophes, hyphens, and initials.
+    "Mary Ann", "Jean-Luc", "D'Arcy", "O'Neil", "María José", "Ana Paula", "Seo-yeon", "Nguyen Van A",
+    "Muhammad Ali", "J. R.", "Mo", "Ted", "Gus", "Spike", "Chuck", "Nigel Gerald", "Fagin", "Spicy",
+    // Names from other languages, including ones with letters the screen folds.
+    "Nguyễn", "Trần", "Đặng", "Ngô", "Ólafur", "Søren", "Siobhán", "Björk", "Gökhan", "Işık", "Aydın",
+    "Yıldız", "Sıla", "Nkechi", "Chiamaka", "Oluwaseun", "Kofi", "Ibrahim", "Fatma", "Aarav", "Priya",
+    "Ananya", "Snigdha", "Kikuchi", "Kikue", "Hiroshi", "Zhang Wei", "Ingrid", "Ignazio", "Niggli",
+    "Никита", "Іван", "Ελένη", "Νίκος", "Γιώργος", "Дмитрий", "Ольга", "Ангелина",
+    // Nicknames with digits and symbols.
+    "DJ K1ki", "Big Al", "M@x", "$am", "B0b", "Ed 3000", "★ Sara ★",
+  ]) {
+    assert.equal(isScreenedRequesterName(name), false, name);
+  }
+});
+
+test("the screening list stays on the server", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  // Without the react-server condition, `server-only` throws, as it would in a client bundle.
+  for (const file of ["requester-name-screening.ts", "song-request-input.ts"]) {
+    const url = new URL(`../../src/lib/events/${file}`, import.meta.url).href;
+    const { status, stderr } = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)})`]);
+    assert.notEqual(status, 0, file);
+    assert.match(String(stderr), /server-only|Server Component/, file);
+  }
+  const root = new URL("../../src", import.meta.url).pathname;
+  const clientFiles = readdirSync(root, { recursive: true }).filter((path) => /\.tsx?$/.test(path))
+    .map((path) => join(root, path)).filter((path) => /^\s*["']use client["']/.test(readFileSync(path, "utf8")));
+  assert.ok(clientFiles.length > 0);
+  for (const path of clientFiles) {
+    assert.doesNotMatch(readFileSync(path, "utf8"), /requester-name-screening|song-request-input/, path);
+  }
 });
