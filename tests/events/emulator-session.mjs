@@ -39,8 +39,11 @@ export async function signIn(account) {
   return { uid, email, cookie: session.headers.get("set-cookie").split(";")[0], idToken };
 }
 
-export async function signInByPhone() {
-  const line = String(randomInt(100, 200)).padStart(4, "0");
+/**
+ * Signs in with a test U.S. phone number through the Auth emulator. Pass `line` to sign the same
+ * phone account in again, for example after an admin update revoked its earlier sessions.
+ */
+export async function signInByPhone({ line = String(randomInt(100, 200)).padStart(4, "0") } = {}) {
   const phone = `+1202555${line}`;
   async function authRequest(action, body) {
     const response = await fetch(`${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:${action}?key=demo-key`, {
@@ -65,5 +68,7 @@ export async function signInByPhone() {
     body: JSON.stringify({ idToken }),
   });
   assert.equal(session.status, 204);
-  return { uid, idToken, cookie: session.headers.get("set-cookie").split(";")[0], formattedPhone: `(202) 555-${line}` };
+  return {
+    uid, idToken, line, cookie: session.headers.get("set-cookie").split(";")[0], formattedPhone: `(202) 555-${line}`,
+  };
 }
