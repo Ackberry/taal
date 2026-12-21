@@ -98,8 +98,8 @@ test("a direct confirmation records one confirmation email without private detai
   const { createdAt, recipients, ...fields } = batch.data();
   assert.ok(createdAt instanceof Timestamp);
   assert.deepEqual(fields, { kind: "rsvp-confirmation", eventId: event.id, state: "pending" });
-  assert.deepEqual(recipients.map(({ joinedAt, ...recipient }) => recipient), [{ participantId: member.id, uid: guest.uid }]);
-  assert.equal(recipients[0].joinedAt.toMillis(), joinedAt.toMillis());
+  assert.deepEqual(recipients.map((recipient) => ({ ...recipient, joinedAt: recipient.joinedAt.toMillis() })),
+    [{ participantId: member.id, uid: guest.uid, joinedAt: joinedAt.toMillis() }]);
   assert.doesNotMatch(JSON.stringify(batch.data()), /Private location|Test event|@example\.test/);
 
   // Repeat submissions return the saved outcome without another record.
