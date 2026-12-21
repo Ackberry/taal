@@ -53,6 +53,8 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
   const [selected, setSelected] = useState<SpotifyTrack | null>(null);
 
   async function runSearch(text: string) {
+    // A new lookup replaces the previous choice, so a failed or unavailable link never leaves a stale selection.
+    setSelected(null);
     const trimmed = text.trim();
     if (!trimmed) {
       setSearch({ status: "failed", query: text, message: "Enter a song title, artist, or Spotify link.", canRetry: false });
