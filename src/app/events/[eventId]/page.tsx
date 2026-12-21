@@ -9,6 +9,7 @@ import { readEventView } from "@/lib/events/event-access";
 import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
 import { isEventId } from "@/lib/events/event-record";
 import RsvpSection from "./rsvp-section";
+import TrackSearchSection from "./track-search-section";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -105,6 +106,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
           </ul>
         </section>
       )}
+      {event.role === "guest" && event.rsvpStatus === "confirmed" && <TrackSearchSection eventId={eventId} />}
     </main>
   );
 }

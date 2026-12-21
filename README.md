@@ -128,6 +128,26 @@ A Spotify failure still returns the saved selection. When choices cannot load, `
 
 Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 host_approval_required` or `invalid_origin`, `404 event_unavailable` for a missing event or a non-owner, and `415 invalid_content_type`. Saves and refreshes can return `409 spotify_reconnect_required` or `playlist_unavailable` and `503 spotify_unavailable` for a temporary Spotify failure or a concurrent reconnect. A refresh can return `409 tracklist_changed` if the requested link is stale, the host relinks during the refresh, or another refresh publishes first. All operations can return `503 events_unavailable` during a server failure. Responses use `Cache-Control: no-store`.
 
+### Guest track search API
+
+Confirmed guests see **Find a song** at the end of the event page. They can search by title or artist, choose one result, and retry after a failure. The choice stays on the page until song requests can be submitted. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
+
+Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An empty array means nothing matched. Each track has this shape, which pasted track links and song requests will reuse.
+
+| Field | Value |
+| --- | --- |
+| `id` | Spotify catalog track ID of 22 base62 characters. |
+| `name` | Track title. |
+| `artists` | Artist names in credit order. |
+| `album` | Album name or `null`. |
+| `imageUrl` | Small album cover on Spotify's image CDN or `null`. |
+| `durationMs` | Length in milliseconds or `null`. |
+| `url` | `https://open.spotify.com/track/{id}`, built from the ID. |
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for a missing, repeated, blank, or invalid query, `401 sign_in_required`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, and `404 event_unavailable` for an unknown event or an account without active membership. Each guest can search 30 times per minute for each event. Further searches return `429 rate_limited` with a `Retry-After` header in seconds. `503 spotify_unavailable` means Spotify failed or Taal's Spotify credentials are missing. `503 track_search_unavailable` means Taal could not check access. Guests can retry any of these failures. Responses use `Cache-Control: no-store`.
+
+`npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
+
 ## Host display name
 
 Approved hosts can set or update their **Host display name** under **Your account**. Listed event cards use the name saved here.

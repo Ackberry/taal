@@ -10,14 +10,20 @@ const playlistScopes = [
   "playlist-modify-public",
 ];
 
-export function getSpotifyConfig(appOrigin: string) {
+export type SpotifyAppCredentials = { clientId: string; clientSecret: string };
+
+export function getSpotifyAppCredentials(): SpotifyAppCredentials | null {
   const clientId = process.env.SPOTIFY_CLIENT_ID?.trim();
   const clientSecret = process.env.SPOTIFY_CLIENT_SECRET?.trim();
-  if (!clientId || !clientSecret) return null;
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+export function getSpotifyConfig(appOrigin: string) {
+  const credentials = getSpotifyAppCredentials();
+  if (!credentials) return null;
 
   return {
-    clientId,
-    clientSecret,
+    ...credentials,
     redirectUri: new URL(spotifyCallbackPath, appOrigin).href,
   };
 }
@@ -69,7 +75,7 @@ export function spotifyAuthorizationUrl(config: SpotifyConfig, state: string): s
   return url.href;
 }
 
-function requestSpotifyTokens(config: SpotifyConfig, body: URLSearchParams, send: typeof fetch) {
+export function requestSpotifyTokens(config: SpotifyAppCredentials, body: URLSearchParams, send: typeof fetch) {
   return send(new URL("/api/token", accountsOrigin), {
     method: "POST",
     headers: {

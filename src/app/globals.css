@@ -423,3 +423,108 @@ button:disabled {
 .event-image-upload input[type="file"] {
   font-size: 0.9rem;
 }
+
+.track-search {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.track-search h2,
+.track-search p {
+  margin: 0;
+}
+
+.track-search-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.track-search-controls input {
+  flex: 1 1 12rem;
+  width: auto;
+}
+
+.track-search-status:empty {
+  display: none;
+}
+
+.track-search-results {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.track-search-results legend {
+  padding: 0;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
+.track-search-results ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.track-option {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #c9c2cc;
+  border-radius: 0.5rem;
+  background: white;
+  cursor: pointer;
+}
+
+.track-option:has(input:checked) {
+  border-color: #402472;
+  box-shadow: inset 0 0 0 1px #402472;
+}
+
+.track-option:has(input:focus-visible) {
+  outline: 3px solid #5b3c96;
+  outline-offset: 3px;
+}
+
+.track-option input {
+  width: 1rem;
+  min-height: auto;
+  margin: 0;
+  flex: none;
+  accent-color: #402472;
+}
+
+.track-option img,
+.track-option-placeholder {
+  width: 3rem;
+  height: 3rem;
+  flex: none;
+  border-radius: 0.25rem;
+  background: #e7e3e9;
+  object-fit: cover;
+}
+
+.track-option-copy {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.track-option-name {
+  font-weight: 600;
+}
+
+.track-option-meta {
+  color: #625a66;
+  font-size: 0.875rem;
+}
+
+.track-search-selection a {
+  color: #402472;
+}
