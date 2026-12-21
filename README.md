@@ -130,9 +130,9 @@ Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 si
 
 ### Guest track search API
 
-Confirmed guests see **Find a song** at the end of the event page. They can search by title or artist, choose one result, and retry after a failure. The choice stays on the page until song requests can be submitted. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
+Confirmed guests see **Find a song** at the end of the event page. They can search by title or artist or paste a Spotify track link into the same field, choose one result, and retry after a failure. The choice stays on the page until song requests can be submitted. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
 
-Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An empty array means nothing matched. Each track has this shape, which pasted track links and song requests will reuse.
+Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An empty array means nothing matched. Each track has this shape, which pasted track links also return and song requests will reuse.
 
 | Field | Value |
 | --- | --- |
@@ -144,9 +144,22 @@ Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An em
 | `durationMs` | Length in milliseconds or `null`. |
 | `url` | `https://open.spotify.com/track/{id}`, built from the ID. |
 
-Errors contain `{ code, message }`. Expect `400 invalid_input` for a missing, repeated, blank, or invalid query, `401 sign_in_required`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, and `404 event_unavailable` for an unknown event or an account without active membership. Each guest can search 30 times per minute for each event. Further searches return `429 rate_limited` with a `Retry-After` header in seconds. `503 spotify_unavailable` means Spotify failed or Taal's Spotify credentials are missing. `503 track_search_unavailable` means Taal could not check access. Guests can retry any of these failures. Responses use `Cache-Control: no-store`.
+Errors contain `{ code, message }`. Expect `400 invalid_input` for a missing, repeated, blank, or invalid query, `401 sign_in_required`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, and `404 event_unavailable` for an unknown event or an account without active membership. Each guest can make 30 lookups per minute for each event, shared between searches and pasted track links. Further lookups return `429 rate_limited` with a `Retry-After` header in seconds. `503 spotify_unavailable` means Spotify failed or Taal's Spotify credentials are missing. `503 track_search_unavailable` means Taal could not check access. Guests can retry any of these failures. Responses use `Cache-Control: no-store`.
 
-`npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
+### Guest track link API
+
+`GET /api/events/{eventId}/track-link?url={link}` resolves a pasted Spotify track link into the track shape above. It requires a verified session and exactly one `url` of up to 512 characters. The server reads the track ID from the text and never requests the pasted URL. It accepts these forms.
+
+- `https://open.spotify.com/track/{id}`, with an optional trailing slash, query such as `?si=…` or `?context=…`, or fragment.
+- The same path with a locale segment, such as `/intl-de/track/{id}`, or an `/embed/track/{id}` path.
+- The same links over `http` or without a scheme, such as `open.spotify.com/track/{id}`. Taal still only reads the ID.
+- `spotify:track:{id}`.
+
+The ID must have 22 base62 characters. Other hosts, lookalike hosts, user info, explicit ports, extra path segments, whitespace, and albums, playlists, artists, episodes, or shows are refused. Short `spotify.link` and `spotify.app.link` links are refused too, because resolving them means following a redirect. The guest is asked to open the link and copy the `open.spotify.com` track link instead. The event page applies the same checks before sending a request.
+
+After the access checks and rate limit used by search, the server reads `GET https://api.spotify.com/v1/tracks/{id}` with Taal's app token. Success returns `200 { track }`. Errors contain `{ code, message }`. Expect `400 invalid_track_link` for a missing, repeated, or unusable link, and `404 track_unavailable` when Spotify has no catalog track for the ID or marks it unplayable. The other errors match search: `401 sign_in_required`, `403 confirmed_rsvp_required`, `404 event_unavailable`, `429 rate_limited` with `Retry-After`, `503 spotify_unavailable`, and `503 track_search_unavailable`. Responses use `Cache-Control: no-store`.
+
+`npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. `tests/spotify/track-link.test.mjs` and `tests/spotify/track-lookup.test.mjs` cover link parsing and track lookups without emulators. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
 
 ## Host display name
 
