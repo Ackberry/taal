@@ -1,7 +1,9 @@
 import { notFound } from "next/navigation";
+import ContactEmailForm from "@/app/auth/contact-email-form";
 import SignInForm from "@/app/auth/sign-in-form";
 import EventMediaImage, { eventImageUrl } from "@/app/event-media-image";
 import ListedEventHost from "@/app/listed-event-host";
+import { GuestContacts } from "@/lib/auth/guest-contacts";
 import { getCurrentSession } from "@/lib/auth/session";
 import { readEventView } from "@/lib/events/event-access";
 import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
@@ -14,6 +16,15 @@ export const dynamic = "force-dynamic";
 const timeFormat = new Intl.DateTimeFormat("en-US", {
   dateStyle: "long", timeStyle: "short", timeZone: "UTC",
 });
+
+async function needsContactEmail(uid: string): Promise<boolean> {
+  try {
+    return await new GuestContacts().readEmail(uid) === null;
+  } catch {
+    console.error("Taal could not read the guest contact email for the event prompt.");
+    return false;
+  }
+}
 
 export default async function EventPage({ params }: PageProps<"/events/[eventId]">) {
   const { eventId } = await params;
@@ -45,6 +56,8 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
     );
   }
   const references = "details" in event ? event.details.referenceImages : undefined;
+  const showContactEmailPrompt = event.role === "guest" && event.rsvpStatus === "confirmed" &&
+    session.signInProvider === "phone" && await needsContactEmail(session.uid);
 
   return (
     <main className="page event-page">
@@ -52,6 +65,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
       {event.role === "guest" && (
         <RsvpSection eventId={eventId} rsvpStatus={event.rsvpStatus} />
       )}
+      {showContactEmailPrompt && <ContactEmailForm key={eventId} initialContactEmail={null} eventPrompt />}
       {event.photo && <div className="event-photo"><EventMediaImage eventId={eventId} image={event.photo} eager /></div>}
       {"details" in event && (
         <section aria-labelledby="event-details">
