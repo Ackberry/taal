@@ -23,6 +23,8 @@ const shortLinkHosts = new Set(["spotify.link", "spotify.app.link"]);
 // Optional locale segment such as `/intl-de/` or `/intl-pt-br/`, an optional `/embed/`, then the type and ID.
 const trackPathPattern = /^\/(?:intl-[a-z]{2,3}(?:-[a-z0-9]{2,4})?\/)?(?:embed\/)?([a-z]+)\/([^/]*)\/?$/i;
 const trackUriPattern = /^spotify:([a-z]+):([^:]*)$/i;
+// The host and path exactly as pasted, before URL normalization.
+const rawAuthorityAndPath = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)([^?#]*)/i;
 const linkStartPattern = /^(?:https?:\/\/|spotify:|(?:open\.)?spotify\.(?:com|link|app\.link)(?:[/:?#]|$))/i;
 
 function readTypeAndId(type: string, id: string): SpotifyTrackLink {
@@ -53,10 +55,17 @@ export function parseSpotifyTrackLink(value: unknown): SpotifyTrackLink {
   const uri = trackUriPattern.exec(text);
   if (uri) return readTypeAndId(uri[1], uri[2]);
 
+  const link = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
   let url: URL;
   try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+    url = new URL(link);
   } catch {
+    return { status: "invalid" };
+  }
+  // URL parsing normalizes default ports, empty user info, encoded or full-width dots, and `.`/`..`
+  // segments. Require the pasted host and path to already be in that normal form.
+  const raw = rawAuthorityAndPath.exec(link);
+  if (!raw || raw[1].toLowerCase() !== url.hostname || (raw[2] || "/") !== url.pathname) {
     return { status: "invalid" };
   }
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.port) {

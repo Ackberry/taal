@@ -142,3 +142,19 @@ test("only text that starts like a link skips search", () => {
     assert.equal(looksLikeTrackLink(text), false, text);
   }
 });
+
+test("links that only become a track link after URL normalization are refused", () => {
+  for (const link of [
+    `https://open.spotify.com:443/track/${id}`,
+    `http://open.spotify.com:80/track/${id}`,
+    `https://@open.spotify.com/track/${id}`,
+    `https:////open.spotify.com/track/${id}`,
+    `https://open%2Espotify.com/track/${id}`,
+    `https://open\u3002spotify.com/track/${id}`,
+    `https://open.spotify.com/x/../track/${id}`,
+    `https://open.spotify.com/./track/${id}`,
+    `https://spotify.link:443/abc`,
+  ]) {
+    assert.deepEqual(parseSpotifyTrackLink(link), { status: "invalid" }, JSON.stringify(link));
+  }
+});
