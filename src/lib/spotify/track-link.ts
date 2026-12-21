@@ -11,6 +11,13 @@ export type SpotifyTrackLink =
   | { status: "not_track" }
   | { status: "invalid" };
 
+/** What to tell a guest when a pasted link cannot be used. */
+export const trackLinkProblemMessages: Record<Exclude<SpotifyTrackLink["status"], "track">, string> = {
+  short_link: "Short spotify.link links can’t be read here. Open the link, then copy the open.spotify.com track link.",
+  not_track: "That Spotify link isn’t a song. Paste a link to a single track.",
+  invalid: "Paste a Spotify track link, such as https://open.spotify.com/track/….",
+};
+
 const trackHost = "open.spotify.com";
 const shortLinkHosts = new Set(["spotify.link", "spotify.app.link"]);
 // Optional locale segment such as `/intl-de/` or `/intl-pt-br/`, an optional `/embed/`, then the type and ID.

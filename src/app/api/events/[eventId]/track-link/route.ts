@@ -3,7 +3,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { GuestTrackLink } from "@/lib/events/guest-track-link";
 import { SpotifyCatalogError } from "@/lib/spotify/app-token";
 import { getSpotifyAppCredentials } from "@/lib/spotify/client";
-import { parseSpotifyTrackLink } from "@/lib/spotify/track-link";
+import { parseSpotifyTrackLink, trackLinkProblemMessages } from "@/lib/spotify/track-link";
 
 export const runtime = "nodejs";
 
@@ -13,12 +13,6 @@ function linkError(status: number, code: string, message: string, extraHeaders?:
   return NextResponse.json({ code, message }, { status, headers: { ...headers, ...extraHeaders } });
 }
 
-const invalidLinkMessages = {
-  short_link: "Short spotify.link links can’t be read here. Open the link, then copy the open.spotify.com track link.",
-  not_track: "That Spotify link isn’t a song. Paste a link to a single track.",
-  invalid: "Paste a Spotify track link, such as https://open.spotify.com/track/….",
-};
-
 export async function GET(request: Request, { params }: RouteContext<"/api/events/[eventId]/track-link">) {
   try {
     const session = await getCurrentSession();
@@ -27,7 +21,7 @@ export async function GET(request: Request, { params }: RouteContext<"/api/event
     // The link is only parsed here. Taal never requests the pasted URL.
     const links = new URL(request.url).searchParams.getAll("url");
     const link = links.length === 1 ? parseSpotifyTrackLink(links[0]) : { status: "invalid" as const };
-    if (link.status !== "track") return linkError(400, "invalid_track_link", invalidLinkMessages[link.status]);
+    if (link.status !== "track") return linkError(400, "invalid_track_link", trackLinkProblemMessages[link.status]);
 
     const { eventId } = await params;
     const result = await new GuestTrackLink(getSpotifyAppCredentials()).resolve(eventId, session.uid, link.id);
