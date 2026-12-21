@@ -1,6 +1,7 @@
 import console from "node:console";
 import { URL } from "node:url";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { isCurrentRecipient } from "./event-recipient.js";
 
 const priorities = [0, 1];
 // RSVP confirmations and event updates share the first priority, ahead of announcements.
@@ -116,12 +117,6 @@ async function reportHeldDeliveries(db, window, exhausted) {
   if (!exhausted) held = held.where("kind", "in", Object.keys(templates));
   const { count } = (await held.count().get()).data();
   if (count) report({ operation: "email_queue_held", window, count });
-}
-
-function isCurrentRecipient(guest, recipient) {
-  return guest?.uid === recipient.uid && guest.membershipStatus === "active" &&
-    guest.rsvpStatus === "confirmed" && !guest.blockedAt &&
-    (guest.joinedAt?.toMillis() ?? null) === (recipient.joinedAt?.toMillis() ?? null);
 }
 
 function skip(transaction, ref, reason) {
