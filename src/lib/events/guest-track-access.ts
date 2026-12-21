@@ -24,6 +24,23 @@ export type GuestTrackAccessDenied =
 export type GuestTrackAccessResult = GuestTrackAccessDenied | { status: "allowed" };
 
 /**
+ * Checks that `uid` is an active, unblocked guest of an existing event with a confirmed RSVP.
+ * Returns `null` when the guest may find and request songs. The host is refused: song requests come
+ * from confirmed guests, and the host curates the playlist in Spotify instead.
+ */
+export function checkConfirmedGuest(
+  event: EventRecord | undefined,
+  guest: EventParticipant | undefined,
+  uid: string,
+): Exclude<GuestTrackAccessDenied, { status: "rate_limited" }> | null {
+  if (!event) return { status: "event_unavailable" };
+  if (event.ownerUid === uid) return { status: "confirmed_rsvp_required" };
+  if (!isActiveEventGuest(guest)) return { status: "event_unavailable" };
+  if (guest.rsvpStatus !== "confirmed") return { status: "confirmed_rsvp_required" };
+  return null;
+}
+
+/**
  * Decides whether a guest may look up Spotify tracks for an event. Membership, RSVP status, and the
  * per-guest budget are checked and counted in one Firestore transaction before Taal contacts Spotify.
  */
@@ -46,11 +63,8 @@ export class GuestTrackAccess {
       const [eventSnapshot, guestSnapshot, windowSnapshot] = await transaction.getAll(eventRef, guestRef, windowRef);
       const event = eventSnapshot.data() as EventRecord | undefined;
       const guest = guestSnapshot.data() as EventParticipant | undefined;
-      if (!event) return { status: "event_unavailable" };
-      // Song requests come from confirmed guests; the host curates the playlist in Spotify instead.
-      if (event.ownerUid === uid) return { status: "confirmed_rsvp_required" };
-      if (!isActiveEventGuest(guest)) return { status: "event_unavailable" };
-      if (guest.rsvpStatus !== "confirmed") return { status: "confirmed_rsvp_required" };
+      const denied = checkConfirmedGuest(event, guest, uid);
+      if (denied) return denied;
 
       const now = Date.now();
       const previous = windowSnapshot.data() as LookupWindow | undefined;
