@@ -94,7 +94,7 @@ test("a direct confirmation records one confirmation email without private detai
   const [batch, ...extra] = await confirmationBatches(event);
   assert.equal(extra.length, 0);
   const joinedAt = (await member.get()).get("joinedAt");
-  assert.equal(batch.id, `rsvp-${member.id}-${joinedAt.toMillis()}`);
+  assert.equal(batch.id, `rsvp-${event.id}-${member.id}-${joinedAt.toMillis()}`);
   const { createdAt, recipients, ...fields } = batch.data();
   assert.ok(createdAt instanceof Timestamp);
   assert.deepEqual(fields, { kind: "rsvp-confirmation", eventId: event.id, state: "pending" });
@@ -201,7 +201,7 @@ test("a host's manual addition records one email for each guest it confirms", as
   const joinedAt = (await redeemedRef.get()).get("joinedAt");
   await expectStatus(await addGuest(event, host, redeemed), 200);
   assert.equal((await redeemedRef.get()).get("joinedAt").toMillis(), joinedAt.toMillis());
-  assert.ok((await batches.doc(`rsvp-${redeemedRef.id}-${joinedAt.toMillis()}`).get()).exists);
+  assert.ok((await batches.doc(`rsvp-${event.id}-${redeemedRef.id}-${joinedAt.toMillis()}`).get()).exists);
   await expectConfirmations(event, [newcomerRef, redeemedRef]);
 
   // Confirming a waitlisted guest also confirms everyone ahead of them in the queue.
@@ -241,8 +241,8 @@ test("a guest who cancels and rejoins gets a new confirmation for the new member
 
   const ids = (await confirmationBatches(event)).map(({ id }) => id).sort();
   assert.deepEqual(ids, [
-    `rsvp-${ref.id}-${firstJoinedAt.toMillis()}`,
-    `rsvp-${ref.id}-${secondJoinedAt.toMillis()}`,
+    `rsvp-${event.id}-${ref.id}-${firstJoinedAt.toMillis()}`,
+    `rsvp-${event.id}-${ref.id}-${secondJoinedAt.toMillis()}`,
   ].sort());
 });
 
@@ -273,4 +273,17 @@ test("a guest RSVP racing a host's manual addition records one confirmation", as
   ]);
   assert.equal((await ref.get()).get("rsvpStatus"), "confirmed");
   await expectConfirmations(event, [ref]);
+});
+
+test("a guest who joined two events at the same instant is confirmed in both", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const [first, second] = await Promise.all([createEvent(t, host), createEvent(t, host)]);
+  const joinedAt = Timestamp.now();
+  const refs = await Promise.all([first, second].map((event) => addMember(event, guest, { joinedAt })));
+
+  for (const event of [first, second]) {
+    assert.deepEqual(await expectStatus(await rsvp(event, guest), 200), { rsvpStatus: "confirmed" });
+  }
+  await expectConfirmations(first, refs.slice(0, 1));
+  await expectConfirmations(second, refs.slice(1));
 });

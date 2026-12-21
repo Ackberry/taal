@@ -10,9 +10,10 @@ const batchSize = 100;
 // A participant can be confirmed at most once per membership: cancellation, removal, and rejoining
 // all start a new membership with a fresh `joinedAt`. Keying a batch by its first confirmation makes
 // the record unique to that transition, so a duplicate write fails the transaction instead of sending twice.
-function confirmationKey({ ref, participant }: RsvpConfirmation) {
+// Participant IDs derive from the account alone, so the key also names the event.
+function confirmationKey(event: DocumentReference, { ref, participant }: RsvpConfirmation) {
   const joinedAt = participant.joinedAt?.toMillis();
-  return typeof joinedAt === "number" ? `rsvp-${ref.id}-${joinedAt}` : null;
+  return typeof joinedAt === "number" ? `rsvp-${event.id}-${ref.id}-${joinedAt}` : null;
 }
 
 /**
@@ -31,7 +32,7 @@ export function queueRsvpConfirmations(
   const batches = event.firestore.collection("eventEmailBatches");
   for (let index = 0; index < eligible.length; index += batchSize) {
     const chunk = eligible.slice(index, index + batchSize);
-    const key = confirmationKey(chunk[0]);
+    const key = confirmationKey(event, chunk[0]);
     transaction.create(key ? batches.doc(key) : batches.doc(), {
       kind: "rsvp-confirmation",
       eventId: event.id,
