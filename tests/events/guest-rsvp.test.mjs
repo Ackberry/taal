@@ -4,7 +4,7 @@ import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
-import { appOrigin, signIn } from "./emulator-session.mjs";
+import { appOrigin, signIn, signInByPhone } from "./emulator-session.mjs";
 
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
@@ -132,6 +132,57 @@ test("an open spot goes to the oldest eligible waitlisted guest", async () => {
   assert.equal((await later.get()).get("rsvpStatus"), "waitlisted");
   assert.equal((await later.get()).get("waitlistPosition"), 5);
   assert.equal((await newcomer.get()).get("waitlistPosition"), 6);
+});
+
+test("the contact email prompt follows confirmed SMS attendance and the saved account address", async (t) => {
+  const [guest, googleGuest] = await Promise.all([signInByPhone(), signIn()]);
+  const event = await createEvent();
+  const limitedEvent = await createEvent({ capacity: 1 });
+  const contact = db.collection("guestContacts").doc(guest.uid);
+  t.after(async () => {
+    await Promise.all([contact.delete(), db.recursiveDelete(event), db.recursiveDelete(limitedEvent)]);
+  });
+  const [directMember, promotedMember] = await Promise.all([
+    addMember(event, guest),
+    addMember(limitedEvent, guest),
+    addMember(limitedEvent, googleGuest),
+  ]);
+  const prompt = /<button[^>]*>Skip for now<\/button>/;
+
+  assert.doesNotMatch(await eventPage(event, guest), prompt);
+  assert.equal(await savedOutcome(await submit(event, guest)), "confirmed");
+  assert.match(await eventPage(event, guest), prompt);
+
+  assert.equal(await savedOutcome(await submit(limitedEvent, googleGuest)), "confirmed");
+  assert.doesNotMatch(await eventPage(limitedEvent, googleGuest), prompt);
+  assert.equal(await savedOutcome(await submit(limitedEvent, guest)), "waitlisted");
+  assert.doesNotMatch(await eventPage(limitedEvent, guest), prompt);
+
+  assert.equal((await cancel(limitedEvent, googleGuest)).status, 204);
+  const promotedPage = await eventPage(limitedEvent, guest);
+  assert.match(promotedPage, prompt);
+  assert.ok(promotedPage.includes(startAt));
+
+  const beforeSave = await Promise.all([directMember.get(), promotedMember.get()]);
+  const contactEmail = "event-updates@example.test";
+  const response = await fetch(`${appOrigin}/api/account/contact-email`, {
+    method: "PATCH",
+    headers: { origin: appOrigin, cookie: guest.cookie, "content-type": "application/json" },
+    body: JSON.stringify({ contactEmail }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { contactEmail });
+
+  const account = await fetch(`${appOrigin}/account`, { headers: { cookie: guest.cookie } });
+  assert.equal(account.status, 200);
+  assert.match(await account.text(), /<input[^>]*id="contact-email"[^>]*value="event-updates@example\.test"/);
+  for (const attendedEvent of [event, limitedEvent]) {
+    const page = await eventPage(attendedEvent, guest);
+    assert.doesNotMatch(page, prompt);
+    assert.ok(page.includes(startAt));
+  }
+  const afterSave = await Promise.all([directMember.get(), promotedMember.get()]);
+  assert.deepEqual(afterSave.map((member) => member.data()), beforeSave.map((member) => member.data()));
 });
 
 test("an event without capacity confirms existing waitlisted guests and new RSVPs", async () => {

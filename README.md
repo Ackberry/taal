@@ -40,6 +40,8 @@ For live testing, copy `.env.example` to `.env.local` and fill in the Firebase W
 
 Sign in by SMS and open **Your account** to add or correct the address used for event updates. The form loads the saved address when the page opens.
 
+An SMS guest without a saved contact email can also add one on the event page after direct RSVP confirmation or waitlist promotion. The prompt uses the same save endpoint as account settings. **Skip for now** tells the guest to check the event page for updates and dismisses the form for the current visit. Both choices preserve the RSVP and access to the event.
+
 `PATCH /api/account/contact-email` requires the app’s origin, a verified SMS session, and a JSON body containing only `{ contactEmail }`. The server trims surrounding spaces and validates the address before saving it for the account in the session. A successful response is `200 { contactEmail }` with the saved address. Taal stores this unverified address in Firestore for communications. Firebase Authentication retains the verified sign-in details used for authentication and manual guest lookup.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for malformed JSON or an invalid address, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `403 sms_sign_in_required` for a session from another provider, `415 invalid_content_type` for a non-JSON request, and `503 contact_email_unavailable` if the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:contact-email` with Next.js and the Auth and Firestore emulators running.

@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import ContactEmailForm from "@/app/auth/contact-email-form";
 import SignOutButton from "@/app/auth/sign-out-button";
 import { GuestContacts } from "@/lib/auth/guest-contacts";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEvents } from "@/lib/events/host-events";
 import { isProjectOwner } from "@/lib/events/host-invitations";
 import { HostProfiles } from "@/lib/events/host-profiles";
-import ContactEmailForm from "./contact-email-form";
 import HideEventButton from "./hide-event-button";
 import HostDisplayNameForm from "./host-display-name-form";
 
