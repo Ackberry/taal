@@ -146,7 +146,7 @@ Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An em
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for a missing, repeated, blank, or invalid query, `401 sign_in_required`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, and `404 event_unavailable` for an unknown event or an account without active membership. Each guest can search 30 times per minute for each event. Further searches return `429 rate_limited` with a `Retry-After` header in seconds. `503 spotify_unavailable` means Spotify failed or Taal's Spotify credentials are missing. `503 track_search_unavailable` means Taal could not check access. Guests can retry any of these failures. Responses use `Cache-Control: no-store`.
 
-`npm run test:spotify` includes `tests/spotify/track-search.test.mjs`, which simulates Spotify's token and search endpoints.
+`npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
 
 ## Host display name
 
