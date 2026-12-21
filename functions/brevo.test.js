@@ -31,6 +31,8 @@ test("maps Brevo failures to queue outcomes", async (t) => {
   const cases = [
     [() => response(402, { code: "not_enough_credits" }), "credits"],
     [() => response(400, { code: "not_enough_credits" }), "credits"],
+    [() => response(401, { code: "unauthorized" }), "unauthorized"],
+    [() => response(403, { code: "permission_denied" }), "unauthorized"],
     [() => response(429), "retry"],
     [() => response(500, { code: "internal" }), "unknown"],
     [() => response(400, { code: "invalid_parameter" }), "rejected"],
@@ -42,4 +44,10 @@ test("maps Brevo failures to queue outcomes", async (t) => {
       assert.equal(await sendSms(message), outcome);
     });
   }
+});
+
+test("enables Unicode only for content outside printable ASCII", async (t) => {
+  const requests = stubFetch(t, () => response(201, { messageId: 1 }));
+  await sendSms({ ...message, content: "Taal: Café night ✨" });
+  assert.equal(JSON.parse(requests[0].init.body).unicodeEnabled, true);
 });

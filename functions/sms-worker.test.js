@@ -93,6 +93,11 @@ test("rechecks the confirmation and keeps throttled texts queued", { skip }, asy
   assert.equal(held.get("state"), "queued");
   assert.equal(held.get("reason"), "credits");
 
+  await f.run({ sendSms: async () => "unauthorized" });
+  const unauthorized = await f.deliveries.doc("throttled").get();
+  assert.equal(unauthorized.get("state"), "queued");
+  assert.equal(unauthorized.get("reason"), "unauthorized");
+
   await f.run({ sendSms: async () => "unknown" });
   await f.run();
   assert.equal((await f.deliveries.doc("throttled").get()).get("state"), "unknown");

@@ -63,10 +63,14 @@ async function claimDelivery(db, ref, now) {
   });
 }
 
+// Outcomes that return the text to the queue and end the run until a later wake-up.
+const heldOutcomes = new Set(["retry", "credits", "unauthorized"]);
+const maxEventNameLength = 60;
+
 async function finishDelivery(db, ref, outcome) {
   await db.runTransaction(async (transaction) => {
     if ((await transaction.get(ref)).get("state") !== "submitting") return;
-    if (outcome === "retry" || outcome === "credits") {
+    if (heldOutcomes.has(outcome)) {
       transaction.update(ref, { state: "queued", reason: outcome, claimedAt: FieldValue.delete() });
     } else {
       // A sent or ambiguous submission is final, so retries never text the guest twice.
@@ -92,16 +96,23 @@ async function resolveInterruptedClaims(db, now) {
   await batch.commit();
 }
 
+function textEventName(eventName) {
+  // Keep the text short and well-formed even for long, multi-line, or missing names.
+  const name = typeof eventName === "string" ? eventName.replace(/\s+/g, " ").trim() : "";
+  if (!name) return "your event";
+  return name.length > maxEventNameLength ? `${name.slice(0, maxEventNameLength - 1).trimEnd()}…` : name;
+}
+
 function approvalText(appOrigin, delivery, eventName) {
   const eventUrl = new URL(`/events/${delivery.eventId}`, appOrigin);
-  return `Taal: You're off the waitlist for ${eventName}. Your RSVP is confirmed. ${eventUrl.href}`;
+  return `Taal: You're off the waitlist for ${textEventName(eventName)}. Your RSVP is confirmed. ${eventUrl.href}`;
 }
 
 /**
  * Sends queued waitlist approval texts in creation order. Each delivery is claimed in a
  * transaction that re-checks the guest's confirmation, and its phone number is looked up only
- * at send time. Brevo throttling or exhausted credits returns the delivery to the queue and
- * ends the run; the scheduled wake-up tries again later.
+ * at send time. Brevo throttling, exhausted credits, or a rejected API key returns the delivery
+ * to the queue and ends the run; the scheduled wake-up tries again later.
  */
 export async function runSmsQueue({ db, auth, appOrigin, sendSms, limit = 24, clock = () => new Date() }) {
   const started = clock();
@@ -125,7 +136,8 @@ export async function runSmsQueue({ db, auth, appOrigin, sendSms, limit = 24, cl
     }
     counts[outcome] = (counts[outcome] ?? 0) + 1;
     if (outcome === "credits") report({ operation: "sms_credits_exhausted" });
-    if (outcome === "retry" || outcome === "credits") break;
+    if (outcome === "unauthorized") report({ operation: "sms_sender_unauthorized" });
+    if (heldOutcomes.has(outcome)) break;
   }
 
   if (Object.keys(counts).length) report({ operation: "sms_queue", outcomes: counts });
