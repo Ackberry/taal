@@ -158,6 +158,7 @@ test("an interrupted submission becomes unknown and is never resent", { skip }, 
   const stale = (await f.deliveries.doc("stale").get()).data();
   assert.equal(stale.state, "unknown");
   assert.equal(stale.reason, "interrupted_submission");
+  assert.ok(stale.finishedAt, "interrupted texts record when they finished");
   assert.equal((await f.deliveries.doc("recent").get()).get("state"), "submitting");
   assert.equal(f.sendLog.length, 0);
 });

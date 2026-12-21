@@ -83,7 +83,9 @@ async function resolveInterruptedClaims(db, now) {
   if (claims.empty) return;
   const batch = db.batch();
   for (const claim of claims.docs) {
-    batch.update(claim.ref, { state: "unknown", reason: "interrupted_submission" }, {
+    batch.update(claim.ref, {
+      state: "unknown", reason: "interrupted_submission", finishedAt: FieldValue.serverTimestamp(),
+    }, {
       lastUpdateTime: claim.updateTime,
     });
   }
