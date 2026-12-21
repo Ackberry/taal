@@ -307,3 +307,28 @@ test("due legacy invitation rows do not block fresh work, strand live invites, o
   assert.equal((await f.deliveries.doc("expired-before").get()).get("token"), undefined);
   assert.equal((await f.deliveries.doc("live-tomorrow").get()).get("state"), "queued");
 });
+
+test("an RSVP confirmation batch sends ahead of a pending announcement", { skip }, async (t) => {
+  const f = await fixture(t, "email-rsvp-confirmation");
+  await f.seedDelivery("announcement", "announcement", "2032-01-01");
+  await f.batches.doc("rsvp-b-1").create({
+    kind: "rsvp-confirmation", eventId: "queue-test", createdAt: Timestamp.fromDate(new Date("2032-01-01T23:58:00Z")),
+    recipients: [{ participantId: "b", uid: "b", joinedAt: timestamp("2032-01-01T00:00:00Z") }], state: "pending",
+  });
+
+  await f.run();
+  assert.deepEqual(f.sendLog.map(({ email }) => email), [f.users.get("b")]);
+  assert.match(f.sendLog[0].subject, /RSVP confirmed/);
+  assert.match(f.sendLog[0].textContent, /Event listing name.*Your RSVP is confirmed\..*https:\/\/taal.example.test\/events\/queue-test$/s);
+  assert.doesNotMatch(f.sendLog[0].textContent, /Private location|invite/);
+  const delivery = await f.deliveries.doc("rsvp-b-1-b").get();
+  assert.equal(delivery.get("kind"), "rsvp-confirmation");
+  assert.equal(delivery.get("priority"), 0);
+  assert.equal(delivery.get("labels"), undefined);
+  assert.equal(delivery.get("state"), "sent");
+  assert.equal((await f.deliveries.doc("announcement").get()).get("state"), "queued");
+
+  await f.run({ limit: 2 });
+  assert.equal(f.sendLog.length, 2);
+  assert.equal((await f.batches.doc("rsvp-b-1").get()).get("deliveryCount"), 1);
+});
