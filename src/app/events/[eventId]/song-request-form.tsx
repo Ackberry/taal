@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   maxRequesterNameLength, requesterNameProblemMessages, validateRequesterName,
 } from "@/lib/events/requester-name";
@@ -11,7 +11,8 @@ type RequestState =
   | { status: "idle" }
   | { status: "sending" }
   | { status: "sent"; repeated: boolean }
-  | { status: "failed"; message: string; field: "name" | null; canRetry: boolean };
+  // `waitUntil` holds back the retry button until a rate limit's Retry-After has passed.
+  | { status: "failed"; message: string; field: "name" | null; canRetry: boolean; waitUntil?: number };
 
 const unavailableMessage = "Couldn’t send your request. Try again.";
 
@@ -34,6 +35,14 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
   const errorId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const [request, setRequest] = useState<RequestState>({ status: "idle" });
+
+  useEffect(() => {
+    if (request.status !== "failed" || request.waitUntil === undefined) return;
+    const timer = setTimeout(() => {
+      setRequest((current) => current === request ? { ...request, waitUntil: undefined } : current);
+    }, Math.max(0, request.waitUntil - Date.now()));
+    return () => clearTimeout(timer);
+  }, [request]);
 
   async function send() {
     const checked = validateRequesterName(name);
@@ -62,11 +71,15 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
           // Access changed since the page loaded, so show the current event view.
           router.refresh();
         }
+        const retryAfter = Number(response.headers.get("retry-after"));
         next = {
           status: "failed",
           message,
           field: body?.fields?.name ? "name" : null,
           canRetry: response.status === 429 || response.status >= 500,
+          // The selected song and name stay, so the guest can send the same request after the wait.
+          ...(response.status === 429 && Number.isSafeInteger(retryAfter) && retryAfter > 0 &&
+            { waitUntil: Date.now() + retryAfter * 1_000 }),
         };
       }
     } catch {
@@ -116,7 +129,7 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
       {request.status === "failed" && (
         <p id={errorId} className="error" role="alert">{request.message}</p>
       )}
-      {request.status === "failed" && request.canRetry && (
+      {request.status === "failed" && request.canRetry && request.waitUntil === undefined && (
         <button className="button button-secondary" type="button" onClick={() => {
           // The retry button unmounts while sending, so keep keyboard focus in the form.
           nameRef.current?.focus();
