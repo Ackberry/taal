@@ -130,7 +130,7 @@ Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 si
 
 ### Guest track search API
 
-Confirmed guests can search Spotify from the event page without a Spotify account. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
+Confirmed guests see **Find a song** at the end of the event page. They can search by title or artist, choose one result, and retry after a failure. The choice stays on the page until song requests can be submitted. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
 
 Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An empty array means nothing matched. Each track has this shape, which pasted track links and song requests will reuse.
 
