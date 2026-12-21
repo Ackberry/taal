@@ -327,7 +327,7 @@ A delivery moves from `queued` to `submitting` and finishes as `sent`, `unknown`
 
 The `queueWaitlistApprovalText` creation trigger enqueues `deliverWaitlistTexts`, and `resumeWaitlistTexts` wakes it every five minutes to retry held work. Texts use Brevo’s prepaid SMS credits and run apart from the daily email quota. Before an app release that records texts, register a U.S. toll-free sender in Brevo, add SMS credits, deploy the Firestore indexes and notification functions, and set `BREVO_SMS_SENDER` to the registered sender. The worker reuses `BREVO_API_KEY` and `TAAL_APP_ORIGIN`. Texts recorded before then stay queued and send once delivery works. The worker sends through `POST https://api.brevo.com/v3/transactionalSMS/send` with the E.164 number minus its leading `+`. Firebase Authentication still sends sign-in verification codes.
 
-Run `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify the worker with a Brevo stub. Validate live delivery separately with a test event and a U.S. test number.
+Run `npm run test:waitlist-texts` with the app and emulators running to check which RSVP transitions record a text. Run `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify the worker with a Brevo stub. Validate live delivery separately with a test event and a U.S. test number.
 
 ## Host invitation issuance
 
