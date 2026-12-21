@@ -1,0 +1,442 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import process from "node:process";
+import test from "node:test";
+import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
+import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
+import { GuestTrackSearch } from "../../src/lib/events/guest-track-search.ts";
+import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
+import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
+import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
+import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
+import { appOrigin, signIn } from "./emulator-session.mjs";
+
+process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
+process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = "demo-taal";
+
+const db = getFirestore(getFirebaseAdminApp());
+const credentials = { clientId: "test-client", clientSecret: "test-secret" };
+const trackId = "4uLU6hMCjMI75M1A2tKUQC";
+const otherTrackId = "7ouMYWpwJ422jRcDASZB7P";
+const relinkedId = "1111111111111111111111";
+
+async function createEvent(t, ownerUid = `host-${randomUUID()}`, fields = {}) {
+  const event = db.collection("events").doc(`test-${randomUUID()}`);
+  t.after(() => db.recursiveDelete(event));
+  await event.create({ ownerUid, name: "Song request event", startAt: null, listed: false, ...fields });
+  return { event, ownerUid };
+}
+
+async function addMember(event, uid, details = {}) {
+  const ref = event.collection("participants").doc(eventAccountKey(uid));
+  await ref.create({
+    uid,
+    membershipStatus: "active",
+    blockedAt: null,
+    rsvpStatus: "confirmed",
+    waitlistPosition: null,
+    joinedAt: Timestamp.now(),
+    ...details,
+  });
+  return ref;
+}
+
+const attempts = (event, uid) => event.collection("trackSearchAttempts").doc(eventAccountKey(uid));
+const requestDoc = (event, uid, id) => event.collection("songRequests").doc(`${eventAccountKey(uid)}_${id}`);
+const requestCount = async (event) => (await event.collection("songRequests").count().get()).data().count;
+
+function catalogTrack(id, extra = {}) {
+  return {
+    type: "track",
+    id,
+    name: `Song ${id.slice(0, 4)}`,
+    artists: [{ name: "First artist" }],
+    album: { name: "Album", images: [] },
+    duration_ms: 200_000,
+    ...extra,
+  };
+}
+
+/**
+ * Fake Spotify that records track lookups. `beforeLookup` runs while the lookup is in flight,
+ * between the first access check and the write transaction.
+ */
+function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), beforeLookup } = {}) {
+  const lookups = [];
+  const send = async (url) => {
+    if (url.origin === "https://accounts.spotify.com") {
+      return globalThis.Response.json({ access_token: "app-token", token_type: "Bearer", expires_in: 3600 });
+    }
+    if (url.pathname.startsWith("/v1/search")) return globalThis.Response.json({ tracks: { items: [catalogTrack(trackId)] } });
+    const id = url.pathname.split("/").at(-1);
+    lookups.push(id);
+    await beforeLookup?.(id);
+    return lookup(id);
+  };
+  const tokens = new SpotifyAppTokens(send);
+  return {
+    lookups,
+    requests: new GuestSongRequests(credentials, db, tokens, send),
+    searches: new GuestTrackSearch(credentials, db, tokens, send),
+  };
+}
+
+function input(body) {
+  const parsed = parseSongRequestInput(body);
+  assert.ok(parsed && !("fields" in parsed), JSON.stringify(body));
+  return parsed;
+}
+
+test("a confirmed guest's request stores Taal's own track lookup and the normalized name", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { lookups, requests } = spotify();
+
+  const result = await requests.submit(event.id, uid, input({ trackId, name: "  Ame\u0301lie   B  " }));
+  assert.equal(result.status, "created");
+  assert.deepEqual(Object.keys(result.request).sort(), ["createdAt", "name", "track"]);
+  assert.equal(result.request.name, "Am\u00e9lie B");
+  assert.equal(result.request.track.id, trackId);
+  assert.equal(result.request.track.name, "Song 4uLU");
+  assert.deepEqual(lookups, [trackId]);
+  assert.equal((await attempts(event, uid).get()).get("count"), 1);
+
+  const saved = await requestDoc(event, uid, trackId).get();
+  const { createdAt, ...fields } = saved.data();
+  assert.ok(createdAt instanceof Timestamp);
+  assert.equal(createdAt.toDate().toISOString(), result.request.createdAt);
+  assert.deepEqual(fields, {
+    uid, participantId: eventAccountKey(uid), trackId, track: result.request.track, name: "Am\u00e9lie B",
+  });
+});
+
+test("one account gets one request per track, but may request several tracks", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { lookups, requests } = spotify();
+
+  const first = await requests.submit(event.id, uid, input({ trackId, name: "Sam" }));
+  assert.equal(first.status, "created");
+  // A repeat keeps the original name and does not ask Spotify again.
+  const repeat = await requests.submit(event.id, uid, input({ trackId, name: "Someone else" }));
+  assert.deepEqual(repeat, { status: "existing", request: first.request });
+  assert.deepEqual(lookups, [trackId]);
+  assert.equal((await attempts(event, uid).get()).get("count"), 2, "repeats still use the budget");
+
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: otherTrackId, name: "Sam" }))).status, "created");
+  assert.equal(await requestCount(event), 2);
+
+  // Another guest's request for the same track is separate.
+  const other = `guest-${randomUUID()}`;
+  await addMember(event, other);
+  assert.equal((await requests.submit(event.id, other, input({ trackId, name: "Alex" }))).status, "created");
+  assert.equal(await requestCount(event), 3);
+});
+
+test("parallel identical submissions create exactly one request", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { requests } = spotify();
+
+  const results = await Promise.all(Array.from({ length: 5 }, (_, index) => (
+    requests.submit(event.id, uid, input({ trackId, name: `Name ${index}` }))
+  )));
+  const statuses = results.map(({ status }) => status).sort();
+  assert.deepEqual(statuses, ["created", "existing", "existing", "existing", "existing"]);
+  assert.equal(await requestCount(event), 1);
+  const created = results.find(({ status }) => status === "created");
+  for (const result of results) assert.deepEqual(result.request, created.request);
+  assert.equal((await requestDoc(event, uid, trackId).get()).get("name"), created.request.name);
+});
+
+test("a track Spotify cannot supply is refused without storing a request", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  for (const lookup of [
+    () => globalThis.Response.json({ error: { status: 404 } }, { status: 404 }),
+    () => globalThis.Response.json(catalogTrack(trackId, { is_playable: false })),
+    () => globalThis.Response.json(catalogTrack("0000000000000000000000")),
+  ]) {
+    const { requests } = spotify({ lookup });
+    assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Sam" })), { status: "track_unavailable" });
+  }
+  assert.equal(await requestCount(event), 0);
+
+  const { requests } = spotify({ lookup: () => globalThis.Response.json({}, { status: 500 }) });
+  await assert.rejects(requests.submit(event.id, uid, input({ trackId, name: "Sam" })), { code: "spotify_unavailable" });
+  assert.equal(await requestCount(event), 0);
+});
+
+test("guests without a confirmed RSVP, hosts, and outsiders are refused before Spotify", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const { lookups, requests } = spotify();
+  const cases = [
+    [{ rsvpStatus: "waitlisted", waitlistPosition: 1 }, "confirmed_rsvp_required"],
+    [{ rsvpStatus: "none" }, "confirmed_rsvp_required"],
+    [{ membershipStatus: "canceled", rsvpStatus: "none" }, "event_unavailable"],
+    [{ membershipStatus: "removed", blockedAt: Timestamp.now(), rsvpStatus: "none" }, "event_unavailable"],
+    [{ blockedAt: Timestamp.now() }, "event_unavailable"],
+  ];
+  const body = input({ trackId, name: "Sam" });
+  for (const [details, status] of cases) {
+    const uid = `guest-${randomUUID()}`;
+    await addMember(event, uid, details);
+    assert.deepEqual(await requests.submit(event.id, uid, body), { status }, JSON.stringify(details));
+    assert.equal((await attempts(event, uid).get()).exists, false);
+  }
+  assert.deepEqual(await requests.submit(event.id, ownerUid, body), { status: "confirmed_rsvp_required" });
+  await addMember(event, ownerUid);
+  assert.deepEqual(await requests.submit(event.id, ownerUid, body), { status: "confirmed_rsvp_required" });
+  const outsider = `guest-${randomUUID()}`;
+  for (const eventId of [event.id, `test-${randomUUID()}`, "Bad_ID", "../events"]) {
+    assert.deepEqual(await requests.submit(eventId, outsider, body), { status: "event_unavailable" }, eventId);
+  }
+  assert.deepEqual(lookups, []);
+  assert.equal(await requestCount(event), 0);
+});
+
+test("access lost or requests closed while Spotify answers stops the request", async (t) => {
+  const { event } = await createEvent(t);
+  const changes = [
+    [{ membershipStatus: "canceled", rsvpStatus: "none" }, "event_unavailable"],
+    [{ membershipStatus: "removed", blockedAt: Timestamp.now(), rsvpStatus: "none" }, "event_unavailable"],
+    [{ rsvpStatus: "waitlisted", waitlistPosition: 3 }, "confirmed_rsvp_required"],
+  ];
+  for (const [change, status] of changes) {
+    const uid = `guest-${randomUUID()}`;
+    const member = await addMember(event, uid);
+    const { lookups, requests } = spotify({ beforeLookup: () => member.update(change) });
+    assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Sam" })), { status }, JSON.stringify(change));
+    assert.deepEqual(lookups, [trackId]);
+  }
+
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { requests } = spotify({ beforeLookup: () => event.update({ songRequestsClosedAt: Timestamp.now() }) });
+  assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Sam" })), { status: "song_requests_closed" });
+  assert.equal(await requestCount(event), 0);
+});
+
+test("closed requests refuse new tracks before Spotify but still answer an existing request", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { lookups, requests } = spotify();
+  const first = await requests.submit(event.id, uid, input({ trackId, name: "Sam" }));
+  assert.equal(first.status, "created");
+
+  await event.update({ songRequestsClosedAt: Timestamp.now() });
+  assert.deepEqual(await requests.submit(event.id, uid, input({ trackId: otherTrackId, name: "Sam" })),
+    { status: "song_requests_closed" });
+  assert.deepEqual(lookups, [trackId]);
+  assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Changed" })),
+    { status: "existing", request: first.request });
+  assert.equal(await requestCount(event), 1);
+
+  // Reopening (clearing the field) accepts new requests again.
+  await event.update({ songRequestsClosedAt: null });
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: otherTrackId, name: "Sam" }))).status, "created");
+});
+
+test("a relinked track is stored under the ID Spotify returned and matched by either ID", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const lookup = (id) => globalThis.Response.json(id === trackId
+    ? catalogTrack(relinkedId, { linked_from: { id: trackId } })
+    : catalogTrack(id));
+  const { lookups, requests } = spotify({ lookup });
+
+  const created = await requests.submit(event.id, uid, input({ trackId, name: "Sam" }));
+  assert.equal(created.status, "created");
+  assert.equal(created.request.track.id, relinkedId);
+  const saved = await requestDoc(event, uid, relinkedId).get();
+  assert.equal(saved.get("trackId"), relinkedId);
+  assert.equal((await requestDoc(event, uid, trackId).get()).exists, false);
+
+  assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Again" })),
+    { status: "existing", request: created.request });
+  assert.deepEqual(await requests.submit(event.id, uid, input({ trackId: relinkedId, name: "Again" })),
+    { status: "existing", request: created.request });
+  // The original ID needs a lookup to discover the relink; the returned ID is answered from Firestore.
+  assert.deepEqual(lookups, [trackId, trackId]);
+  assert.equal(await requestCount(event), 1);
+});
+
+test("song requests share the guest's lookup budget with search", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  await attempts(event, uid).set({ count: 28, resetsAt: Timestamp.fromMillis(Date.now() + 60_000) });
+  const { lookups, requests, searches } = spotify();
+
+  assert.equal((await searches.search(event.id, uid, "song")).status, "found");
+  assert.equal((await requests.submit(event.id, uid, input({ trackId, name: "Sam" }))).status, "created");
+  for (const body of [{ trackId, name: "Sam" }, { trackId: otherTrackId, name: "Sam" }]) {
+    const limited = await requests.submit(event.id, uid, input(body));
+    assert.equal(limited.status, "rate_limited");
+    assert.ok(limited.retryAfter >= 1 && limited.retryAfter <= 60, String(limited.retryAfter));
+  }
+  assert.equal((await searches.search(event.id, uid, "song")).status, "rate_limited");
+  assert.deepEqual(lookups, [trackId]);
+  assert.equal(await requestCount(event), 1);
+  assert.equal((await attempts(event, uid).get()).get("count"), 30);
+});
+
+test("only the owner can list requests, oldest first", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const { requests } = spotify();
+  const guests = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  for (const [index, uid] of guests.entries()) {
+    await addMember(event, uid);
+    assert.equal((await requests.submit(event.id, uid, input({ trackId, name: `Guest ${index}` }))).status, "created");
+  }
+  assert.equal((await requests.submit(event.id, guests[0], input({ trackId: otherTrackId, name: "Guest 0" }))).status,
+    "created");
+
+  const hosts = new HostSongRequests(db);
+  const list = await hosts.list(event.id, ownerUid);
+  assert.deepEqual(list.map(({ name, track }) => [name, track.id]),
+    [["Guest 0", trackId], ["Guest 1", trackId], ["Guest 0", otherTrackId]]);
+  assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "id", "name", "track"]);
+  assert.equal(list[0].id, `${eventAccountKey(guests[0])}_${trackId}`);
+  for (const uid of [...guests, `host-${randomUUID()}`]) assert.equal(await hosts.list(event.id, uid), null);
+  assert.equal(await hosts.list("Bad_ID", ownerUid), null);
+  assert.equal(await hosts.list(`test-${randomUUID()}`, ownerUid), null);
+});
+
+function post(eventId, account, body, { origin = appOrigin, contentType = "application/json" } = {}) {
+  return fetch(`${appOrigin}/api/events/${encodeURIComponent(eventId)}/song-requests`, {
+    method: "POST",
+    headers: { origin, "content-type": contentType, ...(account && { cookie: account.cookie }) },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+}
+
+async function expectJson(response, status, code) {
+  const text = await response.text();
+  assert.equal(response.status, status, text);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const body = JSON.parse(text);
+  if (code) assert.equal(body.code, code, text);
+  for (const secret of ["test-secret", "test-client", "access_token"]) assert.equal(text.includes(secret), false);
+  return body;
+}
+
+test("the request route checks origin, session, content type, and input before the event", async (t) => {
+  const [host, guest, outsider] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  const valid = { trackId, name: "Sam" };
+
+  await expectJson(await post(event.id, guest, valid, { origin: "https://example.test" }), 403, "invalid_origin");
+  await expectJson(await post(event.id, null, valid), 401, "sign_in_required");
+  await expectJson(await post(event.id, guest, valid, { contentType: "text/plain" }), 415, "invalid_content_type");
+
+  for (const body of ["{", "null", "[]", '"Sam"', JSON.stringify({ ...valid, track: { name: "Forged" } }),
+    JSON.stringify({ ...valid, uid: outsider.uid })]) {
+    const error = await expectJson(await post(event.id, guest, body), 400, "invalid_input");
+    assert.equal(error.fields, undefined, body);
+  }
+  const fieldCases = [
+    [{ trackId, name: "" }, { name: "blank" }],
+    [{ trackId, name: " \u00a0 " }, { name: "blank" }],
+    [{ trackId, name: "\u0301" }, { name: "blank" }],
+    [{ trackId, name: "x".repeat(41) }, { name: "too_long" }],
+    [{ trackId, name: "Sam\nJones" }, { name: "invalid" }],
+    [{ trackId, name: "Sam\u2028Jones" }, { name: "invalid" }],
+    [{ trackId, name: "\u202eSam" }, { name: "invalid" }],
+    [{ trackId, name: 7 }, { name: "invalid" }],
+    [{ trackId: "short", name: "Sam" }, { trackId: "invalid" }],
+    [{ trackId: `../../v1/me/${"a".repeat(11)}`, name: "Sam" }, { trackId: "invalid" }],
+    [{ name: "" }, { trackId: "invalid", name: "blank" }],
+  ];
+  for (const [body, fields] of fieldCases) {
+    const error = await expectJson(await post(event.id, guest, body), 400, "invalid_input");
+    assert.deepEqual(error.fields, fields, JSON.stringify(body));
+    assert.equal(typeof error.message, "string");
+  }
+  assert.equal((await attempts(event, guest.uid).get()).exists, false, "invalid input is not counted");
+  assert.equal(await requestCount(event), 0);
+});
+
+test("the request route refuses ineligible accounts and closed events, and answers repeats", async (t) => {
+  const [host, guest, waitlisted, outsider] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  await addMember(event, waitlisted.uid, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const valid = { trackId, name: "Sam" };
+
+  await expectJson(await post(event.id, waitlisted, valid), 403, "confirmed_rsvp_required");
+  await expectJson(await post(event.id, host, valid), 403, "confirmed_rsvp_required");
+  await expectJson(await post(event.id, outsider, valid), 404, "event_unavailable");
+  await expectJson(await post(`test-${randomUUID()}`, guest, valid), 404, "event_unavailable");
+  await expectJson(await post("Bad_ID", guest, valid), 404, "event_unavailable");
+
+  // Next.js runs with placeholder Spotify credentials, so a new track fails at the lookup.
+  // Forty emoji are forty characters.
+  await expectJson(await post(event.id, guest, { trackId, name: "🎧".repeat(40) }), 503, "spotify_unavailable");
+  assert.equal(await requestCount(event), 0);
+
+  // A stored request is answered without Spotify, with the original name and no other fields.
+  const track = { id: trackId, name: "Song", artists: ["Artist"], album: null, imageUrl: null, durationMs: null,
+    url: `https://open.spotify.com/track/${trackId}` };
+  const createdAt = Timestamp.fromDate(new Date("2031-01-02T03:04:05.000Z"));
+  await requestDoc(event, guest.uid, trackId).create({
+    uid: guest.uid, participantId: eventAccountKey(guest.uid), trackId, track, name: "Original", createdAt,
+  });
+  assert.deepEqual(await expectJson(await post(event.id, guest, { trackId, name: "Other" }), 200),
+    { request: { track, name: "Original", createdAt: createdAt.toDate().toISOString() } });
+
+  await event.update({ songRequestsClosedAt: Timestamp.now() });
+  await expectJson(await post(event.id, guest, { trackId: otherTrackId, name: "Sam" }), 409, "song_requests_closed");
+  assert.equal((await expectJson(await post(event.id, guest, valid), 200)).request.name, "Original");
+  assert.equal(await requestCount(event), 1);
+
+  await attempts(event, guest.uid).set({ count: 30, resetsAt: Timestamp.fromMillis(Date.now() + 42_000) });
+  const limited = await post(event.id, guest, valid);
+  const body = await expectJson(limited, 429, "rate_limited");
+  const retryAfter = Number(limited.headers.get("retry-after"));
+  assert.ok(retryAfter >= 40 && retryAfter <= 42, String(retryAfter));
+  assert.match(body.message, /^Too many song lookups\. Try again in 4[0-2] seconds\.$/);
+});
+
+test("only the signed-in owner can read the request list", async (t) => {
+  const [host, otherHost, guest, outsider] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await createEvent(t, otherHost.uid);
+  await addMember(event, guest.uid);
+  const track = { id: trackId, name: "Song", artists: ["Artist"], album: null, imageUrl: null, durationMs: null,
+    url: `https://open.spotify.com/track/${trackId}` };
+  await requestDoc(event, guest.uid, trackId).create({
+    uid: guest.uid, participantId: eventAccountKey(guest.uid), trackId, track, name: "Sam",
+    createdAt: Timestamp.fromDate(new Date("2031-01-02T03:04:05.000Z")),
+  });
+  const list = (account, eventId = event.id) => fetch(`${appOrigin}/api/host/events/${eventId}/song-requests`, {
+    headers: account ? { cookie: account.cookie } : {},
+  });
+
+  const response = await list(host);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), { requests: [{
+    id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z",
+  }] });
+
+  for (const account of [otherHost, guest, outsider]) {
+    const refused = await list(account);
+    assert.equal(refused.status, 404);
+    assert.equal(refused.headers.get("cache-control"), "private, no-store");
+    const text = await refused.text();
+    assert.equal(JSON.parse(text).code, "event_unavailable");
+    assert.equal(text.includes("Sam"), false);
+  }
+  assert.equal((await list(null)).status, 401);
+  assert.equal((await list(host, "Bad_ID")).status, 404);
+});

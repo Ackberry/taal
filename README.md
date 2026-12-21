@@ -177,7 +177,7 @@ Requests are stored at `events/{eventId}/songRequests/{participantId}_{trackId}`
 
 `GET /api/host/events/{eventId}/song-requests` returns `200 { requests }` to the event owner, with up to 500 requests oldest first. Each request is `{ id, name, track, createdAt }`. Only the owner receives guests’ names. Other accounts and unknown events get `404 event_unavailable`. Expect `401 sign_in_required` without a session and `503 song_requests_unavailable` on a server failure. Responses use `Cache-Control: private, no-store`.
 
-Run `npm run test:song-request-input` to check name validation, screening, and input parsing without emulators.
+Run `npm run test:song-request-input` to check name validation, screening, and input parsing without emulators. With Next.js and both emulators running, run `npm run test:song-requests` to check storage, duplicates, access rechecks, closed requests, and the owner-only list.
 
 `npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. `tests/spotify/track-link.test.mjs`, `tests/spotify/track-link-cases.test.mjs`, and `tests/spotify/track-lookup.test.mjs` cover link parsing and track lookups without emulators. `tests/spotify/guest-track-link.test.mjs` checks link access, the shared rate limit, and route errors. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
 
