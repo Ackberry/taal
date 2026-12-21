@@ -43,6 +43,17 @@ async function expandBatch(db, auth, timeZone) {
   if (!batch) return false;
   // Batches written before confirmation emails carry no kind and are event updates.
   const { kind = "event-update", eventId, labels, recipients, createdAt } = batch.data();
+  if (!Object.hasOwn(kindPriorities, kind)) {
+    // A kind this worker can't send (for example, written by a newer app before the worker is deployed)
+    // is set aside so it can't hold every later batch. Set it back to pending after deploying a worker
+    // that supports it; delivery IDs derive from the batch, so expanding it again is safe.
+    await db.runTransaction(async (transaction) => {
+      if ((await transaction.get(batch.ref)).get("state") !== "pending") return;
+      transaction.update(batch.ref, { state: "unsupported", reason: "unknown_kind" });
+    });
+    report({ operation: "email_batch_unsupported", batchId: batch.id, kind: String(kind) });
+    return true;
+  }
   const { users } = await auth.getUsers(recipients.map(({ uid }) => ({ uid })));
   const accounts = new Map(users.map((user) => [user.uid, user]));
   const contacts = db.collection("guestContacts");
