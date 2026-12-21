@@ -7,6 +7,7 @@ import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
+import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 
 type RsvpOutcome = Exclude<EventParticipant["rsvpStatus"], "none">;
 
@@ -45,6 +46,7 @@ export class GuestRsvp {
       queueRsvpConfirmations(transaction, eventRef, rsvpStatus === "confirmed"
         ? [...promoted, { ref: guestRef, participant: guest }]
         : promoted);
+      queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       return rsvpStatus;
     });
   }
@@ -69,6 +71,7 @@ export class GuestRsvp {
         const openSpots = (event.capacity ?? Infinity) - (confirmed.length - 1);
         const promoted = promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
         queueRsvpConfirmations(transaction, eventRef, promoted);
+        queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       }
 
       transaction.update(guestRef, {
