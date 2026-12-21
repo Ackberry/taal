@@ -77,9 +77,13 @@ function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), 
     return lookup(id);
   };
   const tokens = new SpotifyAppTokens(send);
+  const service = new GuestSongRequests(credentials, db, tokens, send);
   return {
     lookups,
-    requests: new GuestSongRequests(credentials, db, tokens, send),
+    // Each account sends from one browser unless a test names another session.
+    requests: {
+      submit: (eventId, uid, body, sessionKey = `session-${uid}`) => service.submit(eventId, { uid, sessionKey }, body),
+    },
     searches: new GuestTrackSearch(credentials, db, tokens, send),
   };
 }
@@ -531,3 +535,4 @@ test("a flagged name is refused even when the account already requested the trac
   assert.equal((await expectJson(await post(event.id, guest, { trackId, name: "Sam" }), 200)).request.name, "Original");
   assert.equal(await requestCount(event), 1);
 });
+
