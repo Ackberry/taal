@@ -98,3 +98,117 @@ test("rechecks the confirmation and keeps throttled texts queued", { skip }, asy
   assert.equal((await f.deliveries.doc("throttled").get()).get("state"), "unknown");
   assert.equal(f.sendLog.length, 0);
 });
+
+test("rejects numbers that are not the account's verified U.S. phone sign-in", () => {
+  // The phone provider must hold the same number as the account.
+  assert.equal(verifiedUsPhoneNumber({ uid: "a", phoneNumber: "+12015550123",
+    providerData: [{ providerId: "phone", phoneNumber: "+12015550124" }] }), null);
+  assert.equal(verifiedUsPhoneNumber({ uid: "a", phoneNumber: "+12015550123" }), null);
+  assert.equal(verifiedUsPhoneNumber(phoneUser("a", "+1201555")), null);
+  assert.equal(verifiedUsPhoneNumber(phoneUser("a", "+442071838750")), null);
+  assert.equal(verifiedUsPhoneNumber(phoneUser("a", "12015550123")), null);
+  assert.equal(verifiedUsPhoneNumber(null), null);
+});
+
+test("a throttled text stays queued, stops the run, and is later sent once", { skip }, async (t) => {
+  const f = await fixture(t, "sms-throttle");
+  await f.queue("first", "phone");
+  await f.queue("second", "phone");
+  let attempts = 0;
+  await f.run({ sendSms: async () => { attempts++; return "retry"; } });
+  assert.equal(attempts, 1);
+  const held = (await f.deliveries.doc("first").get()).data();
+  assert.equal(held.state, "queued");
+  assert.equal(held.reason, "retry");
+  assert.equal(held.claimedAt, undefined);
+  assert.equal((await f.deliveries.doc("second").get()).get("reason"), undefined);
+
+  await f.run();
+  await f.run();
+  assert.equal(f.sendLog.length, 2);
+  for (const id of ["first", "second"]) assert.equal((await f.deliveries.doc(id).get()).get("state"), "sent");
+  assert.doesNotMatch(f.sendLog[0].content, /Private location/);
+});
+
+test("exhausted credits keep every text queued until credits return", { skip }, async (t) => {
+  const f = await fixture(t, "sms-credits");
+  await f.queue("first", "phone");
+  await f.queue("second", "phone");
+  let attempts = 0;
+  await f.run({ sendSms: async () => { attempts++; return "credits"; } });
+  assert.equal(attempts, 1);
+  assert.deepEqual((await f.deliveries.get()).docs.map((doc) => doc.get("state")), ["queued", "queued"]);
+  await f.run();
+  assert.equal(f.sendLog.length, 2);
+});
+
+test("an interrupted submission becomes unknown and is never resent", { skip }, async (t) => {
+  const f = await fixture(t, "sms-interrupted");
+  const now = new Date("2032-01-02T00:00:00Z");
+  const submitting = (id, minutesAgo) => f.deliveries.doc(id).create({
+    kind: "waitlist-approval", eventId: f.event.id, state: "submitting", createdAt: Timestamp.fromDate(now),
+    claimedAt: Timestamp.fromMillis(now.getTime() - minutesAgo * 60_000),
+    recipient: { participantId: "phone", uid: "phone", joinedAt },
+  });
+  await submitting("stale", 6);
+  await submitting("recent", 1);
+  await f.run({ clock: () => now });
+  await f.run({ clock: () => now });
+
+  const stale = (await f.deliveries.doc("stale").get()).data();
+  assert.equal(stale.state, "unknown");
+  assert.equal(stale.reason, "interrupted_submission");
+  assert.equal((await f.deliveries.doc("recent").get()).get("state"), "submitting");
+  assert.equal(f.sendLog.length, 0);
+});
+
+test("finishes a rejected text without retrying it", { skip }, async (t) => {
+  const f = await fixture(t, "sms-final");
+  await f.queue("rejected", "phone");
+  await f.run({ sendSms: async () => "rejected" });
+  const rejected = (await f.deliveries.doc("rejected").get()).data();
+  assert.equal(rejected.state, "skipped");
+  assert.equal(rejected.reason, "rejected");
+  await f.run();
+  assert.equal(f.sendLog.length, 0);
+});
+
+test("skips disabled, deleted, rejoined, and blocked guests and retries auth outages", { skip }, async (t) => {
+  const f = await fixture(t, "sms-accounts");
+  const participants = f.event.collection("participants");
+  await participants.doc("phone").update({ joinedAt: Timestamp.fromDate(new Date("2032-01-05T00:00:00Z")) });
+  await participants.doc("canada").update({ blockedAt: Timestamp.now() });
+  for (const uid of ["disabled", "deleted", "outage"]) {
+    await participants.doc(uid).create({ uid, joinedAt, rsvpStatus: "confirmed", membershipStatus: "active", blockedAt: null });
+  }
+  for (const uid of ["phone", "canada", "disabled", "deleted"]) await f.queue(uid, uid);
+
+  const auth = {
+    async getUser(uid) {
+      if (uid === "disabled") return { ...phoneUser(uid, "+12015550125"), disabled: true };
+      if (uid === "outage") throw Object.assign(new Error("Unavailable"), { code: "auth/internal-error" });
+      throw Object.assign(new Error("Missing"), { code: "auth/user-not-found" });
+    },
+  };
+  await f.run({ auth });
+  for (const id of ["phone", "canada", "disabled", "deleted"]) {
+    const delivery = (await f.deliveries.doc(id).get()).data();
+    assert.deepEqual([id, delivery.state, delivery.reason], [id, "skipped", "ineligible"]);
+  }
+
+  await f.queue("outage", "outage");
+  await f.run({ auth });
+  const held = (await f.deliveries.doc("outage").get()).data();
+  assert.equal(held.state, "queued");
+  assert.equal(held.reason, "retry");
+  assert.equal(f.sendLog.length, 0);
+});
+
+test("a deleted event skips its queued texts", { skip }, async (t) => {
+  const f = await fixture(t, "sms-deleted-event");
+  await f.queue("orphan", "phone");
+  await f.event.delete();
+  await f.run();
+  assert.equal((await f.deliveries.doc("orphan").get()).get("reason"), "ineligible");
+  assert.equal(f.sendLog.length, 0);
+});
