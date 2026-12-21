@@ -315,7 +315,7 @@ The Firestore creation trigger wakes the task queue after commit. A scheduled wa
 
 Recipients without a saved contact email or a Firebase Auth email are recorded as `skipped` with `no_email` and don't consume quota. The worker looks up the current address by account UID before sending, preferring the saved contact email. Event delivery records store the recipient UID and membership information, never the address. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
 
-Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
+Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm run test:rsvp-confirmation-email` to check which RSVP transitions record a confirmation email. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
 
 ## Host invitation issuance
 
