@@ -332,3 +332,69 @@ test("an RSVP confirmation batch sends ahead of a pending announcement", { skip 
   assert.equal(f.sendLog.length, 2);
   assert.equal((await f.batches.doc("rsvp-b-1").get()).get("deliveryCount"), 1);
 });
+
+test("RSVP confirmations skip guests without an address and recheck membership before sending", { skip }, async (t) => {
+  const f = await fixture(t, "email-rsvp-eligibility");
+  const participants = f.deliveries.firestore.collection("events").doc("queue-test").collection("participants");
+  const createdAt = Timestamp.fromDate(new Date("2032-01-01T23:58:00Z"));
+  const joinedAt = timestamp("2032-01-01T00:00:00Z");
+  const confirmation = (id, recipient) => f.batches.doc(id).create({
+    kind: "rsvp-confirmation", eventId: "queue-test", createdAt, state: "pending",
+    recipients: [{ participantId: recipient, uid: recipient, joinedAt }],
+  });
+
+  // Guest c has neither an account email nor a saved contact email.
+  await confirmation("rsvp-c-first", "c");
+  await f.run({ limit: 10 });
+  const noEmail = await f.deliveries.doc("rsvp-c-first-c").get();
+  assert.equal(noEmail.get("kind"), "rsvp-confirmation");
+  assert.equal(noEmail.get("state"), "skipped");
+  assert.equal(noEmail.get("reason"), "no_email");
+  assert.equal(f.sendLog.length, 0);
+  assert.equal((await f.quota.get()).get("used"), 0);
+
+  // A phone-only guest who saved a contact email receives it there.
+  await f.contacts.doc("c").set({ contactEmail: "saved-c@example.test" });
+  await confirmation("rsvp-c-second", "c");
+  await confirmation("rsvp-a-1", "a");
+  await confirmation("rsvp-b-1", "b");
+  // A zero quota expands the batches without claiming any delivery.
+  await f.run({ limit: 0 });
+  assert.equal(f.sendLog.length, 0);
+  for (const id of ["rsvp-c-second-c", "rsvp-a-1-a", "rsvp-b-1-b"]) {
+    const queued = await f.deliveries.doc(id).get();
+    assert.equal(queued.get("state"), "queued");
+    assert.equal(queued.get("priority"), 0);
+    assert.doesNotMatch(JSON.stringify(queued.data()), /@example\.test/);
+  }
+
+  // Guest a cancels and guest b rejoins with a new membership before the worker claims them.
+  await participants.doc("a").update({ membershipStatus: "canceled", rsvpStatus: "none" });
+  await participants.doc("b").update({ joinedAt: timestamp("2032-01-01T12:00:00Z") });
+  await f.run({ limit: 10 });
+  await f.run({ limit: 10 });
+  assert.deepEqual(f.sendLog.map(({ email }) => email), ["saved-c@example.test"]);
+  assert.match(f.sendLog[0].subject, /RSVP confirmed/);
+  assert.equal(f.sendLog[0].textContent,
+    "Event listing name\n\nYour RSVP is confirmed.\n\nOpen the event in Taal: https://taal.example.test/events/queue-test");
+  assert.equal((await f.deliveries.doc("rsvp-c-second-c").get()).get("state"), "sent");
+  for (const id of ["rsvp-a-1-a", "rsvp-b-1-b"]) {
+    const skipped = await f.deliveries.doc(id).get();
+    assert.equal(skipped.get("state"), "skipped");
+    assert.equal(skipped.get("reason"), "ineligible");
+  }
+  assert.equal((await f.quota.get()).get("used"), 1);
+  assert.equal((await f.deliveries.where("kind", "==", "rsvp-confirmation").count().get()).data().count, 4);
+});
+
+test("a batch without a kind is still delivered as an event update", { skip }, async (t) => {
+  const f = await fixture(t, "email-legacy-kind");
+  await f.queue("legacy", ["a"]);
+  await f.run();
+  const delivery = await f.deliveries.doc("legacy-a").get();
+  assert.equal(delivery.get("kind"), "event-update");
+  assert.equal(delivery.get("priority"), 0);
+  assert.deepEqual(delivery.get("labels"), ["Venue or address"]);
+  assert.match(f.sendLog[0].subject, /Event details changed/);
+  assert.match(f.sendLog[0].textContent, /Updated: Venue or address/);
+});
