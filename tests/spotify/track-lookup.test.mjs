@@ -27,7 +27,7 @@ function spotify(lookup) {
       return globalThis.Response.json({ access_token: `app-token-${calls.token}`, token_type: "Bearer", expires_in: 3600 });
     }
     calls.track += 1;
-    assert.equal(url.href, `https://api.spotify.com/v1/tracks/${id}`);
+    assert.equal(url.href, `https://api.spotify.com/v1/tracks/${id}?market=US`);
     assert.equal(options.redirect, "error");
     return lookup(options);
   };
@@ -133,7 +133,7 @@ test("track lookups send only the app token to the Spotify API and never leak it
     }
   }
   const lookup = requests.find((request) => request.url.startsWith("https://api.spotify.com/"));
-  assert.equal(lookup.url, `https://api.spotify.com/v1/tracks/${id}`);
+  assert.equal(lookup.url, `https://api.spotify.com/v1/tracks/${id}?market=US`);
   assert.equal(lookup.options.headers.authorization, "Bearer secret-app-token");
   assert.equal(lookup.options.redirect, "error");
   assert.deepEqual(requests.map((request) => new globalThis.URL(request.url).origin),

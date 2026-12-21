@@ -86,7 +86,7 @@ test("a confirmed guest resolves a track ID with its title and artists, and the 
   assert.deepEqual(result.track.artists, ["First artist", "Second artist"]);
   assert.equal(result.track.url, `https://open.spotify.com/track/${trackId}`);
   assert.deepEqual(calls.filter((href) => href.startsWith("https://api.spotify.com/")),
-    [`https://api.spotify.com/v1/tracks/${trackId}`]);
+    [`https://api.spotify.com/v1/tracks/${trackId}?market=US`]);
   assert.equal((await attempts(event, uid).get()).get("count"), 1);
 });
 
