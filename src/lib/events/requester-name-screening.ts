@@ -35,6 +35,12 @@ const lookalikes: Record<string, string> = {
   "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "ѕ": "s", "ԁ": "d", "ɡ": "g",
   "α": "a", "β": "b", "ε": "e", "η": "n", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t",
   "υ": "u", "χ": "x", "ϲ": "c",
+  // Latin lookalikes that NFKC keeps: the dotless i, the Latin alpha, and the small capitals that
+  // fancy-text generators produce.
+  "ı": "i", "ɑ": "a",
+  "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ɢ": "g", "ʜ": "h", "ɪ": "i", "ᴊ": "j",
+  "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u",
+  "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z",
 };
 const ambiguousOne = new Set(["1", "!", "|"]);
 
