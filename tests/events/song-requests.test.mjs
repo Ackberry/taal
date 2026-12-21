@@ -302,11 +302,16 @@ test("only the owner can list requests, oldest first", async (t) => {
     "created");
 
   const hosts = new HostSongRequests(db);
-  const list = await hosts.list(event.id, ownerUid);
+  const { requests: list, truncated } = await hosts.list(event.id, ownerUid);
+  assert.equal(truncated, false);
   assert.deepEqual(list.map(({ name, track }) => [name, track.id]),
     [["Guest 0", trackId], ["Guest 1", trackId], ["Guest 0", otherTrackId]]);
   assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "id", "name", "track"]);
   assert.equal(list[0].id, `${eventAccountKey(guests[0])}_${trackId}`);
+  const capped = await hosts.list(event.id, ownerUid, 2);
+  assert.deepEqual(capped.requests.map(({ name }) => name), ["Guest 0", "Guest 1"]);
+  assert.equal(capped.truncated, true);
+  assert.equal((await hosts.list(event.id, ownerUid, 3)).truncated, false);
   for (const uid of [...guests, `host-${randomUUID()}`]) assert.equal(await hosts.list(event.id, uid), null);
   assert.equal(await hosts.list("Bad_ID", ownerUid), null);
   assert.equal(await hosts.list(`test-${randomUUID()}`, ownerUid), null);
@@ -428,7 +433,7 @@ test("only the signed-in owner can read the request list", async (t) => {
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await response.json(), { requests: [{
     id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z",
-  }] });
+  }], truncated: false });
 
   for (const account of [otherHost, guest, outsider]) {
     const refused = await list(account);
