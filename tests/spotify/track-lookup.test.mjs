@@ -99,3 +99,53 @@ test("Spotify failures throw, and a rejected token is retried once", async () =>
   );
   assert.deepEqual(alwaysRejected.calls, { token: 2, track: 2 });
 });
+
+test("a relinked track is accepted only when Spotify links it from the requested ID", async () => {
+  const relinkedId = "1111111111111111111111";
+  const relinked = spotify(() => globalThis.Response.json(catalogTrack({ id: relinkedId, linked_from: { id } })));
+  assert.equal((await getSpotifyTrack(credentials, id, new SpotifyAppTokens(relinked.send), relinked.send))?.id, relinkedId);
+
+  for (const linkedFrom of [{ id: "2222222222222222222222" }, null, "4uLU6hMCjMI75M1A2tKUQC", {}]) {
+    const other = spotify(() => globalThis.Response.json(catalogTrack({ id: relinkedId, linked_from: linkedFrom })));
+    assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(other.send), other.send), null,
+      JSON.stringify(linkedFrom));
+  }
+  // A playable flag of true or missing keeps the track.
+  const playable = spotify(() => globalThis.Response.json(catalogTrack({ is_playable: true })));
+  assert.equal((await getSpotifyTrack(credentials, id, new SpotifyAppTokens(playable.send), playable.send))?.id, id);
+});
+
+test("track lookups send only the app token to the Spotify API and never leak it in errors", async () => {
+  const requests = [];
+  const send = async (url, options) => {
+    requests.push({ url: url.href, options });
+    if (url.origin === "https://accounts.spotify.com") {
+      return globalThis.Response.json({ access_token: "secret-app-token", token_type: "Bearer", expires_in: 3600 });
+    }
+    return new globalThis.Response("secret-app-token test-secret", { status: 502 });
+  };
+  const error = await getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send).catch((caught) => caught);
+  assert.ok(error instanceof SpotifyCatalogError);
+  assert.equal(error.code, "spotify_unavailable");
+  for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
+    for (const secret of ["secret-app-token", "test-secret", "test-client", "Bearer"]) {
+      assert.equal(text.includes(secret), false, `${secret} in ${text}`);
+    }
+  }
+  const lookup = requests.find((request) => request.url.startsWith("https://api.spotify.com/"));
+  assert.equal(lookup.url, `https://api.spotify.com/v1/tracks/${id}`);
+  assert.equal(lookup.options.headers.authorization, "Bearer secret-app-token");
+  assert.equal(lookup.options.redirect, "error");
+  assert.deepEqual(requests.map((request) => new globalThis.URL(request.url).origin),
+    ["https://accounts.spotify.com", "https://api.spotify.com"]);
+});
+
+test("catalog requests refuse any origin other than the Spotify API", async () => {
+  const { requestSpotifyCatalog } = await import("../../src/lib/spotify/catalog.ts");
+  const send = async () => assert.fail("no request");
+  for (const href of ["https://open.spotify.com/track/x", "https://evil.test/v1/tracks/x", "http://api.spotify.com/v1/tracks/x",
+    "https://api.spotify.com:8443/v1/tracks/x", "https://api.spotify.com.evil.test/v1/tracks/x"]) {
+    await assert.rejects(requestSpotifyCatalog(credentials, new globalThis.URL(href), new SpotifyAppTokens(send), send),
+      SpotifyCatalogError, href);
+  }
+});
