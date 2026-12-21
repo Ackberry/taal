@@ -36,13 +36,20 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
   const nameRef = useRef<HTMLInputElement>(null);
   const [request, setRequest] = useState<RequestState>({ status: "idle" });
 
+  // While a rate limit's Retry-After runs, submitting is blocked even if the guest edits the name, so
+  // repeated clicks don't spend the shared lookup budget. Clearing it announces that the guest can retry.
+  const [waitUntil, setWaitUntil] = useState<number | null>(null);
+
   useEffect(() => {
-    if (request.status !== "failed" || request.waitUntil === undefined) return;
+    if (waitUntil === null) return;
     const timer = setTimeout(() => {
-      setRequest((current) => current === request ? { ...request, waitUntil: undefined } : current);
-    }, Math.max(0, request.waitUntil - Date.now()));
+      setWaitUntil(null);
+      setRequest((current) => current.status === "failed" && current.waitUntil !== undefined
+        ? { ...current, message: "You can try again now.", waitUntil: undefined }
+        : current);
+    }, Math.max(0, waitUntil - Date.now()));
     return () => clearTimeout(timer);
-  }, [request]);
+  }, [waitUntil]);
 
   async function send() {
     const checked = validateRequesterName(name);
@@ -86,6 +93,7 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
       next = { status: "failed", message: unavailableMessage, field: null, canRetry: true };
     }
     setRequest(next);
+    if (next.status === "failed" && next.waitUntil !== undefined) setWaitUntil(next.waitUntil);
     if (next.status === "failed" && next.field === "name") {
       // The server refused the name, for example after screening. The song stays selected, so the
       // guest can change the name and send the same request again.
@@ -96,10 +104,11 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (request.status !== "sending") void send();
+    if (request.status !== "sending" && waitUntil === null) void send();
   }
 
   const sending = request.status === "sending";
+  const waiting = waitUntil !== null;
   const nameError = request.status === "failed" && request.field === "name";
   let statusText = "";
   if (request.status === "sending") statusText = `Sending your request for ${trackLabel}…`;
@@ -119,9 +128,10 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
           aria-describedby={nameError ? `${hintId} ${errorId}` : hintId} aria-invalid={nameError || undefined}
           onChange={(event) => {
             onNameChange(event.target.value);
-            if (request.status !== "sending") setRequest({ status: "idle" });
+            // Keep a rate limit's message on screen until its wait ends.
+            if (request.status !== "sending" && waitUntil === null) setRequest({ status: "idle" });
           }} />
-        <button className="button" type="submit" aria-disabled={sending || undefined}>
+        <button className="button" type="submit" aria-disabled={sending || waiting || undefined}>
           {sending ? "Sending…" : "Request this song"}
         </button>
       </div>
