@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
@@ -8,6 +8,7 @@ import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { GuestTrackSearch } from "../../src/lib/events/guest-track-search.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
 import { screenedTerms } from "../../src/lib/events/requester-name-screening.ts";
+import { songRequestBurstKey, songRequestBurstLimit, songRequestBurstWindowMs } from "../../src/lib/events/song-request-burst.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
@@ -536,3 +537,137 @@ test("a flagged name is refused even when the account already requested the trac
   assert.equal(await requestCount(event), 1);
 });
 
+// Distinct valid track IDs for filling a browser's window.
+const tracks = Array.from({ length: 8 }, (_, index) => `${String(index).repeat(2)}${"A".repeat(20)}`);
+const burstDoc = (event, sessionKey) => event.collection("songRequestBursts").doc(songRequestBurstKey(sessionKey));
+
+test("a browser can send five new requests per event before the burst limit refuses more", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { lookups, requests } = spotify();
+  const started = Date.now();
+
+  for (const id of tracks.slice(0, songRequestBurstLimit)) {
+    assert.equal((await requests.submit(event.id, uid, input({ trackId: id, name: "Sam" }))).status, "created", id);
+  }
+  const window = (await burstDoc(event, `session-${uid}`).get()).data();
+  assert.equal(window.count, songRequestBurstLimit);
+  assert.ok(Math.abs(window.expiresAt.toMillis() - (started + songRequestBurstWindowMs)) < 5_000);
+
+  const limited = await requests.submit(event.id, uid, input({ trackId: tracks[5], name: "Sam" }));
+  assert.equal(limited.status, "burst_limited");
+  assert.ok(limited.retryAfter > 590 && limited.retryAfter <= 600, String(limited.retryAfter));
+  assert.equal(await requestCount(event), songRequestBurstLimit);
+  assert.equal(lookups.length, songRequestBurstLimit, "a limited browser does not reach Spotify");
+
+  // A repeat of an accepted request is still answered and does not count.
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }))).status, "existing");
+  assert.equal((await burstDoc(event, `session-${uid}`).get()).get("count"), songRequestBurstLimit);
+});
+
+test("repeats and refused requests do not use the burst window", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { requests } = spotify({
+    lookup: (id) => id === tracks[7]
+      ? globalThis.Response.json({ error: { status: 404 } }, { status: 404 })
+      : globalThis.Response.json(catalogTrack(id)),
+  });
+
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }))).status, "created");
+  for (let index = 0; index < 3; index++) {
+    assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }))).status, "existing");
+  }
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[7], name: "Sam" }))).status, "track_unavailable");
+  await event.update({ songRequestsClosedAt: Timestamp.now() });
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[1], name: "Sam" }))).status, "song_requests_closed");
+  assert.equal((await burstDoc(event, `session-${uid}`).get()).get("count"), 1);
+});
+
+test("an expired window starts over", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { requests } = spotify();
+  const browser = burstDoc(event, `session-${uid}`);
+
+  await browser.set({ count: songRequestBurstLimit, expiresAt: Timestamp.fromMillis(Date.now() + 30_000) });
+  const limited = await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }));
+  assert.equal(limited.status, "burst_limited");
+  assert.ok(limited.retryAfter >= 28 && limited.retryAfter <= 30, String(limited.retryAfter));
+
+  await browser.set({ count: songRequestBurstLimit, expiresAt: Timestamp.fromMillis(Date.now() - 1) });
+  const before = Date.now();
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }))).status, "created");
+  const window = (await browser.get()).data();
+  assert.equal(window.count, 1);
+  assert.ok(window.expiresAt.toMillis() >= before + songRequestBurstWindowMs);
+});
+
+test("concurrent new requests cannot pass the burst limit", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  await burstDoc(event, `session-${uid}`).set({ count: 3, expiresAt: Timestamp.fromMillis(Date.now() + 300_000) });
+  const { requests } = spotify();
+
+  const results = await Promise.all(tracks.slice(0, 6).map((id) => requests.submit(event.id, uid, input({ trackId: id, name: "Sam" }))));
+  const statuses = results.map(({ status }) => status);
+  assert.equal(statuses.filter((status) => status === "created").length, 2, statuses.join());
+  assert.equal(statuses.filter((status) => status === "burst_limited").length, 4, statuses.join());
+  assert.equal(await requestCount(event), 2);
+  assert.equal((await burstDoc(event, `session-${uid}`).get()).get("count"), songRequestBurstLimit);
+});
+
+test("each browser and each event has its own window", async (t) => {
+  const [{ event }, { event: otherEvent }] = await Promise.all([createEvent(t), createEvent(t)]);
+  const uid = `guest-${randomUUID()}`;
+  await Promise.all([addMember(event, uid), addMember(otherEvent, uid)]);
+  const { requests } = spotify();
+  await burstDoc(event, "laptop").set({ count: songRequestBurstLimit, expiresAt: Timestamp.fromMillis(Date.now() + 300_000) });
+
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }), "laptop")).status,
+    "burst_limited");
+  // Another browser signed in to the same account has its own limit.
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }), "phone")).status, "created");
+  // A request made from one browser is a repeat from any other browser of the same account.
+  assert.equal((await requests.submit(event.id, uid, input({ trackId: tracks[0], name: "Sam" }), "laptop")).status, "existing");
+  // The same browser's limit on one event does not affect another event.
+  assert.equal((await requests.submit(otherEvent.id, uid, input({ trackId: tracks[0], name: "Sam" }), "laptop")).status,
+    "created");
+  assert.equal((await burstDoc(event, "phone").get()).get("count"), 1);
+  assert.equal((await burstDoc(otherEvent, "laptop").get()).get("count"), 1);
+  assert.equal((await burstDoc(event, "laptop").get()).get("count"), songRequestBurstLimit);
+});
+
+test("the request route answers a limited browser with its own 429 message", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  // A second sign-in to the same account, as from another browser.
+  const session = await fetch(`${appOrigin}/api/session`, {
+    method: "POST",
+    headers: { origin: appOrigin, "content-type": "application/json" },
+    body: JSON.stringify({ idToken: guest.idToken }),
+  });
+  assert.equal(session.status, 204);
+  const otherBrowser = { cookie: session.headers.get("set-cookie").split(";")[0] };
+  const sessionKey = (account) => createHash("sha256").update(account.cookie.slice(account.cookie.indexOf("=") + 1)).digest("hex");
+  assert.notEqual(sessionKey(otherBrowser), sessionKey(guest));
+  await burstDoc(event, sessionKey(guest)).set({
+    count: songRequestBurstLimit, expiresAt: Timestamp.fromMillis(Date.now() + 125_000),
+  });
+
+  const limited = await post(event.id, guest, { trackId, name: "Sam" });
+  const body = await expectJson(limited, 429, "rate_limited");
+  const retryAfter = Number(limited.headers.get("retry-after"));
+  assert.ok(retryAfter >= 123 && retryAfter <= 125, String(retryAfter));
+  assert.equal(body.message, "You’ve sent several song requests from this browser. Try again in 3 minutes.");
+  assert.equal((await attempts(event, guest.uid).get()).get("count"), 1);
+
+  // The other browser is not limited, so it reaches the Spotify lookup.
+  await expectJson(await post(event.id, otherBrowser, { trackId, name: "Sam" }), 503, "spotify_unavailable");
+  assert.equal(await requestCount(event), 0);
+});
