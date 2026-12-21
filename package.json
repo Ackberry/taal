@@ -30,7 +30,7 @@
     "seed:test-event": "node scripts/seed-test-event.mjs",
     "test:redemption": "node --test tests/events/invite-redemption.test.mjs",
     "test:rsvp": "node --test tests/events/guest-rsvp.test.mjs",
-    "test:song-request-input": "node --test tests/events/song-request-input.test.mjs"
+    "test:song-request-input": "node --conditions=react-server --test tests/events/song-request-input.test.mjs tests/events/requester-name-screening.test.mjs"
   },
   "dependencies": {
     "firebase": "^13.4.0",
