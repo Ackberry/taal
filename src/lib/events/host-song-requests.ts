@@ -9,10 +9,16 @@ import type { SongRequestRecord } from "./song-request-record.ts";
 /** A song request as the event owner sees it, including the guest's first name or nickname. */
 export type HostSongRequest = { id: string; name: string; track: SpotifyTrack; createdAt: string };
 
+/** The owner's list. `truncated` is true when more requests exist past the limit. */
+export type HostSongRequestList = { requests: HostSongRequest[]; truncated: boolean };
+
 /** The most requests returned in one list. The host review list (#81) can page past it. */
 export const hostSongRequestLimit = 500;
 
-/** Lists an event's song requests for its owner, oldest first. Returns `null` for anyone else. */
+/**
+ * Lists an event's song requests for its owner, oldest first. Returns `null` for anyone else.
+ * Each `id` is `{participantId}_{trackId}`; the participant key lets later host tools act on one guest's requests.
+ */
 export class HostSongRequests {
   private readonly db;
 
@@ -20,7 +26,7 @@ export class HostSongRequests {
     this.db = db;
   }
 
-  async list(eventId: string, uid: string): Promise<HostSongRequest[] | null> {
+  async list(eventId: string, uid: string, limit = hostSongRequestLimit): Promise<HostSongRequestList | null> {
     if (!isEventId(eventId)) return null;
 
     const eventRef = this.db.collection("events").doc(eventId);
@@ -29,12 +35,14 @@ export class HostSongRequests {
       if (event?.ownerUid !== uid) return null;
 
       const snapshot = await transaction.get(
-        eventRef.collection("songRequests").orderBy("createdAt").limit(hostSongRequestLimit),
+        // Read one extra request to tell the owner whether the list was cut off.
+        eventRef.collection("songRequests").orderBy("createdAt").limit(limit + 1),
       );
-      return snapshot.docs.map((doc) => {
+      const requests = snapshot.docs.slice(0, limit).map((doc) => {
         const { name, track, createdAt } = doc.data() as SongRequestRecord;
         return { id: doc.id, name, track, createdAt: createdAt.toDate().toISOString() };
       });
+      return { requests, truncated: snapshot.size > limit };
     }, { readOnly: true });
   }
 }

@@ -16,9 +16,9 @@ export async function GET(_request: Request, { params }: RouteContext<"/api/host
     if (!session) return listError(401, "sign_in_required", "Sign in again to see song requests.");
 
     const { eventId } = await params;
-    const requests = await new HostSongRequests().list(eventId, session.uid);
-    if (!requests) return listError(404, "event_unavailable", "This event is unavailable.");
-    return NextResponse.json({ requests }, { headers });
+    const list = await new HostSongRequests().list(eventId, session.uid);
+    if (!list) return listError(404, "event_unavailable", "This event is unavailable.");
+    return NextResponse.json(list, { headers });
   } catch {
     console.error("Taal could not list song requests for an event.");
     return listError(503, "song_requests_unavailable", "Song requests are unavailable right now. Try again.");
