@@ -8,6 +8,9 @@ const swap = (term, table) => Array.from(term, (char) => table[char] ?? char).jo
 const leet = { a: "4", e: "3", o: "0", i: "1", s: "$", t: "7" };
 const lookalike = { a: "\u0430", e: "\u0435", o: "\u043e", c: "\u0441", p: "\u0440", i: "\u0456", k: "\u043a" };
 const fullWidth = (term) => Array.from(term, (char) => String.fromCodePoint(char.codePointAt(0) + 0xfee0)).join("");
+const smallCaps = Object.fromEntries(Array.from("abcdefghijklmnopqrstuvwyz", (char, index) => [
+  char, Array.from("\u1d00\u0299\u1d04\u1d05\u1d07\ua730\u0262\u029c\u026a\u1d0a\u1d0b\u029f\u1d0d\u0274\u1d0f\u1d18\u01eb\u0280\ua731\u1d1b\u1d1c\u1d20\u1d21\u028f\u1d22")[index],
+]));
 const accented = (term) => Array.from(term, (char) => `${char}\u0301`).join("");
 
 const disguises = {
@@ -24,6 +27,12 @@ const disguises = {
   "Cyrillic lookalikes": (term) => swap(term, lookalike),
   "full-width letters": fullWidth,
   "accented letters": accented,
+  // Fancy-text generators and some keyboards offer these Latin lookalikes.
+  "small capitals": (term) => Array.from(term, (char) => smallCaps[char] ?? char).join(""),
+  "dotless i and Latin alpha": (term) => swap(term, { i: "\u0131", a: "\u0251" }),
+  "joined with zero-width joiners": (term) => Array.from(term).join("\u200d"),
+  "mathematical bold": (term) => Array.from(term, (char) => String.fromCodePoint(0x1d41a + char.charCodeAt(0) - 97)).join(""),
+  "circled letters": (term) => Array.from(term, (char) => String.fromCodePoint(0x24d0 + char.charCodeAt(0) - 97)).join(""),
 };
 
 test("screened terms are caught through common disguises", () => {
