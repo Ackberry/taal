@@ -5,6 +5,7 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
+import { blockEventGuest } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import type { CapacityChange, HostCapacityView } from "./host-capacity-input";
 
@@ -70,12 +71,7 @@ export class HostEventCapacity {
 
       const blockedAt = Timestamp.now();
       for (const { ref } of removals) {
-        transaction.update(ref, {
-          membershipStatus: "removed",
-          blockedAt,
-          rsvpStatus: "none",
-          waitlistPosition: null,
-        });
+        blockEventGuest(transaction, ref, blockedAt);
       }
 
       const openSpots = limit - (confirmed.length - removals.length);
