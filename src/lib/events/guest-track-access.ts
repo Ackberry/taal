@@ -11,6 +11,11 @@ const lookupWindowMs = 60 * 1_000;
 
 type LookupWindow = { count: number; resetsAt: Timestamp };
 
+/** The rate-limit message for searches and pasted links, which draw on the same budget. */
+export function trackLookupRateLimitMessage(retryAfter: number): string {
+  return `Too many song lookups. Try again in ${retryAfter} ${retryAfter === 1 ? "second" : "seconds"}.`;
+}
+
 export type GuestTrackAccessDenied =
   | { status: "event_unavailable" }
   | { status: "confirmed_rsvp_required" }
