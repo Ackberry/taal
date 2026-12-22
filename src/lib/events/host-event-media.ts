@@ -6,7 +6,8 @@ import { EventImageStorage } from "@/lib/firebase/event-image-storage";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { prepareEventImage } from "./event-image";
 import { eventImageLimit, eventPhotoDocumentId, isEventImageId, type EventImageKind, type EventImageRecord, type EventImageSummary } from "./event-media-record";
-import { isEventId, type EventRecord } from "./event-record";
+import { readEventEditor } from "./event-editor-access";
+import { isEventId } from "./event-record";
 import { queueEventUpdate } from "./event-update-queue";
 
 type MediaUpload = { kind: EventImageKind; image: Buffer; alt: string };
@@ -28,8 +29,10 @@ export class HostEventMedia {
     if (!isEventId(eventId)) return null;
 
     const eventRef = this.db.collection("events").doc(eventId);
-    const event = (await eventRef.get()).data() as EventRecord | undefined;
-    if (event?.ownerUid !== uid) return null;
+    // A first check avoids reading and storing an upload the caller can't save. The transaction repeats it.
+    const editor = await readEventEditor(this.db, eventRef, uid);
+    if (!editor) return null;
+    const { event } = editor;
 
     const { kind, image, alt } = await readUpload();
     if (kind === "reference" && (event.mediaCount ?? 0) >= eventImageLimit) throw new EventImageLimitError();
@@ -42,11 +45,11 @@ export class HostEventMedia {
     const summary = { id, kind, alt };
 
     const saved = await runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const [eventSnapshot, mediaSnapshot] = await transaction.getAll(eventRef, mediaRef);
-      const current = eventSnapshot.data() as EventRecord | undefined;
-      if (current?.ownerUid !== uid) return null;
+      const editing = await readEventEditor(transaction, eventRef, uid);
+      if (!editing) return null;
+      const current = editing.event;
 
-      const previous = mediaSnapshot.data() as EventImageRecord | undefined;
+      const previous = (await transaction.get(mediaRef)).data() as EventImageRecord | undefined;
       const count = previous ? null : current.mediaCount ?? (await transaction.get(media)).size;
       if (count !== null && count >= eventImageLimit) return { status: "full" } as const;
       const changedFields = [kind === "photo" ? "photo" : "referenceImages"] as const;
@@ -79,10 +82,11 @@ export class HostEventMedia {
     const imageRef = media.doc(imageId);
     const auditRef = eventRef.collection("auditEntries").doc();
     const removed = await runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const [eventSnapshot, imageSnapshot] = await transaction.getAll(eventRef, imageRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
-      const image = imageSnapshot.data() as EventImageRecord | undefined;
-      if (event?.ownerUid !== uid || image?.kind !== "reference") return null;
+      const editor = await readEventEditor(transaction, eventRef, uid);
+      if (!editor) return null;
+      const image = (await transaction.get(imageRef)).data() as EventImageRecord | undefined;
+      if (image?.kind !== "reference") return null;
+      const { event } = editor;
 
       const count = event.mediaCount ?? (await transaction.get(media)).size;
       await queueEventUpdate(transaction, eventRef, auditRef.id, ["referenceImages"]);

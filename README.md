@@ -64,7 +64,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 | --- | --- |
 | Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
-| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:invites`, `test:redemption`, `test:rsvp`, `test:guest-permissions`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:song-request-closure`. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:rsvp`, `test:guest-permissions`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:song-request-closure`. |
 
 The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
 
@@ -361,6 +361,18 @@ Success returns `200` and `{ startAt }`. The change moves expirations for live g
 Errors return `{ code, message }` with an optional `fields.startAt` message. Expect `400` for invalid input, including a `null` start or a changed start at or before server time, `401` for a missing or invalid session, `403` for the wrong origin, `404` for a missing event or non-owner, `415` for a non-JSON request, and `503` when scheduling is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both Firebase emulators running, run `npm run test:event-schedule` to verify scheduling and invite expiration behavior.
+
+## Guest event editing
+
+A confirmed guest the owner granted **Edit event details** can use the same detail, schedule, and image editors as the owner: `PATCH /api/host/events/{eventId}/details`, `PATCH /api/host/events/{eventId}/schedule`, and `POST` and `DELETE /api/host/events/{eventId}/media`. Requests, validation, responses, and errors are the same as for the owner. Each saved change records an `event_details_updated` audit entry with the guest’s account as `actorUid` and queues the same attendee update emails. A rescheduled start also moves live default-expiration invite links, as it does for the owner.
+
+`readEventEditor` in `src/lib/events/event-editor-access.ts` is the one check for these editors. It allows the owner, or a guest holding the grant with an active, unblocked membership and a confirmed RSVP. Each write repeats it inside the transaction that saves the change, so revoking the grant, canceling, or removal blocks the next write, including one sent from an editor that was already open. An image upload is also checked before the file is read and stored. Anyone else gets the owner editors’ `404` response.
+
+On the event page, such a guest sees **Edit event details**, **Edit date and time**, and **Manage event images** links to the editor pages at `/host/events/{eventId}/details`, `/schedule`, and `/media`. Those pages hide links to owner controls. `GET /api/events/{eventId}` includes `canEditDetails: true` for a confirmed guest with the grant and omits it otherwise.
+
+The grant gives no access to owner controls. Capacity, guests and permissions, listing and featured artists, invites, blocks, song requests, tracklist sharing, and the Spotify playlist keep checking event ownership, and their pages return 404 to editors.
+
+With Next.js and the Auth, Firestore, and Storage emulators running, run `npm run test:guest-event-editing` to check editing as a guest, refused writes after revocation, cancellation, or removal, and refused owner controls.
 
 ## Host event capacity interface
 

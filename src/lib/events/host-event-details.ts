@@ -2,8 +2,10 @@ import "server-only";
 
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { privateDetailKeys, type EditableEventDetails, type EventDetailsPatch } from "./event-details-input";
-import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
+import { readEventEditor, type EventEditor } from "./event-editor-access";
+import { isEventId, selectPrivateEventDetails } from "./event-record";
 import { queueEventUpdate } from "./event-update-queue";
 
 export class HostEventDetails {
@@ -13,11 +15,12 @@ export class HostEventDetails {
     this.events = db.collection("events");
   }
 
-  async read(eventId: string, uid: string): Promise<EditableEventDetails | null> {
+  /** Returns the editable details and the caller's editor role, or `null` for anyone who can't edit. */
+  async read(eventId: string, uid: string): Promise<{ role: EventEditor["role"]; details: EditableEventDetails } | null> {
     if (!isEventId(eventId)) return null;
-    const event = (await this.events.doc(eventId).get()).data() as EventRecord | undefined;
-    if (event?.ownerUid !== uid) return null;
-    return { name: event.name, ...selectPrivateEventDetails(event) };
+    const editor = await readEventEditor(this.db, this.events.doc(eventId), uid);
+    if (!editor) return null;
+    return { role: editor.role, details: { name: editor.event.name, ...selectPrivateEventDetails(editor.event) } };
   }
 
   async update(eventId: string, uid: string, input: EventDetailsPatch): Promise<EditableEventDetails | null> {
@@ -25,9 +28,10 @@ export class HostEventDetails {
     const ref = this.events.doc(eventId);
     const auditRef = ref.collection("auditEntries").doc();
 
-    return this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(ref)).data() as EventRecord | undefined;
-      if (event?.ownerUid !== uid) return null;
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
+      const editor = await readEventEditor(transaction, ref, uid);
+      if (!editor) return null;
+      const { event } = editor;
 
       const name = input.name ?? event.name;
       const privateDetails = selectPrivateEventDetails(event);
