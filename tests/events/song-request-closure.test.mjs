@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import process from "node:process";
+import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
@@ -9,7 +10,9 @@ import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
 import {
   HostSongRequestAvailability,
   parseSongRequestAvailability,
+  maxSongRequestCloseDelayMs,
 } from "../../src/lib/events/song-request-availability.ts";
+import { songRequestsOpen } from "../../src/lib/events/song-request-record.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
@@ -76,11 +79,16 @@ function input(body) {
   return parsed;
 }
 
-test("the availability body accepts only a boolean open field", () => {
+test("the availability body accepts only a boolean open field or a UTC closing time", () => {
   assert.deepEqual(parseSongRequestAvailability({ open: false }), { open: false });
+  assert.deepEqual(parseSongRequestAvailability({ closesAt: null }), { closesAt: null });
+  assert.deepEqual(parseSongRequestAvailability({ closesAt: "2031-04-13T16:47:00.000Z" }),
+    { closesAt: new Date("2031-04-13T16:47:00.000Z") });
   assert.deepEqual(parseSongRequestAvailability({ open: true }), { open: true });
   for (const body of [null, undefined, "open", [], {}, { open: "false" }, { open: 0 }, { open: null },
-    { open: true, closedAt: null }, { closed: true }]) {
+    { open: true, closedAt: null }, { closed: true }, { open: true, closesAt: null }, { closesAt: "" },
+    { closesAt: "2031-04-13T16:47:00Z" }, { closesAt: "2031-04-13 16:47:00.000Z" }, { closesAt: "2031-02-30T16:47:00.000Z" },
+    { closesAt: "2031-04-13T16:47:00.000+01:00" }, { closesAt: 1_900_000_000_000 }, { closesAt: false }]) {
     assert.equal(parseSongRequestAvailability(body), null, JSON.stringify(body));
   }
 });
@@ -271,4 +279,188 @@ test("the owner page shows the state and existing requests while closed", async 
   const refused = await ownerPage(guest);
   assert.equal(refused.status, 404);
   assert.equal((await refused.text()).includes("Closure song"), false);
+});
+
+const hourMs = 60 * 60 * 1_000;
+const iso = (ms) => new Date(ms).toISOString();
+const closeAt = async (event) => (await event.get()).get("songRequestsCloseAt") ?? null;
+
+test("requests close at the scheduled instant and not before", () => {
+  const at = Date.parse("2031-04-13T16:47:00.000Z");
+  const event = { songRequestsCloseAt: Timestamp.fromMillis(at) };
+  assert.equal(songRequestsOpen(event, at - 1), true);
+  assert.equal(songRequestsOpen(event, at), false);
+  assert.equal(songRequestsOpen(event, at + 1), false);
+  assert.equal(songRequestsOpen({ ...event, songRequestsClosedAt: Timestamp.fromMillis(at - hourMs) }, at - 1), false);
+  assert.equal(songRequestsOpen({ songRequestsCloseAt: null }, at), true);
+});
+
+test("only the owner can schedule a future closing time within the allowed range", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const availability = new HostSongRequestAvailability(db);
+  const later = new Date(Math.ceil((Date.now() + 2 * hourMs) / 1_000) * 1_000);
+
+  assert.equal(await availability.update(event.id, guest, { closesAt: later }), null);
+  for (const closesAt of [new Date(Date.now() - 1_000), new Date(Date.now() + maxSongRequestCloseDelayMs + hourMs)]) {
+    assert.equal(await availability.update(event.id, ownerUid, { closesAt }), "invalid_closing_time");
+  }
+  assert.equal(await closeAt(event), null);
+  assert.deepEqual(await auditActions(event), []);
+
+  const scheduled = await availability.update(event.id, ownerUid, { closesAt: later });
+  assert.deepEqual(scheduled, { ...open, closesAt: later.toISOString() });
+  assert.equal((await closeAt(event)).toMillis(), later.getTime());
+  assert.deepEqual((await new HostSongRequests(db).list(event.id, ownerUid)).availability, scheduled);
+  // Saving the same time again records nothing new.
+  assert.deepEqual(await availability.update(event.id, ownerUid, { closesAt: later }), scheduled);
+
+  assert.deepEqual(await availability.update(event.id, ownerUid, { closesAt: null }), open);
+  assert.equal(await closeAt(event), null);
+  assert.deepEqual(await auditActions(event), ["event_song_requests_close_scheduled", "event_song_requests_close_cleared"]);
+  const entry = (await event.collection("auditEntries").where("action", "==", "event_song_requests_close_scheduled").get())
+    .docs[0].data();
+  assert.deepEqual(Object.keys(entry).sort(), ["action", "actorUid", "closesAt", "createdAt"]);
+  assert.equal(entry.closesAt.toMillis(), later.getTime());
+});
+
+test("a passed schedule refuses submissions in the write transaction without a lookup", async (t) => {
+  const { event } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const { lookups, requests } = spotify();
+  const browser = { uid: guest, sessionKey: `session-${guest}` };
+
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(Date.now() + 1_500) });
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
+  await sleep(1_600);
+  assert.deepEqual(await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" })),
+    { status: "song_requests_closed" });
+  assert.deepEqual(lookups, [trackId]);
+  assert.equal(await requestCount(event), 1);
+  // A request accepted before the close can still be repeated.
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "existing");
+});
+
+test("reopening after a passed schedule clears it, and a manual close keeps a schedule still ahead", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const { requests } = spotify();
+  const browser = { uid: guest, sessionKey: `session-${guest}` };
+  const availability = new HostSongRequestAvailability(db);
+  const hosts = new HostSongRequests(db);
+
+  const passed = Timestamp.fromMillis(Date.now() - 1_000);
+  await event.update({ songRequestsCloseAt: passed });
+  assert.deepEqual((await hosts.list(event.id, ownerUid)).availability,
+    { open: false, closedAt: passed.toDate().toISOString(), closedBy: "schedule", closesAt: null });
+  // Closing again changes nothing while the schedule has already closed requests.
+  assert.equal((await availability.update(event.id, ownerUid, { open: false })).open, false);
+  assert.equal(await closedAt(event), null);
+
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }), open);
+  assert.equal(await closeAt(event), null);
+  await sleep(50);
+  assert.equal((await hosts.list(event.id, ownerUid)).availability.open, true, "an expired timer stays cleared");
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
+
+  // Close early while a schedule is ahead, then reopen: the schedule still applies.
+  const ahead = new Date(Math.ceil((Date.now() + hourMs) / 1_000) * 1_000);
+  await availability.update(event.id, ownerUid, { closesAt: ahead });
+  const closedEarly = await availability.update(event.id, ownerUid, { open: false });
+  assert.equal(closedEarly.open, false);
+  assert.equal(closedEarly.closesAt, ahead.toISOString());
+  assert.equal(closedEarly.closedBy, "owner");
+  assert.deepEqual(await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" })),
+    { status: "song_requests_closed" });
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }),
+    { ...open, closesAt: ahead.toISOString() });
+  assert.deepEqual(await auditActions(event), [
+    "event_song_requests_reopened", "event_song_requests_close_scheduled",
+    "event_song_requests_closed", "event_song_requests_reopened",
+  ]);
+});
+
+test("the route schedules a closing time, and a page opened earlier can't submit after it", async (t) => {
+  const [host, guest, otherHost] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+
+  for (const closesAt of [iso(Date.now() - 1_000), iso(Date.now() + maxSongRequestCloseDelayMs + hourMs)]) {
+    await expectJson(await put(event.id, host, { closesAt }), 400, "invalid_closing_time");
+  }
+  await expectJson(await put(event.id, host, { closesAt: "tomorrow" }), 400, "invalid_input");
+  await expectJson(await put(event.id, otherHost, { closesAt: iso(Date.now() + hourMs) }), 404, "event_unavailable");
+  assert.equal(await closeAt(event), null);
+
+  const closesAt = iso(Date.now() + 2_500);
+  const saved = await expectJson(await put(event.id, host, { closesAt }), 200);
+  assert.deepEqual(saved, { ...open, closesAt });
+
+  const guestView = async () => {
+    const response = await fetch(`${appOrigin}/api/events/${event.id}`, { headers: { cookie: guest.cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const body = await guestView();
+  assert.equal(body.songRequestsOpen, true);
+  assert.equal(body.songRequestsClosesAt, closesAt);
+  const opened = await (await fetch(`${appOrigin}/events/${event.id}`, { headers: { cookie: guest.cookie } })).text();
+  assert.ok(opened.includes('id="event-track-search"'));
+  assert.ok(opened.includes("Song requests close"));
+  assert.ok(opened.includes(`dateTime="${closesAt}"`));
+
+  await sleep(Math.max(0, Date.parse(closesAt) - Date.now()) + 200);
+  const refused = await postRequest(event.id, guest, { trackId, name: "Sam" });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).code, "song_requests_closed");
+  assert.equal(await requestCount(event), 0);
+
+  const closedView = await guestView();
+  assert.equal(closedView.songRequestsOpen, false);
+  assert.equal("songRequestsClosesAt" in closedView, false);
+  const closedPage = await (await fetch(`${appOrigin}/events/${event.id}`, { headers: { cookie: guest.cookie } })).text();
+  assert.ok(closedPage.includes("Song requests are closed."));
+  assert.equal(closedPage.includes("Song requests close "), false);
+
+  // Reopening after the timer clears it, so requests stay open.
+  assert.deepEqual(await expectJson(await put(event.id, host, { open: true }), 200), open);
+  // The app server can't reach Spotify in tests, so an open request gets as far as the lookup.
+  const retried = await postRequest(event.id, guest, { trackId, name: "Sam" });
+  assert.equal(retried.status, 503, await retried.text());
+});
+
+test("pages show a countdown only while a schedule is active and requests are open", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  const guestPage = async () => (await fetch(`${appOrigin}/events/${event.id}`, { headers: { cookie: guest.cookie } })).text();
+  const ownerPage = async () => (await fetch(`${appOrigin}/host/events/${event.id}/song-requests`,
+    { headers: { cookie: host.cookie } })).text();
+
+  const plain = await guestPage();
+  assert.ok(plain.includes('id="event-track-search"'));
+  assert.equal(plain.includes("Song requests close"), false);
+  const unscheduled = await ownerPage();
+  assert.ok(unscheduled.includes("No closing time is set."));
+  assert.ok(unscheduled.includes('type="datetime-local"'));
+  assert.equal(unscheduled.includes("Remove closing time"), false);
+
+  const closesAt = iso(Math.ceil((Date.now() + 3 * hourMs) / 1_000) * 1_000);
+  await expectJson(await put(event.id, host, { closesAt }), 200);
+  assert.ok((await guestPage()).includes("Song requests close"));
+  const scheduled = await ownerPage();
+  assert.ok(scheduled.includes("Requests close automatically at"));
+  assert.ok(scheduled.includes("Remove closing time"));
+
+  await expectJson(await put(event.id, host, { open: false }), 200);
+  const closedEarly = await guestPage();
+  assert.ok(closedEarly.includes("Song requests are closed."));
+  assert.equal(closedEarly.includes("Song requests close "), false);
+
+  await expectJson(await put(event.id, host, { open: true }), 200);
+  await expectJson(await put(event.id, host, { closesAt: null }), 200);
+  assert.equal((await guestPage()).includes("Song requests close"), false);
 });
