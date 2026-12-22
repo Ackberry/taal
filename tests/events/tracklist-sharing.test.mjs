@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
+import { URL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
@@ -187,4 +188,212 @@ test("a shared event without a synced tracklist returns the link and a null trac
     playlist: { name: "Party playlist", url: `https://open.spotify.com/playlist/${playlistId}` },
     tracklist: null,
   });
+});
+
+const sharingDoc = (event) => event.collection("tracklistSharing").doc("current");
+
+test("a selected guest who is waitlisted again regains access when confirmed in the same membership", async (t) => {
+  const [host, chosen] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  const chosenRef = await addGuest(event, chosen);
+  await expectJson(await share(event, host, { mode: "selected", participantIds: [chosenRef.id] }), 200);
+  await expectShared(event, chosen);
+
+  // No app flow demotes a confirmed guest, so the record is changed directly. The selection is kept
+  // per membership, so the same membership regains access once confirmed again.
+  await chosenRef.update({ rsvpStatus: "waitlisted", waitlistPosition: 4 });
+  await expectCode(await readTracklist(event, chosen), 403, "confirmed_rsvp_required");
+  const waitingView = await expectJson(await readSharing(event, host), 200);
+  assert.deepEqual(waitingView.confirmedGuests, [], "waitlisted guests are not offered for selection");
+  await chosenRef.update({ rsvpStatus: "confirmed", waitlistPosition: null });
+  await expectShared(event, chosen);
+  assert.equal((await expectJson(await readSharing(event, host), 200)).confirmedGuests[0].selected, true);
+});
+
+test("switching modes replaces the selection, so returning to selected starts empty", async (t) => {
+  const [host, chosen, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  const [chosenRef] = await Promise.all([addGuest(event, chosen), addGuest(event, other)]);
+  const selected = async () => Object.fromEntries((await expectJson(await readSharing(event, host), 200)).confirmedGuests
+    .map(({ participantId, selected }) => [participantId, selected]));
+
+  await expectJson(await share(event, host, { mode: "selected", participantIds: [chosenRef.id] }), 200);
+  await expectShared(event, chosen);
+  await expectCode(await readTracklist(event, other), 403, "tracklist_not_shared");
+
+  await expectJson(await share(event, host, { mode: "confirmed" }), 200);
+  await expectShared(event, chosen);
+  await expectShared(event, other);
+  assert.deepEqual(Object.values(await selected()), [false, false]);
+  assert.equal((await expectJson(await readSharing(event, host), 200)).mode, "confirmed");
+
+  await expectJson(await share(event, host, { mode: "private" }), 200);
+  await expectCode(await readTracklist(event, chosen), 403, "tracklist_not_shared");
+  await expectCode(await readTracklist(event, other), 403, "tracklist_not_shared");
+  assert.deepEqual((await sharingDoc(event).get()).get("selected"), {});
+
+  // The earlier selection is not remembered; selecting again shares with the new choice only.
+  await expectJson(await share(event, host, { mode: "selected", participantIds: [chosenRef.id] }), 200);
+  await expectShared(event, chosen);
+  await expectCode(await readTracklist(event, other), 403, "tracklist_not_shared");
+  const audits = await event.collection("auditEntries").where("action", "==", "event_tracklist_sharing_updated").get();
+  assert.equal(audits.size, 4);
+});
+
+test("a selection racing the guest's cancellation never shares with a canceled membership", async (t) => {
+  const host = await signIn();
+  const statuses = new Set();
+  for (let index = 0; index < 4; index++) {
+    const guest = await signIn();
+    const event = await createEvent(t, host);
+    const guestRef = await addGuest(event, guest);
+    const [put, canceled] = await Promise.all([
+      share(event, host, { mode: "selected", participantIds: [guestRef.id] }),
+      api(`events/${event.id}/rsvp`, guest, { method: "DELETE" }),
+    ]);
+    assert.equal(canceled.status, 204, await canceled.clone().text());
+    statuses.add(put.status);
+    assert.ok([200, 409].includes(put.status), String(put.status));
+    if (put.status === 200) {
+      assert.ok((await sharingDoc(event).get()).get(`selected.${guestRef.id}`) instanceof Timestamp);
+    } else {
+      await expectCode(put, 409, "stale_selection");
+      assert.equal((await sharingDoc(event).get()).exists, false);
+    }
+    await expectCode(await readTracklist(event, guest), 404, "event_unavailable");
+    // Rejoining starts a new membership, which the old selection does not cover.
+    await guestRef.update({ membershipStatus: "active", rsvpStatus: "confirmed", joinedAt: Timestamp.now() });
+    await expectCode(await readTracklist(event, guest), 403, "tracklist_not_shared");
+  }
+  // Which side wins varies between runs; both outcomes are checked above.
+  assert.ok(statuses.size >= 1);
+});
+
+test("guests, waitlisted guests, and other hosts cannot open the sharing page", async (t) => {
+  const [host, otherHost, guest, waiting] = await Promise.all(Array.from({ length: 4 }, () => signIn()));
+  const event = await createEvent(t, host);
+  await Promise.all([addGuest(event, guest), addGuest(event, waiting, "waitlisted", 1)]);
+  await createEvent(t, otherHost);
+  const page = (account) => fetch(`${appOrigin}/host/events/${event.id}/tracklist-sharing`, {
+    headers: account ? { cookie: account.cookie } : {}, redirect: "manual",
+  });
+
+  for (const account of [otherHost, guest, waiting]) {
+    const response = await page(account);
+    assert.equal(response.status, 404);
+    const html = await response.text();
+    assert.equal(html.includes(guest.email), false);
+    assert.equal(html.includes("Share the tracklist"), false);
+  }
+  const signedOut = await page(null);
+  assert.equal(signedOut.status, 307);
+  assert.equal(new URL(signedOut.headers.get("location"), appOrigin).pathname, "/");
+  const owner = await page(host);
+  assert.equal(owner.status, 200);
+  assert.match(await owner.text(), /Share the tracklist/);
+});
+
+test("malformed or oversized selections are refused without saving", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  const guestRef = await addGuest(event, guest);
+  const ids = (count) => Array.from({ length: count }, (_, index) => createHash("sha256").update(String(index)).digest("hex"));
+
+  for (const body of [
+    null, [], "selected", { mode: "SELECTED", participantIds: [guestRef.id] },
+    { mode: "selected", participantIds: guestRef.id }, { mode: "selected", participantIds: [guestRef.id.toUpperCase()] },
+    { mode: "selected", participantIds: [guestRef.id.slice(1)] }, { mode: "selected", participantIds: [7] },
+    { mode: "selected", participantIds: [guestRef.id, null] }, { mode: "selected", participantIds: ids(501) },
+    { mode: "private", participantIds: [guestRef.id] },
+  ]) {
+    await expectCode(await share(event, host, body), 400, "invalid_input");
+  }
+  const malformed = await api(`host/events/${event.id}/tracklist-sharing`, host, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: "{",
+  });
+  await expectCode(malformed, 400, "invalid_input");
+  // Five hundred well-formed IDs pass validation and are then refused as unknown guests.
+  await expectCode(await share(event, host, { mode: "selected", participantIds: ids(500) }), 409, "stale_selection");
+  assert.equal((await sharingDoc(event).get()).exists, false);
+});
+
+test("the owner or a guest of another event cannot be selected", async (t) => {
+  const [host, guest, elsewhere] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  const otherEvent = await createEvent(t, host);
+  const guestRef = await addGuest(event, guest);
+  const elsewhereRef = await addGuest(otherEvent, elsewhere);
+  const ownerId = participant(event, host).id;
+
+  await expectCode(await share(event, host, { mode: "selected", participantIds: [ownerId] }), 409, "stale_selection");
+  await expectCode(await share(event, host, { mode: "selected", participantIds: [elsewhereRef.id] }), 409, "stale_selection");
+  await expectCode(await share(event, host, { mode: "selected", participantIds: [guestRef.id, elsewhereRef.id] }), 409,
+    "stale_selection");
+  assert.equal((await sharingDoc(event).get()).exists, false);
+  await expectCode(await readTracklist(event, elsewhere), 404, "event_unavailable");
+});
+
+test("shared tracks stay out of listings, invite previews, and the event view", async (t) => {
+  const [host, guest, outsider] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  await event.update({ listed: true, name: "Listed tracklist event" });
+  await addGuest(event, guest);
+  await expectJson(await share(event, host, { mode: "confirmed" }), 200);
+  const token = randomBytes(32).toString("base64url");
+  const invite = db.collection("eventInvites").doc(token);
+  t.after(() => invite.delete());
+  await invite.create({
+    eventId: event.id, slug: "tracklist-party", createdAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 60_000), expirationMode: "manual", disabledAt: null,
+  });
+  const leaks = /First song|Second song|Party playlist|open\.spotify\.com|Private requester/;
+  const html = async (path, account) => {
+    const response = await fetch(`${appOrigin}${path}`, { headers: account ? { cookie: account.cookie } : {} });
+    assert.equal(response.status, 200, path);
+    return response.text();
+  };
+
+  for (const account of [outsider, guest]) {
+    const listings = await html("/", account);
+    assert.match(listings, /Listed tracklist event/);
+    assert.doesNotMatch(listings, leaks);
+  }
+  for (const account of [null, outsider]) {
+    assert.doesNotMatch(await html(`/invite/tracklist-party-${token}`, account), leaks);
+  }
+  const view = await api(`events/${event.id}`, guest);
+  assert.equal(view.status, 200);
+  assert.doesNotMatch(await view.text(), leaks);
+
+  // The shared response itself carries only the documented fields.
+  const shared = await expectJson(await readTracklist(event, guest), 200);
+  assert.deepEqual(Object.keys(shared).sort(), ["playlist", "tracklist"]);
+  assert.deepEqual(Object.keys(shared.playlist).sort(), ["name", "url"]);
+  for (const track of shared.tracklist) assert.deepEqual(Object.keys(track).sort(), ["artists", "id", "name"]);
+});
+
+test("the playlist link always points at open.spotify.com, and an event without a playlist returns nulls", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host);
+  await addGuest(event, guest);
+  await expectJson(await share(event, host, { mode: "confirmed" }), 200);
+
+  for (const id of ["../../evil.test/x", "x?next=https://evil.test", "//evil.test", "a#b", "%2e%2e/admin"]) {
+    await event.update({ "spotifyPlaylist.id": id });
+    const { playlist } = await expectJson(await readTracklist(event, guest), 200);
+    const url = new URL(playlist.url);
+    assert.equal(url.origin, "https://open.spotify.com", id);
+    assert.match(url.pathname, /^\/playlist\/[^/]+$/, id);
+    assert.equal(url.search, "", id);
+    assert.equal(url.hash, "", id);
+  }
+
+  const bare = await createEvent(t, host, { synced: false });
+  await bare.update({ spotifyPlaylist: null });
+  await addGuest(bare, guest);
+  await expectJson(await share(bare, host, { mode: "confirmed" }), 200);
+  assert.deepEqual(await expectJson(await readTracklist(bare, guest), 200), { playlist: null, tracklist: null });
+  assert.deepEqual(await expectJson(await readTracklist(bare, host), 200), { playlist: null, tracklist: null });
+  const page = await (await fetch(`${appOrigin}/events/${bare.id}`, { headers: { cookie: guest.cookie } })).text();
+  assert.doesNotMatch(page, /open\.spotify\.com\/playlist/);
 });
