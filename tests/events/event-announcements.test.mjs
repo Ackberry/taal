@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
@@ -265,4 +265,284 @@ test("a board read returns the newest 100 posts and flags older ones", async (t)
   assert.match(page, /Showing the latest 100 announcements/);
   assert.match(page, /Newest post over the cap/);
   assert.doesNotMatch(page, /Seeded post 0</);
+});
+
+test("oversized posts and bodies are rejected without storing anything", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid);
+
+  assert.equal((await publish(event.id, owner, { text: "z".repeat(1_000_000) }, 400)).code, "invalid_input");
+  assert.equal((await publish(event.id, owner, { text: "ok", padding: "p".repeat(500_000) }, 400)).code, "invalid_input");
+  assert.equal((await publish(event.id, owner, { text: { toString: "x" } }, 400)).code, "invalid_input");
+  assert.equal((await publish(event.id, owner, { text: ["x"] }, 400)).code, "invalid_input");
+  assert.equal((await publish(event.id, owner, "x", 400)).code, "invalid_input");
+  assert.equal((await publish(event.id, owner, { text: "ok" }, 415, { "content-type": "application/x-www-form-urlencoded" })).code, "invalid_content_type");
+  const noOrigin = await requestBoard(event.id, owner, 403, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "ok" }),
+  });
+  assert.equal(noOrigin.code, "invalid_origin");
+  assert.equal((await event.collection("announcements").get()).size, 0);
+});
+
+test("posts never cross between two events of the same owner", async (t) => {
+  const [owner, guestA, guestB] = await Promise.all([signIn(), signIn(), signIn()]);
+  const eventA = await createEvent(t, owner.uid);
+  const eventB = await createEvent(t, owner.uid);
+  await addMember(eventA, guestA);
+  await addMember(eventB, guestB);
+
+  const postA = await publish(eventA.id, owner, { text: "Only for event A" }, 201);
+  const postB = await publish(eventB.id, owner, { text: "Only for event B" }, 201);
+
+  assert.deepEqual(await readBoard(eventA.id, owner, 200), { announcements: [postA], truncated: false, canPublish: true });
+  assert.deepEqual(await readBoard(eventB.id, owner, 200), { announcements: [postB], truncated: false, canPublish: true });
+  assert.deepEqual((await readBoard(eventA.id, guestA, 200)).announcements, [postA]);
+  assert.deepEqual((await readBoard(eventB.id, guestB, 200)).announcements, [postB]);
+  assert.equal((await readBoard(eventB.id, guestA, 404)).code, "event_unavailable");
+  assert.equal((await readBoard(eventA.id, guestB, 404)).code, "event_unavailable");
+
+  const pageA = await (await open(`/events/${eventA.id}`, guestA)).text();
+  assert.match(pageA, /Only for event A/);
+  assert.doesNotMatch(pageA, /Only for event B/);
+  assert.ok(!pageA.includes(postB.id));
+});
+
+test("a waitlisted guest is promoted by a capacity increase and then reads earlier posts", async (t) => {
+  const [owner, confirmed, waiting] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid, { capacity: 1 });
+  await addMember(event, confirmed);
+  const waitingRef = await addMember(event, waiting, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const earlier = await publish(event.id, owner, { text: "Posted before the capacity change" }, 201);
+
+  assert.equal((await readBoard(event.id, waiting, 403)).code, "confirmed_rsvp_required");
+  assert.equal((await publish(event.id, waiting, { text: "Let me in" }, 403)).code, "confirmed_rsvp_required");
+
+  const raise = await fetch(`${appOrigin}/api/host/events/${event.id}/capacity`, {
+    method: "PATCH",
+    headers: { origin: appOrigin, cookie: owner.cookie, "content-type": "application/json" },
+    body: JSON.stringify({ capacity: 2 }),
+  });
+  assert.equal(raise.status, 200, await raise.clone().text());
+  assert.equal((await waitingRef.get()).get("rsvpStatus"), "confirmed");
+
+  assert.deepEqual(await readBoard(event.id, waiting, 200), { announcements: [earlier], truncated: false, canPublish: false });
+  assert.equal((await publish(event.id, waiting, { text: "Now confirmed" }, 403)).code, "posting_not_allowed");
+  const page = await (await open(`/events/${event.id}`, waiting)).text();
+  assert.match(page, /Posted before the capacity change/);
+});
+
+test("canceled, removed, blocked, and never-joined guests see the same 404 as a missing event", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid);
+  const post = await publish(event.id, owner, { text: "Hidden members update" }, 201);
+  const missingId = `test-${randomUUID()}`;
+
+  const states = [
+    ["canceled", { membershipStatus: "canceled", rsvpStatus: "none" }],
+    ["removed", { membershipStatus: "removed" }],
+    ["blocked", { blockedAt: Timestamp.now() }],
+    ["never joined", null],
+  ];
+  for (const [label, fields] of states) {
+    const guest = await signIn();
+    if (fields) await addMember(event, guest, fields);
+
+    const board = await readBoard(event.id, guest, 404);
+    const missing = await readBoard(missingId, guest, 404);
+    assert.deepEqual(board, missing, label);
+    assert.deepEqual(
+      await publish(event.id, guest, { text: "Try anyway" }, 404),
+      await publish(missingId, guest, { text: "Try anyway" }, 404),
+      label,
+    );
+
+    const page = await open(`/events/${event.id}`, guest);
+    const missingPage = await open(`/events/${missingId}`, guest);
+    assert.equal(page.status, 404, label);
+    assert.equal(missingPage.status, 404, label);
+    const html = await page.text();
+    assert.doesNotMatch(html, /Hidden members update|event-announcements-heading/, label);
+    assert.ok(!html.includes(post.id), label);
+  }
+  assert.equal((await event.collection("announcements").get()).size, 1);
+});
+
+test("a post racing an owner change is either stored by the old owner or refused", async (t) => {
+  const [owner, nextOwner] = await Promise.all([signIn(), signIn()]);
+  for (let round = 0; round < 5; round += 1) {
+    const event = await createEvent(t, owner.uid);
+    const [result] = await Promise.all([
+      fetch(`${appOrigin}/api/events/${event.id}/announcements`, {
+        method: "POST",
+        headers: { origin: appOrigin, cookie: owner.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ text: `Race ${round}` }),
+      }),
+      event.update({ ownerUid: nextOwner.uid }),
+    ]);
+    const stored = await event.collection("announcements").get();
+    if (result.status === 201) {
+      const body = await result.json();
+      assert.equal(stored.size, 1);
+      assert.equal(stored.docs[0].id, body.id);
+      assert.equal(stored.docs[0].get("authorUid"), owner.uid);
+    } else {
+      assert.equal(result.status, 404, await result.text());
+      assert.equal(stored.size, 0);
+    }
+    assert.equal((await publish(event.id, owner, { text: "Old owner" }, 404)).code, "event_unavailable");
+    assert.equal((await readBoard(event.id, owner, 404)).code, "event_unavailable");
+    const board = await readBoard(event.id, nextOwner, 200);
+    assert.equal(board.canPublish, true);
+    assert.equal(board.announcements.length, stored.size);
+  }
+});
+
+test("a board read racing a guest cancel never returns posts to a canceled guest afterwards", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid);
+  await publish(event.id, owner, { text: "Race board post" }, 201);
+  for (let round = 0; round < 5; round += 1) {
+    const guest = await signIn();
+    const member = await addMember(event, guest);
+    const [read, cancel] = await Promise.all([
+      fetch(`${appOrigin}/api/events/${event.id}/announcements`, { headers: { cookie: guest.cookie } }),
+      fetch(`${appOrigin}/api/events/${event.id}/rsvp`, { method: "DELETE", headers: { origin: appOrigin, cookie: guest.cookie } }),
+    ]);
+    assert.equal(cancel.status, 204);
+    assert.ok([200, 404].includes(read.status), String(read.status));
+    assert.equal((await member.get()).get("membershipStatus"), "canceled");
+    assert.equal((await readBoard(event.id, guest, 404)).code, "event_unavailable");
+    assert.equal((await publish(event.id, guest, { text: "After cancel" }, 404)).code, "event_unavailable");
+  }
+  assert.equal((await event.collection("announcements").get()).size, 1);
+});
+
+test("board text and post ids stay out of the preview, listings, event API, and host profile", async (t) => {
+  const [owner, guest, visitor] = await Promise.all([signIn(), signIn(), signIn()]);
+  const profileId = randomUUID();
+  const host = db.collection("hostAccounts").doc(owner.uid);
+  t.after(() => db.recursiveDelete(host));
+  await host.create({ profileId, displayName: "Leak Check Host" });
+  const event = await createEvent(t, owner.uid, { listed: true });
+  await addMember(event, guest);
+
+  const token = randomBytes(32).toString("base64url");
+  const invite = db.collection("eventInvites").doc(token);
+  t.after(() => invite.delete());
+  await invite.create({
+    eventId: event.id,
+    slug: "leak-check",
+    createdAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 3_600_000),
+    expirationMode: "manual",
+    disabledAt: null,
+  });
+
+  const post = await publish(event.id, owner, { text: "Secret board marker" }, 201);
+  const paths = [
+    [`/invite/leak-check-${token}`, visitor],
+    [`/invite/leak-check-${token}`, null],
+    ["/", visitor],
+    ["/", null],
+    [`/events/${event.id}`, visitor],
+    [`/api/events/${event.id}`, owner],
+    [`/api/events/${event.id}`, guest],
+    [`/api/events/${event.id}`, visitor],
+    [`/hosts/${profileId}`, visitor],
+    [`/hosts/${profileId}`, guest],
+    [`/api/hosts/${profileId}/announcements`, visitor],
+    [`/api/hosts/${profileId}/announcements`, guest],
+  ];
+  for (const [path, viewer] of paths) {
+    const response = await open(path, viewer);
+    assert.equal(response.status, 200, path);
+    const body = await response.text();
+    assert.doesNotMatch(body, /Secret board marker/, path);
+    assert.ok(!body.includes(post.id), path);
+  }
+});
+
+test("each post exposes only id, text, and publishedAt", async (t) => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, guest);
+  const created = await publish(event.id, owner, { text: "Shape check" }, 201);
+  assert.deepEqual(Object.keys(created).sort(), ["id", "publishedAt", "text"]);
+
+  for (const viewer of [owner, guest]) {
+    const response = await fetch(`${appOrigin}/api/events/${event.id}/announcements`, { headers: { cookie: viewer.cookie } });
+    const raw = await response.text();
+    assert.ok(!raw.includes(owner.uid), "author uid leaked");
+    assert.doesNotMatch(raw, /authorUid/);
+    const [item] = JSON.parse(raw).announcements;
+    assert.deepEqual(Object.keys(item).sort(), ["id", "publishedAt", "text"]);
+    assert.deepEqual(item, created);
+  }
+  for (const viewer of [owner, guest]) {
+    const html = await (await open(`/events/${event.id}`, viewer)).text();
+    assert.doesNotMatch(html, /authorUid/);
+  }
+  const guestPage = await (await open(`/events/${event.id}`, guest)).text();
+  assert.ok(!guestPage.includes(owner.uid), "owner uid on guest page");
+});
+
+test("HTML and script in a post render as escaped text", async (t) => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, guest);
+  const text = `<script>window.__boardInjected = 1</script><img src=x onerror="alert(1)"><a href="javascript:alert(1)">tap</a>`;
+  const post = await publish(event.id, owner, { text }, 201);
+  assert.equal(post.text, text);
+  assert.equal((await readBoard(event.id, guest, 200)).announcements[0].text, text);
+
+  for (const viewer of [owner, guest]) {
+    const html = await (await open(`/events/${event.id}`, viewer)).text();
+    assert.ok(!html.includes("<script>window.__boardInjected"), "raw script tag rendered");
+    assert.ok(!html.includes('<img src=x onerror'), "raw img tag rendered");
+    assert.ok(!html.includes('<a href="javascript:alert(1)"'), "raw link rendered");
+    assert.ok(html.includes("&lt;script&gt;window.__boardInjected = 1&lt;/script&gt;&lt;img src=x onerror="), "escaped text missing");
+  }
+});
+
+test("the truncation flag flips exactly between 100 and 101 posts", async (t) => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, guest);
+  const posts = event.collection("announcements");
+  const base = Date.now() - 2 * 24 * 60 * 60 * 1_000;
+  const seed = async (from, to) => {
+    const batch = db.batch();
+    for (let index = from; index < to; index += 1) {
+      batch.create(posts.doc(`edge-${String(index).padStart(3, "0")}`), {
+        text: `Edge post ${index}`,
+        authorUid: owner.uid,
+        publishedAt: Timestamp.fromMillis(base + index * 60_000),
+      });
+    }
+    await batch.commit();
+  };
+
+  await seed(0, 99);
+  let board = await readBoard(event.id, guest, 200);
+  assert.equal(board.announcements.length, 99);
+  assert.equal(board.truncated, false);
+
+  await seed(99, 100);
+  board = await readBoard(event.id, guest, 200);
+  assert.equal(board.announcements.length, 100);
+  assert.equal(board.truncated, false);
+  assert.equal(board.announcements[0].text, "Edge post 99");
+  assert.equal(board.announcements.at(-1).text, "Edge post 0");
+  assert.doesNotMatch(await (await open(`/events/${event.id}`, guest)).text(), /Showing the latest 100 announcements/);
+
+  await seed(100, 101);
+  board = await readBoard(event.id, guest, 200);
+  assert.equal(board.announcements.length, 100);
+  assert.equal(board.truncated, true);
+  assert.equal(board.announcements[0].text, "Edge post 100");
+  assert.equal(board.announcements.at(-1).text, "Edge post 1");
+  assert.ok(!board.announcements.some(({ id }) => id === "edge-000"));
+  assert.match(await (await open(`/events/${event.id}`, guest)).text(), /Showing the latest 100 announcements/);
 });
