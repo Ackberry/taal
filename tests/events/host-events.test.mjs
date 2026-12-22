@@ -156,7 +156,7 @@ test("a created event appears only for its host and preserves guest access when 
   });
   assert.deepEqual(await expectJson(await post(`${apiPath}/rsvp`, guest), 200), { rsvpStatus: "confirmed" });
   assert.deepEqual(await expectJson(await request(apiPath, guest), 200), {
-    name: event.name, role: "guest", rsvpStatus: "confirmed", details: { startAt },
+    name: event.name, role: "guest", rsvpStatus: "confirmed", details: { startAt }, songRequestsOpen: true,
   });
   assert.equal((await expectJson(await saveListing(listingPath, guest, list), 404)).code, "event_unavailable");
 
@@ -173,7 +173,7 @@ test("a created event appears only for its host and preserves guest access when 
     ["event_listing_visibility_updated", host.uid, false],
   ]);
   assert.deepEqual(await expectJson(await request(apiPath, guest), 200), {
-    name: event.name, role: "guest", rsvpStatus: "confirmed", details: { startAt },
+    name: event.name, role: "guest", rsvpStatus: "confirmed", details: { startAt }, songRequestsOpen: true,
   });
   assert.deepEqual(await expectJson(await post("/api/invites/redeem", otherHost, {
     invite: `${slug}-${invite.token}`,

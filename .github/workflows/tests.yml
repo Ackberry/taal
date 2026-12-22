@@ -181,6 +181,9 @@ jobs:
       - name: Host invitations and activation
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs
+      - name: Song request closure
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:song-request-closure
 
       - name: Show service logs
         if: failure()

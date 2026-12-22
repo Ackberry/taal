@@ -4,13 +4,21 @@ import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import type { SpotifyTrack } from "../spotify/track.ts";
 import { isEventId, type EventRecord } from "./event-record.ts";
+import { songRequestAvailability, type SongRequestAvailability } from "./song-request-availability.ts";
 import type { SongRequestRecord } from "./song-request-record.ts";
 
 /** A song request as the event owner sees it, including the guest's first name or nickname. */
 export type HostSongRequest = { id: string; name: string; track: SpotifyTrack; createdAt: string };
 
-/** The owner's list. `truncated` is true when more requests exist past the limit. */
-export type HostSongRequestList = { requests: HostSongRequest[]; truncated: boolean };
+/**
+ * The owner's list. `truncated` is true when more requests exist past the limit. `availability` says
+ * whether guests can submit; requests stay listed while submissions are closed.
+ */
+export type HostSongRequestList = {
+  requests: HostSongRequest[];
+  truncated: boolean;
+  availability: SongRequestAvailability;
+};
 
 /** The most requests returned in one list. The host review list (#81) can page past it. */
 export const hostSongRequestLimit = 500;
@@ -42,7 +50,7 @@ export class HostSongRequests {
         const { name, track, createdAt } = doc.data() as SongRequestRecord;
         return { id: doc.id, name, track, createdAt: createdAt.toDate().toISOString() };
       });
-      return { requests, truncated: snapshot.size > limit };
+      return { requests, truncated: snapshot.size > limit, availability: songRequestAvailability(event) };
     }, { readOnly: true });
   }
 }

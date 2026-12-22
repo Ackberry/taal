@@ -24,8 +24,9 @@ export function songRequestId(participantId: string, trackId: string): string {
 }
 
 /**
- * Whether the event currently accepts new song requests. Requests are open by default; this is the
- * single check that manual closing (#78) and scheduled closing (#79) extend.
+ * Whether the event currently accepts new song requests. Requests are open by default. The owner's
+ * manual close (`songRequestsClosedAt`) closes them until reopened. Every check of request availability
+ * goes through this function, so a scheduled closing time can be added here alongside the manual close.
  */
 export function songRequestsOpen(event: EventRecord): boolean {
   return !event.songRequestsClosedAt;
