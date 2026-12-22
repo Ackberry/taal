@@ -498,3 +498,36 @@ test("one account's requests for two linked copies on the playlist count once", 
   assert.deepEqual(result.onPlaylist, [{ trackId: laterCopyId, requestCount: 1 }, { trackId: relinkedId, requestCount: 1 }]);
   assert.deepEqual(result.review, []);
 });
+
+test("requestedTrackId never reaches the owner APIs or a guest's repeat answer", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  await syncTracklist(event, [thirdTrackId]);
+  const askedFor = "2222222222222222222222";
+  const ref = event.collection("songRequests").doc(`${eventAccountKey(guest.uid)}_${otherTrackId}`);
+  await ref.create({
+    uid: guest.uid, participantId: eventAccountKey(guest.uid), trackId: otherTrackId, requestedTrackId: askedFor,
+    track: { id: otherTrackId, name: "Copy", artists: ["Sample artist"], album: null, imageUrl: null, durationMs: null,
+      url: `https://open.spotify.com/track/${otherTrackId}` },
+    name: "Sam", createdAt: Timestamp.now(),
+  });
+
+  for (const path of ["track-requests", "song-requests"]) {
+    const response = await fetch(`${appOrigin}/api/host/events/${event.id}/${path}`, { headers: { cookie: host.cookie } });
+    assert.equal(response.status, 200, path);
+    const text = await response.text();
+    assert.doesNotMatch(text, /requestedTrackId|participantIds|requestedTrackIds/, path);
+    assert.ok(!text.includes(askedFor), `${path} includes the requested ID`);
+  }
+  // A guest repeating the copy gets the saved request back, without the requested ID.
+  const repeat = await fetch(`${appOrigin}/api/events/${event.id}/song-requests`, {
+    method: "POST",
+    headers: { origin: appOrigin, "content-type": "application/json", cookie: guest.cookie },
+    body: JSON.stringify({ trackId: otherTrackId, name: "Sam" }),
+  });
+  assert.equal(repeat.status, 200);
+  const text = await repeat.text();
+  assert.doesNotMatch(text, /requestedTrackId/);
+  assert.ok(!text.includes(askedFor));
+});
