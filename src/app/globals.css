@@ -101,7 +101,8 @@ textarea {
 }
 
 button:disabled,
-.spotify-playlist-picker button[aria-disabled="true"] {
+.spotify-playlist-picker button[aria-disabled="true"],
+.song-request-form button[aria-disabled="true"] {
   opacity: 0.65;
 }
 
@@ -109,7 +110,8 @@ button:disabled {
   cursor: wait;
 }
 
-.spotify-playlist-picker button[aria-disabled="true"] {
+.spotify-playlist-picker button[aria-disabled="true"],
+.song-request-form button[aria-disabled="true"] {
   cursor: default;
 }
 
@@ -164,6 +166,29 @@ button:disabled {
   border: 1px solid #ded8e2;
   border-radius: 0.75rem;
   background: white;
+}
+
+.guest-roster {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.guest-roster li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.guest-roster .invite-meta {
+  min-width: 0;
+}
+
+.guest-roster button[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
 }
 
 .invite-expiration {
@@ -527,4 +552,9 @@ button:disabled {
 
 .track-search-selection a {
   color: #402472;
+}
+
+.track-search-hint {
+  color: #625a66;
+  font-size: 0.875rem;
 }

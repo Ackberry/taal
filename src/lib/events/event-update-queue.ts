@@ -35,6 +35,7 @@ export async function queueEventUpdate(
   const batches = event.firestore.collection("eventEmailBatches");
   for (let index = 0; index < recipients.length; index += batchSize) {
     transaction.create(batches.doc(`${changeId}-${index / batchSize}`), {
+      kind: "event-update",
       eventId: event.id,
       labels,
       recipients: recipients.slice(index, index + batchSize),
