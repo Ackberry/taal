@@ -3,9 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type FormEvent } from "react";
 import { eventGrants, type EventGrant } from "@/lib/events/event-grants";
-import type { HostCapacityView } from "@/lib/events/host-capacity-input";
-
-type Guest = HostCapacityView["confirmedGuests"][number];
+import type { HostGuest as Guest } from "@/lib/events/host-capacity-input";
 
 const grantLabels: Record<EventGrant, string> = {
   postAnnouncements: "Publish announcements",
