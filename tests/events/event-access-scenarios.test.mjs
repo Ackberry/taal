@@ -283,12 +283,39 @@ test("rescheduling at or after a default link's expiry leaves it expired", async
   assert.equal((await redeem(s.links.lapsed, await signIn())).status, 404);
 });
 
+test("the readable path alone, or with another link's token, grants nothing", async () => {
+  const guest = await signIn();
+  const attempts = [
+    send("POST", "/api/invites/redeem", guest, { invite: s.links.b.slug }),
+    redeem({ ...s.links.b, slug: "other-slug" }, guest),
+  ];
+  for (const response of await Promise.all(attempts)) assert.equal((await json(response, 404)).code, "invite_unavailable");
+  assert.equal(await membership(guest), undefined);
+
+  const page = await get(`/invite/${s.links.b.slug}`);
+  assert.equal(page.status, 404);
+  assert.doesNotMatch(await page.text(), /Continue with Google|Get a code by text/);
+});
+
 test("guests keep access through the ordinary URL after their link expires or is disabled", async () => {
+  // The late guest joined through the link disabled below. Its RSVP and grant must outlive the link.
+  assert.deepEqual(await json(await send("POST", `/api/events/${s.eventId}/rsvp`, s.lateGuest), 200), { rsvpStatus: "confirmed" });
+  await json(await send("PUT", `/api/host/events/${s.eventId}/guests/${participantId(s.lateGuest)}/permissions`, s.host,
+    { grants: ["editDetails"] }), 200);
+  const before = await membership(s.lateGuest);
+  assert.deepEqual(before.grants, ["editDetails"]);
+  // The member joined through the default link expired below.
+  await json(await send("PUT", `/api/host/events/${s.eventId}/guests/${participantId(s.member)}/permissions`, s.host,
+    { grants: ["postAnnouncements"] }), 200);
+  const memberBefore = await membership(s.member);
+  assert.deepEqual(memberBefore.grants, ["postAnnouncements"]);
   await expireInFirestore(s.links.a);
   await json(await send("PATCH", `/api/host/events/${s.eventId}/invites`, s.host, { token: s.links.tba.token }), 200);
   const [member, late] = await Promise.all([reach(s.member), reach(s.lateGuest)]);
   assert.deepEqual([member.pageStatus, member.api.role, member.api.rsvpStatus], [200, "guest", "confirmed"]);
-  assert.deepEqual([late.pageStatus, late.api.role], [200, "guest"]);
+  assert.deepEqual([late.pageStatus, late.api.role, late.api.rsvpStatus], [200, "guest", "confirmed"]);
+  assert.deepEqual(await membership(s.lateGuest), before);
+  assert.deepEqual(await membership(s.member), memberBefore);
   // The manual link stays live for new guests while the others are expired or disabled.
   assert.equal((await redeem(s.links.b, await signIn())).status, 200);
 });
