@@ -107,7 +107,7 @@ test("an exact email or U.S. phone confirmation grants direct access without an 
     const view = await eventView(event, guest);
     assert.equal(view.status, 200);
     assert.deepEqual(await view.json(), {
-      name: "Private event", role: "guest", rsvpStatus: "confirmed", details: { startAt },
+      name: "Private event", role: "guest", rsvpStatus: "confirmed", details: { startAt }, songRequestsOpen: true,
     });
   }
   assert.equal((await event.collection("participants").get()).size, 2);

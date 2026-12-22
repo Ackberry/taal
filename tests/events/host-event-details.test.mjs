@@ -103,7 +103,7 @@ test("a saved edit reloads in the editor and stays private to the owner and conf
   const ownerView = await success(await request(api, owner));
   const guestView = await success(await request(api, confirmed));
   assert.deepEqual(ownerView, { name: saved.name, role: "host", details: { startAt: null, ...details } });
-  assert.deepEqual(guestView, { ...ownerView, role: "guest", rsvpStatus: "confirmed" });
+  assert.deepEqual(guestView, { ...ownerView, role: "guest", rsvpStatus: "confirmed", songRequestsOpen: true });
   const confirmedPage = await (await request(page, confirmed)).text();
   assert.match(confirmedPage, /You’re going/);
   for (const value of Object.values(details)) {

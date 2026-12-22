@@ -234,7 +234,7 @@ test("saving an owned playlist persists the selection and keeps guest responses 
   const confirmed = await preview();
   assert.equal(confirmed.status, 200, await confirmed.clone().text());
   assert.deepEqual(await confirmed.json(), {
-    name: "Playlist event", role: "guest", rsvpStatus: "confirmed", details: { startAt: null },
+    name: "Playlist event", role: "guest", rsvpStatus: "confirmed", details: { startAt: null }, songRequestsOpen: true,
   });
 });
 

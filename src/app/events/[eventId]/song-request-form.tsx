@@ -58,8 +58,9 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
       } else {
         const message = typeof body?.message === "string" ? body.message : unavailableMessage;
         if (response.status === 401 || response.status === 403 ||
-            (response.status === 404 && body?.code !== "track_unavailable")) {
-          // Access changed since the page loaded, so show the current event view.
+            (response.status === 404 && body?.code !== "track_unavailable") ||
+            body?.code === "song_requests_closed") {
+          // Access or availability changed since the page loaded, so show the current event view.
           router.refresh();
         }
         next = {

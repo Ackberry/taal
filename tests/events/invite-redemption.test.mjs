@@ -181,7 +181,7 @@ test("the ordinary event URL grants no access until redemption and returns only 
 
   await member.update({ rsvpStatus: "confirmed" });
   assert.deepEqual(await (await eventView(event.id, guest, { api: true })).json(), {
-    name: "Test event", role: "guest", rsvpStatus: "confirmed", details: { startAt },
+    name: "Test event", role: "guest", rsvpStatus: "confirmed", details: { startAt }, songRequestsOpen: true,
   });
   assert.match(await (await eventView(event.id, guest)).text(), /Event details/);
   assert.deepEqual(await (await eventView(event.id, host, { api: true })).json(), {
