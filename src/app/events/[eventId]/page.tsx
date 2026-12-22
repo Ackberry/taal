@@ -11,6 +11,7 @@ import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-detai
 import { isEventId } from "@/lib/events/event-record";
 import PublishEventAnnouncementForm from "./publish-event-announcement-form";
 import RsvpSection from "./rsvp-section";
+import SharedTracklistSection from "./shared-tracklist-section";
 import TrackSearchSection from "./track-search-section";
 
 export const runtime = "nodejs";
@@ -149,6 +150,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
         </section>
       )}
       {board !== undefined && <AnnouncementBoard eventId={eventId} board={board} />}
+      {event.role === "guest" && event.rsvpStatus === "confirmed" && <SharedTracklistSection eventId={eventId} uid={session.uid} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && <TrackSearchSection eventId={eventId} />}
     </main>
   );

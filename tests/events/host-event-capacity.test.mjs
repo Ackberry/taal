@@ -3,7 +3,6 @@ import { createHash, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { appOrigin, signIn } from "./emulator-session.mjs";
 
@@ -81,18 +80,19 @@ test("only the event owner can submit a valid capacity change", async () => {
   assert.equal((await event.get()).get("capacity"), 2);
 });
 
-test("only the host's capacity page receives confirmed guest labels and the current roster", async () => {
-  const [host, confirmed, waiting] = await Promise.all([signIn(), signIn(), signIn()]);
+test("only the event owner sees the active roster and removal refreshes attendance", async () => {
+  const [host, confirmed, waiting, unresponded, blocked] = await Promise.all(
+    Array.from({ length: 5 }, () => signIn()),
+  );
   await db.collection("hostAccounts").doc(host.uid).create({});
   const event = await createEvent(host, 1);
-  const [confirmedEntry, waitingEntry] = await Promise.all([
-    addGuest(event, confirmed, "confirmed"), addGuest(event, waiting, "waitlisted", 1),
+  const [confirmedEntry, , , blockedEntry] = await Promise.all([
+    addGuest(event, confirmed, "confirmed"),
+    addGuest(event, waiting, "waitlisted", 1),
+    addGuest(event, unresponded, "none"),
+    addGuest(event, blocked, "none"),
   ]);
-  const [confirmedAccount, waitingAccount] = await Promise.all([
-    getAuth(app).getUser(confirmed.uid), getAuth(app).getUser(waiting.uid),
-  ]);
-  assert.ok(confirmedAccount.email);
-  assert.ok(waitingAccount.email);
+  await blockedEntry.update({ membershipStatus: "removed", blockedAt: Timestamp.now() });
 
   const path = `/host/events/${event.id}/capacity`;
   const dashboard = await page("/host/events", host);
@@ -101,24 +101,28 @@ test("only the host's capacity page receives confirmed guest labels and the curr
   assert.equal((await page(path)).status, 307);
   const guestPage = await page(path, confirmed);
   assert.equal(guestPage.status, 404);
-  assert.ok(!(await guestPage.text()).includes(confirmedAccount.email));
+  assert.ok(!(await guestPage.text()).includes(confirmed.email));
 
   const editor = await page(path, host);
   assert.equal(editor.status, 200);
   assert.match(editor.headers.get("cache-control"), /no-store/);
   const html = await editor.text();
-  assert.match(html, /Edit RSVP capacity/);
-  assert.ok(html.includes(confirmedEntry.id));
-  assert.ok(html.includes(confirmedAccount.email));
-  assert.ok(!html.includes(waitingEntry.id));
-  assert.ok(!html.includes(waitingAccount.email));
+  assert.match(html, /Guest roster/);
+  assert.match(html.replaceAll("<!-- -->", ""), /1 confirmed · 1 waitlisted/);
+  for (const { email } of [confirmed, waiting, unresponded]) {
+    assert.ok(html.includes(`aria-label="Remove ${email}"`));
+  }
+  assert.ok(!html.includes(blocked.email));
 
-  await expectJson(await change(event, host, { capacity: 2 }), 200);
+  const removal = await api(`host/events/${event.id}/guests/${confirmedEntry.id}`, host, { method: "DELETE" });
+  assert.deepEqual(await expectJson(removal, 200), { removed: true, promotedCount: 1 });
   const reloaded = await page(path, host);
   assert.equal(reloaded.status, 200);
   const updated = await reloaded.text();
-  assert.ok(updated.includes(waitingEntry.id));
-  assert.ok(updated.includes(waitingAccount.email));
+  assert.ok(!updated.includes(confirmed.email));
+  assert.ok(updated.includes(`aria-label="Remove ${waiting.email}"`));
+  assert.match(updated.replaceAll("<!-- -->", ""), /1 confirmed · 0 waitlisted/);
+  assert.equal((await event.get()).get("capacity"), 1);
 });
 
 test("raising capacity promotes the oldest guest and unlimited capacity clears the waitlist", async () => {

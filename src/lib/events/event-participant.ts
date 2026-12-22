@@ -1,7 +1,8 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import type { Timestamp } from "firebase-admin/firestore";
+import type { DocumentReference, Timestamp, Transaction } from "firebase-admin/firestore";
+import type { EventGrant } from "./event-grants";
 
 export type EventParticipant = {
   uid: string;
@@ -10,6 +11,7 @@ export type EventParticipant = {
   rsvpStatus: "none" | "waitlisted" | "confirmed";
   waitlistPosition: number | null;
   joinedAt: Timestamp;
+  grants?: EventGrant[];
 };
 
 export function eventAccountKey(uid: string): string {
@@ -18,4 +20,13 @@ export function eventAccountKey(uid: string): string {
 
 export function isActiveEventGuest(guest: EventParticipant | undefined): guest is EventParticipant {
   return guest?.membershipStatus === "active" && !guest.blockedAt;
+}
+
+export function blockEventGuest(transaction: Transaction, ref: DocumentReference, blockedAt: Timestamp) {
+  transaction.update(ref, {
+    membershipStatus: "removed",
+    blockedAt,
+    rsvpStatus: "none",
+    waitlistPosition: null,
+  });
 }
