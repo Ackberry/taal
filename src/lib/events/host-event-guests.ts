@@ -8,6 +8,7 @@ import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
+import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 
 export class HostEventGuests {
   constructor(
@@ -63,7 +64,8 @@ export class HostEventGuests {
         : waitlisted.length;
       if (openSpots <= queueIndex) return "capacity_reached";
 
-      promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      // Promotion fills open spots in queue order, which includes a waitlisted target; each promoted guest gets an email.
+      const confirmations = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
       if (queueIndex === waitlisted.length) {
         const participant: EventParticipant = {
           uid: user.uid,
@@ -74,7 +76,9 @@ export class HostEventGuests {
           joinedAt: active ? guest.joinedAt : Timestamp.now(),
         };
         transaction.set(guestRef, participant, { merge: true });
+        confirmations.push({ ref: guestRef, participant });
       }
+      queueRsvpConfirmations(transaction, eventRef, confirmations);
       // Manual confirmations contend on the same event document as guest RSVPs and capacity changes.
       transaction.update(eventRef, { rsvpSequence: (event.rsvpSequence ?? 0) + 1 });
       return "confirmed";

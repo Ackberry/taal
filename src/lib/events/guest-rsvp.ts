@@ -6,6 +6,7 @@ import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transacti
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
+import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 
 type RsvpOutcome = Exclude<EventParticipant["rsvpStatus"], "none">;
 
@@ -33,7 +34,7 @@ export class GuestRsvp {
       );
       const openSpots = (event.capacity ?? Infinity) - confirmed.length;
       const promoted = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
-      const rsvpStatus = openSpots > promoted ? "confirmed" : "waitlisted";
+      const rsvpStatus = openSpots > promoted.length ? "confirmed" : "waitlisted";
       // Every new RSVP writes the same event document, so competing submissions retry against fresh attendance.
       const rsvpSequence = sequence + 1;
       transaction.update(eventRef, { rsvpSequence });
@@ -41,6 +42,9 @@ export class GuestRsvp {
         rsvpStatus,
         waitlistPosition: rsvpStatus === "waitlisted" ? rsvpSequence : null,
       });
+      queueRsvpConfirmations(transaction, eventRef, rsvpStatus === "confirmed"
+        ? [...promoted, { ref: guestRef, participant: guest }]
+        : promoted);
       return rsvpStatus;
     });
   }
@@ -63,7 +67,8 @@ export class GuestRsvp {
       if (guest.rsvpStatus === "confirmed") {
         const { confirmed, waitlisted } = await readEventAttendance(transaction, participants);
         const openSpots = (event.capacity ?? Infinity) - (confirmed.length - 1);
-        promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
+        const promoted = promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
+        queueRsvpConfirmations(transaction, eventRef, promoted);
       }
 
       transaction.update(guestRef, {
