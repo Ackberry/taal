@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import type { HostEventPlaylist } from "@/lib/events/host-event-playlist";
 import type { PlaylistSummary, SpotifyPlaylistTrack } from "@/lib/spotify/playlists";
 
@@ -14,14 +14,29 @@ const loadFailure = { code: "events_unavailable", message: "Couldn’t load Spot
 const saveFailure = { code: "events_unavailable", message: "Couldn’t save the playlist. Try again." };
 const refreshFailure = { code: "events_unavailable", message: "Couldn’t refresh the tracklist. Try again." };
 
+/** Reads `{ onPlaylist }` from the owner count API, or `null` when the response is unusable. */
+function readPlaylistCounts(body: unknown): Record<string, number> | null {
+  const rows = body && typeof body === "object" && "onPlaylist" in body ? body.onPlaylist : null;
+  if (!Array.isArray(rows)) return null;
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    if (typeof row?.trackId !== "string" || !Number.isSafeInteger(row.requestCount) || row.requestCount < 0) return null;
+    counts[row.trackId] = row.requestCount;
+  }
+  return counts;
+}
+
 type PickerProps = {
   eventId: string;
   initial: PlaylistState;
   /** Guest request counts for tracks on the playlist when the page loaded, keyed by track ID. */
-  requestCounts: Record<string, number>;
+  initialRequestCounts: Record<string, number>;
 };
 
-export default function SpotifyPlaylistPicker({ eventId, initial, requestCounts }: PickerProps) {
+export default function SpotifyPlaylistPicker({ eventId, initial, initialRequestCounts }: PickerProps) {
+  const [requestCounts, setRequestCounts] = useState(initialRequestCounts);
+  // Each tracklist change takes a new number, so a late count read for an earlier tracklist is ignored.
+  const countRead = useRef(0);
   const [savedPlaylist, setSavedPlaylist] = useState(initial.savedPlaylist);
   const [tracklist, setTracklist] = useState(initial.tracklist);
   const [choices, setChoices] = useState(initial.choices);
@@ -75,6 +90,28 @@ export default function SpotifyPlaylistPicker({ eventId, initial, requestCounts 
     }
   }
 
+  /** Drops counts that may belong to an earlier tracklist. */
+  function clearRequestCounts() {
+    countRead.current += 1;
+    setRequestCounts({});
+  }
+
+  /**
+   * Rereads counts from Taal after the tracklist changed, without contacting Spotify. A failed read leaves
+   * the tracklist without counts rather than showing counts for an earlier playlist.
+   */
+  async function reloadRequestCounts() {
+    clearRequestCounts();
+    const read = countRead.current;
+    try {
+      const response = await fetch(`/api/host/events/${eventId}/track-requests`, { cache: "no-store" });
+      const counts = response.ok ? readPlaylistCounts(await response.json()) : null;
+      if (counts && read === countRead.current) setRequestCounts(counts);
+    } catch {
+      // Keep showing the tracklist without counts.
+    }
+  }
+
   async function syncTracklist(playlistId: string, successMessage: string) {
     setPending("refresh");
     try {
@@ -91,6 +128,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, requestCounts 
       setTracklist(result.tracklist);
       setWarning(null);
       setStatus(successMessage);
+      void reloadRequestCounts();
     } catch {
       setError(refreshFailure);
     }
@@ -126,6 +164,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, requestCounts 
       const result: { savedPlaylist: PlaylistSummary } = await response.json();
       setSavedPlaylist(result.savedPlaylist);
       setTracklist(null);
+      clearRequestCounts();
       setSelectedId("");
       setWarning(null);
       setStatus("Playlist saved.");

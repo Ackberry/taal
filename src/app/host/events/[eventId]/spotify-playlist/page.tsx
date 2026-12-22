@@ -53,7 +53,7 @@ export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/e
       <SpotifyPlaylistPicker
         eventId={eventId}
         initial={{ savedPlaylist, tracklist, choices, warning: spotifyPlaylistWarning(warning) }}
-        requestCounts={requestCounts}
+        initialRequestCounts={requestCounts}
       />
     </main>
   );
