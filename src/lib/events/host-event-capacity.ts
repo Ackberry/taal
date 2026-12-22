@@ -5,6 +5,7 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
+import { blockEventGuest, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
@@ -27,27 +28,33 @@ export class HostEventCapacity {
       const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
       if (event?.ownerUid !== uid) return null;
 
-      const { confirmed, waitlisted } = await readEventAttendance(transaction, eventRef.collection("participants"));
-      return { name: event.name, capacity: event.capacity ?? null, confirmed, waitlistedCount: waitlisted.length };
+      const roster = await transaction.get(eventRef.collection("participants").where("membershipStatus", "==", "active"));
+      const activeGuests = roster.docs.flatMap((doc) => {
+        const guest = doc.data() as EventParticipant;
+        if (!isActiveEventGuest(guest) || guest.uid === uid) return [];
+        return [{ participantId: doc.id, uid: guest.uid, rsvpStatus: guest.rsvpStatus }];
+      });
+      return { name: event.name, capacity: event.capacity ?? null, activeGuests };
     }, { readOnly: true });
     if (!snapshot) return null;
 
-    const { confirmed, ...event } = snapshot;
+    const { activeGuests, ...event } = snapshot;
     const auth = getAuth(getFirebaseAdminApp());
     const lookups = [];
     // Firebase Auth accepts up to 100 account identifiers per lookup.
-    for (let index = 0; index < confirmed.length; index += 100) {
-      const accounts = confirmed.slice(index, index + 100).map(({ participant }) => ({ uid: participant.uid }));
+    for (let index = 0; index < activeGuests.length; index += 100) {
+      const accounts = activeGuests.slice(index, index + 100).map(({ uid }) => ({ uid }));
       lookups.push(auth.getUsers(accounts));
     }
     const users = (await Promise.all(lookups)).flatMap(({ users }) => users);
     const contacts = new Map(users.map((user) => [user.uid, user.emailVerified ? user.email : user.phoneNumber]));
-    const confirmedGuests = confirmed.map(({ ref, participant }) => ({
-      participantId: ref.id,
-      label: contacts.get(participant.uid) || `Guest ${ref.id.slice(0, 8)}`,
+    const guests = activeGuests.map(({ participantId, uid, rsvpStatus }) => ({
+      participantId,
+      label: contacts.get(uid) || `Guest ${participantId.slice(0, 8)}`,
+      rsvpStatus,
     }));
-    confirmedGuests.sort((first, second) => first.label.localeCompare(second.label));
-    return { ...event, confirmedGuests };
+    guests.sort((first, second) => first.label.localeCompare(second.label));
+    return { ...event, guests };
   }
 
   async update(eventId: string, uid: string, { capacity, removeParticipantIds }: CapacityChange) {
@@ -72,12 +79,7 @@ export class HostEventCapacity {
 
       const blockedAt = Timestamp.now();
       for (const { ref } of removals) {
-        transaction.update(ref, {
-          membershipStatus: "removed",
-          blockedAt,
-          rsvpStatus: "none",
-          waitlistPosition: null,
-        });
+        blockEventGuest(transaction, ref, blockedAt);
       }
 
       const openSpots = limit - (confirmed.length - removals.length);

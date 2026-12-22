@@ -168,6 +168,29 @@ button:disabled {
   background: white;
 }
 
+.guest-roster {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.guest-roster li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.guest-roster .invite-meta {
+  min-width: 0;
+}
+
+.guest-roster button[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .invite-expiration {
   padding: 0;
   margin: 0;

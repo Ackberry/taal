@@ -284,7 +284,7 @@ With Next.js and both Firebase emulators running, run `npm run test:event-schedu
 
 ## Host event capacity interface
 
-From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor uses confirmed guests’ verified sign-in emails or phone numbers to identify removal options and shows a count for the waitlist. It refreshes attendance after a conflict and keeps the requested limit for review.
+From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor shows confirmed and waitlisted counts and offers confirmed guests as removal options when lowering capacity. It refreshes attendance after a conflict and keeps the requested limit for review.
 
 `PATCH /api/host/events/{eventId}/capacity` requires the event owner’s verified session, the app’s origin, and a JSON body with `capacity` and optional `removeParticipantIds`. Set `capacity` to a positive safe integer or `null` for unlimited. Send unique confirmed participant IDs only when the confirmed count exceeds the new limit.
 
@@ -356,11 +356,23 @@ Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_req
 
 With Next.js and both emulators running, run `npm run test:host-guests` to check account eligibility, event access, and capacity.
 
+## Host guest removal
+
+On **Guests and capacity**, the **Guest roster** shows active guests with their RSVP status. Select **Remove** and confirm to end a guest’s membership and block them from this event. The capacity stays the same. If a confirmed place opens, the longest-waiting guest is confirmed.
+
+`DELETE /api/host/events/{eventId}/guests/{participantId}` requires the event owner’s verified session and the app’s origin. Use the participant ID from the roster. The request takes no body.
+
+Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
+
+With Next.js and both Firebase emulators running, run `npm run test:host-guests` to verify event-scoped blocking and waitlist promotions.
+
 ## Event emails
 
 A successful change to event details, schedule, event photo, or reference images records the confirmed audience and changed field labels in the same Firestore transaction. The Firebase worker resolves eligible recipients through Firebase Auth, checks their current access and contact address before delivery, and uses the ordinary event URL. Unchanged or rejected edits and host-only settings do not create email records.
 
-Each transition to a confirmed RSVP records an RSVP confirmation email in the same transaction. This covers a direct confirmation, a host’s manual addition, and a waitlist promotion after a cancellation, a manual addition, or a capacity change. The email names the event, says the RSVP is confirmed, and links to the ordinary event URL. Repeat RSVP submissions and repeat manual additions for a guest who is already confirmed record nothing. Confirmation batches use generated IDs, so recording one never collides with an earlier record. The transaction prevents duplicates: Firestore discards writes from failed or retried attempts, and a guest who is already confirmed returns before any write. A guest who cancels and later rejoins gets a new confirmation when confirmed again.
+Each transition to a confirmed RSVP records an RSVP confirmation email in the same transaction. This covers a direct confirmation, a host’s manual addition, and a waitlist promotion after a cancellation, a host’s guest removal or manual addition, or a capacity change. The email names the event, says the RSVP is confirmed, and links to the ordinary event URL. Repeat RSVP submissions and repeat manual additions for a guest who is already confirmed record nothing. Confirmation batches use generated IDs, so recording one never collides with an earlier record. The transaction prevents duplicates: Firestore discards writes from failed or retried attempts, and a guest who is already confirmed returns before any write. A guest who cancels and later rejoins gets a new confirmation when confirmed again.
 
 Both kinds are stored in `eventEmailBatches` as `{ kind, eventId, recipients, state: "pending", createdAt }`, where `kind` is `event-update` or `rsvp-confirmation`, and each recipient is `{ participantId, uid, joinedAt }`. Event updates add `labels`. The worker treats batches without a `kind` as event updates. A batch with a `kind` the worker doesn't recognize is marked `unsupported` with reason `unknown_kind` and logged as `email_batch_unsupported`, so it can't hold later batches. After deploying a worker that supports it, set its `state` back to `pending` to deliver it. Each batch expands into one `emailDeliveries` record per recipient with ID `{batchId}-{participantId}`. Before sending, the worker skips recipients who are no longer confirmed or whose membership changed since the batch was recorded.
 
@@ -374,7 +386,7 @@ Run the app and Firebase emulators to exercise the outbox with `node --test test
 
 ## Waitlist approval texts
 
-Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
+Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation, a host’s guest removal, or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
 
 Texts are stored in `smsDeliveries` with generated IDs as `{ kind: "waitlist-approval", eventId, recipient: { participantId, uid, joinedAt }, state: "queued", createdAt }`. Records never store a phone number. The worker claims each text in a transaction that skips guests who are no longer confirmed or whose membership changed, with reason `ineligible`. It then looks up the account in Firebase Auth. It sends only to accounts that signed in with a verified U.S. phone number, using the same U.S. validation as the app. Google-only accounts and other numbers are `skipped` with `no_phone`. The text reads `Taal: You're off the waitlist for {event name}. Your RSVP is confirmed. {ordinary event URL}` and contains no invite link or private details. The event name is trimmed to one line of at most 60 characters, and content outside printable ASCII is sent with Unicode enabled.
 
