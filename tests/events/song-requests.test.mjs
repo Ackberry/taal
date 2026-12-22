@@ -403,7 +403,10 @@ test("the request route refuses ineligible accounts and closed events, and answe
     uid: guest.uid, participantId: eventAccountKey(guest.uid), trackId, track, name: "Original", createdAt,
   });
   assert.deepEqual(await expectJson(await post(event.id, guest, { trackId, name: "Other" }), 200),
-    { request: { track, name: "Original", createdAt: createdAt.toDate().toISOString() } });
+    {
+      request: { track, name: "Original", createdAt: createdAt.toDate().toISOString() },
+      event: { name: "Song request event", details: { startAt: null } },
+    });
 
   await event.update({ songRequestsClosedAt: Timestamp.now() });
   await expectJson(await post(event.id, guest, { trackId: otherTrackId, name: "Sam" }), 409, "song_requests_closed");

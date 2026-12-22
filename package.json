@@ -36,6 +36,7 @@
     "test:tracklist-sharing": "node --test tests/events/tracklist-sharing.test.mjs",
     "test:rsvp-confirmation-email": "node --test tests/events/rsvp-confirmation-email.test.mjs",
     "test:waitlist-texts": "node --test tests/events/waitlist-approval-texts.test.mjs",
+    "test:song-request-details": "node --conditions=react-server --test tests/events/song-request-details.test.mjs tests/events/song-request-details-service.test.mjs",
     "test:song-request-input": "node --conditions=react-server --test tests/events/song-request-input.test.mjs tests/events/requester-name-screening.test.mjs tests/events/song-request-burst.test.mjs",
     "test:song-requests": "node --conditions=react-server --test tests/events/song-requests.test.mjs"
   },

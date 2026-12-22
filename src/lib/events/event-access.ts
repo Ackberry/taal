@@ -9,7 +9,7 @@ import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./ev
 import type { PrivateEventDetails } from "./event-details-input";
 import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
 
-type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
+export type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
 
 type MemberEventView = { name: string; photo?: EventImageSummary } & (
   | { role: "host"; details: EventDetails }
@@ -79,6 +79,20 @@ export async function readEventView(eventId: string, uid: string): Promise<Event
     }
     return event;
   }, { readOnly: true });
+}
+
+/** The event name and private details for a guest whose RSVP is confirmed right now; otherwise `null`. */
+export type ConfirmedGuestEvent = { name: string; details: EventDetails };
+
+/**
+ * A fresh read of what a confirmed guest may see, under the same rules as the event page. Hosts,
+ * waitlisted guests, former members, and previews get `null`, so a caller never returns private details
+ * to an account that lost confirmed access.
+ */
+export async function readConfirmedGuestEvent(eventId: string, uid: string): Promise<ConfirmedGuestEvent | null> {
+  const view = await readEventView(eventId, uid);
+  if (view?.role !== "guest" || view.rsvpStatus !== "confirmed") return null;
+  return { name: view.name, details: view.details };
 }
 
 export async function readEventImage(eventId: string, imageId: string, uid: string): Promise<Buffer | null> {
