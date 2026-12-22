@@ -34,7 +34,7 @@ npm run dev
 
 Open `http://localhost:3000`. The emulator supplies a simulated Google sign-in and shows SMS verification codes in its terminal. With both processes running, run `npm run test:auth` to check session creation, access control, U.S.-only phone handling, and per-session sign-out.
 
-For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
+For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records, and on `songRequestBursts.expiresAt` to clean up ended song request windows. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
 
 ### Contact email settings
 
@@ -45,6 +45,47 @@ An SMS guest without a saved contact email can also add one on the event page af
 `PATCH /api/account/contact-email` requires the app’s origin, a verified SMS session, and a JSON body containing only `{ contactEmail }`. The server trims surrounding spaces and validates the address before saving it for the account in the session. A successful response is `200 { contactEmail }` with the saved address. Taal stores this unverified address in Firestore for communications. Firebase Authentication retains the verified sign-in details used for authentication and manual guest lookup.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for malformed JSON or an invalid address, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `403 sms_sign_in_required` for a session from another provider, `415 invalid_content_type` for a non-JSON request, and `503 contact_email_unavailable` if the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:contact-email` with Next.js and the Auth and Firestore emulators running.
+
+## Continuous integration
+
+GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on pushes to `main`. A clean Ubuntu runner installs dependencies with `npm ci` on Node.js 24 and runs each check as its own job, so a failure names the check that failed.
+
+| Job | Command |
+| --- | --- |
+| Lint | `npm run lint` |
+| Type check | `npm run typecheck` |
+| Production build | `npm run build` |
+
+The checks use no secrets or live service credentials, so pull requests from forks run them too. The workflow can only read the repository, and a newer push to the same pull request cancels the older run.
+
+`.github/workflows/tests.yml` runs the automated suites on the same triggers, with each suite as its own step.
+
+| Job | What runs |
+| --- | --- |
+| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
+| Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:invites`, `test:redemption`, `test:rsvp`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`. |
+
+The runner installs Java 21 for the emulators and runs `firebase-tools` 14.27.0 through `npx`. The app job uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite runs after the services start, even when an earlier suite fails. If any step fails, the job prints the end of the emulator and Next.js logs.
+
+Coverage that CI skips or cannot reach:
+
+- The host invitation check for disabled sending is skipped because the app job runs with sending enabled. `tests/events/host-invitation-rollout.test.mjs` still covers the gate.
+- The Spotify suites simulate Spotify in the test process. The app server's own Spotify requests use the placeholder credentials and fail, which the guest search checks expect as `503 spotify_unavailable`.
+- The email worker runs only against the Brevo stub. CI deploys no functions, so recorded event emails and invitations are never delivered.
+
+### Live-only checks
+
+These need real services or the pilot deployment and are verified by hand, never in CI:
+
+- Firebase access controls, TTL, and rules on the pilot project ([#94](https://github.com/Ackberry/taal/issues/94)).
+- The pilot web service on Railway ([#95](https://github.com/Ackberry/taal/issues/95)).
+- Deploying the notification queue and Cloud Tasks ([#96](https://github.com/Ackberry/taal/issues/96)).
+- Live Brevo email delivery and quota behavior ([#97](https://github.com/Ackberry/taal/issues/97)).
+- Host activation before enabling invitations ([#98](https://github.com/Ackberry/taal/issues/98)).
+- Google sign-in and U.S. SMS sign-in on the pilot domain ([#99](https://github.com/Ackberry/taal/issues/99), [#100](https://github.com/Ackberry/taal/issues/100)).
+- Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
+- Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
 
 ## Event image storage
 
@@ -169,15 +210,17 @@ The server also screens every name for obvious slurs, including names sent direc
 
 The server first checks that the caller is an active, unblocked guest with a confirmed RSVP and counts the submission against the guest’s shared 30-per-minute lookup budget. It returns an existing request for the same account and track without contacting Spotify, unless Spotify relinked the track, in which case a repeat sent with the original ID is matched after the lookup. Otherwise it reads the track with the U.S. market as described for track links. It then checks membership, the confirmed RSVP, and whether the event accepts requests again in the transaction that stores the request. A page opened before the guest canceled, was removed or blocked, or before requests closed cannot submit.
 
+Each browser can create 5 new requests per event in a 10-minute window. The window starts with the browser's first counted request, and the count resets when it ends. A browser is identified by its Taal session: each sign-in gets its own session, so another browser signed in to the same account has a separate limit. Signing out and back in starts a new session. The transaction that stores a request also checks and advances the count, so simultaneous submissions cannot pass the limit. Only newly created requests count. Repeated requests for a track the account already requested, invalid or flagged input, and other refusals do not. Over the limit, the server returns `429 rate_limited` with `Retry-After` in seconds and a message that differs from the lookup budget's, and it stores nothing. A browser already at its limit is refused before the Spotify lookup, though the attempt still uses one lookup from the budget. The event page keeps the song and name, holds back sending until the wait ends so repeated clicks spend no lookups, then says the guest can try again and offers **Try again**. The counts live at `events/{eventId}/songRequestBursts/{browserKey}` as `{ count, expiresAt }`, where `browserKey` is a SHA-256 hash derived from the session record ID. Enable Firestore TTL on the `songRequestBursts` collection group's `expiresAt` field to delete ended windows.
+
 A new request returns `201 { request }`. Repeating a request for the same track returns `200 { request }` with the saved request and creates nothing, including after requests close. `request` is `{ track, name, createdAt }`, with the track shape above and an ISO timestamp. The response never contains other guests’ names.
 
-Errors contain `{ code, message }`. Expect `400 invalid_input` with `fields` such as `{ "trackId": "invalid" }` or `{ "name": "blank" | "too_long" | "invalid" | "flagged" }` for malformed JSON or invalid input, `401 sign_in_required`, `403 invalid_origin`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, `404 event_unavailable`, `404 track_unavailable`, `409 song_requests_closed`, `415 invalid_content_type`, `429 rate_limited` with `Retry-After`, `503 spotify_unavailable`, and `503 song_requests_unavailable`. Responses use `Cache-Control: no-store`.
+Errors contain `{ code, message }`. Expect `400 invalid_input` with `fields` such as `{ "trackId": "invalid" }` or `{ "name": "blank" | "too_long" | "invalid" | "flagged" }` for malformed JSON or invalid input, `401 sign_in_required`, `403 invalid_origin`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, `404 event_unavailable`, `404 track_unavailable`, `409 song_requests_closed`, `415 invalid_content_type`, `429 rate_limited` with `Retry-After` for the lookup budget or the per-browser limit, `503 spotify_unavailable`, and `503 song_requests_unavailable`. Responses use `Cache-Control: no-store`.
 
 Requests are stored at `events/{eventId}/songRequests/{participantId}_{trackId}`, where `participantId` is the guest's event participant ID. The ID allows one request per account and track. A guest can request several different tracks. Each record holds `uid`, `participantId`, `trackId`, the server's `track` snapshot, `name`, and `createdAt`. When Spotify relinks a track to a playable copy, Taal stores the request under the returned ID. Requests are open unless the event has `songRequestsClosedAt` set.
 
 `GET /api/host/events/{eventId}/song-requests` returns `200 { requests, truncated, availability }` to the event owner, with up to 500 requests oldest first. `truncated` is `true` when more requests exist past the limit. `availability` is described under closing song requests below. Each request is `{ id, name, track, createdAt }`, where `id` is `{participantId}_{trackId}`. Only the owner receives guests’ names. Other accounts and unknown events get `404 event_unavailable`. Expect `401 sign_in_required` without a session and `503 song_requests_unavailable` on a server failure. Responses use `Cache-Control: private, no-store`.
 
-Run `npm run test:song-request-input` to check name validation, screening, and input parsing without emulators. With Next.js and both emulators running, run `npm run test:song-requests` to check storage, duplicates, access rechecks, closed requests, and the owner-only list.
+Run `npm run test:song-request-input` to check name validation, screening, input parsing, and the per-browser window without emulators. With Next.js and both emulators running, run `npm run test:song-requests` to check storage, duplicates, access rechecks, closed requests, the per-browser limit, and the owner-only list.
 
 ### Closing song requests
 

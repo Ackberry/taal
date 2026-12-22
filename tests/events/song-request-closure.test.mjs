@@ -132,14 +132,15 @@ test("a submission after closure fails without a lookup or a stored request, and
   const guest = `guest-${randomUUID()}`;
   await addMember(event, guest);
   const { lookups, requests } = spotify();
+  const browser = { uid: guest, sessionKey: `session-${guest}` };
   const availability = new HostSongRequestAvailability(db);
   const hosts = new HostSongRequests(db);
 
-  const first = await requests.submit(event.id, guest, input({ trackId, name: "Sam" }));
+  const first = await requests.submit(event.id, browser, input({ trackId, name: "Sam" }));
   assert.equal(first.status, "created");
   await availability.update(event.id, ownerUid, false);
 
-  assert.deepEqual(await requests.submit(event.id, guest, input({ trackId: otherTrackId, name: "Sam" })),
+  assert.deepEqual(await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" })),
     { status: "song_requests_closed" });
   assert.deepEqual(lookups, [trackId]);
   assert.equal(await requestCount(event), 1);
@@ -150,7 +151,7 @@ test("a submission after closure fails without a lookup or a stored request, and
   assert.deepEqual(list.requests.map(({ name, track }) => [name, track.id]), [["Sam", trackId]]);
 
   await availability.update(event.id, ownerUid, true);
-  assert.equal((await requests.submit(event.id, guest, input({ trackId: otherTrackId, name: "Sam" }))).status,
+  assert.equal((await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" }))).status,
     "created");
   assert.equal(await requestCount(event), 2);
 });

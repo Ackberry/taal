@@ -102,7 +102,8 @@ textarea {
 
 button:disabled,
 .spotify-playlist-picker button[aria-disabled="true"],
-.song-request-availability button[aria-disabled="true"] {
+.song-request-availability button[aria-disabled="true"],
+.song-request-form button[aria-disabled="true"] {
   opacity: 0.65;
 }
 
@@ -110,7 +111,8 @@ button:disabled {
   cursor: wait;
 }
 
-.spotify-playlist-picker button[aria-disabled="true"] {
+.spotify-playlist-picker button[aria-disabled="true"],
+.song-request-form button[aria-disabled="true"] {
   cursor: default;
 }
 

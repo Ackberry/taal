@@ -94,11 +94,17 @@ test("only the signed-in event owner can add an eligible exact sign-in match", a
   assert.equal((await event.get()).get("rsvpSequence"), undefined);
 });
 
-test("an exact email or U.S. phone confirmation grants direct access without an invite", async () => {
-  const [owner, googleGuest, phoneGuest] = await Promise.all([signIn(), signIn(), signInByPhone()]);
+test("an exact email or U.S. phone confirmation grants direct access without an invite", async (t) => {
+  const [owner, googleGuest, phoneAccount] = await Promise.all([signIn(), signIn(), signInByPhone()]);
   const event = await createEvent(owner);
   const email = `${randomUUID()}@example.test`;
-  await auth.updateUser(phoneGuest.uid, { email, emailVerified: true });
+  // Test phone numbers come from a small shared pool, and other suites expect phone accounts without an
+  // email, so remove the account. Signing in with the number again creates a fresh one.
+  t.after(() => auth.deleteUser(phoneAccount.uid));
+  await auth.updateUser(phoneAccount.uid, { email, emailVerified: true });
+  // The Auth emulator revokes sessions signed in before an email change, to the second, so sign in again.
+  const phoneGuest = await signInByPhone({ line: phoneAccount.line });
+  assert.equal(phoneGuest.uid, phoneAccount.uid);
   await expectResponse(await confirm(event, owner, email), 404, unavailable);
 
   for (const [guest, signIn] of [[googleGuest, ` ${googleGuest.email.toUpperCase()} `], [phoneGuest, phoneGuest.formattedPhone]]) {
