@@ -99,7 +99,7 @@ Record an RSVP confirmation in the same transaction as each transition to confir
 
 For a published announcement, record which guests were confirmed and had contact email at publication. Use the latest saved contact email for delivery. Use the ordinary event URL and the limited email content specified in the rules. [Notification rules](rules.md#rsvp-guest-confirmation-and-event-updates)
 
-When a guest who signed up by SMS is promoted from the waitlist, record the approval text in the same transaction as RSVP confirmation. After the transaction commits, enqueue the SMS delivery in Cloud Tasks. The task queue function sends it through Brevo to the guest’s verified U.S. number. Firebase Authentication sends phone verification codes.
+When a guest who signed up by SMS is promoted from the waitlist, record the approval text in the same transaction as RSVP confirmation. After the transaction commits, enqueue the SMS delivery in Cloud Tasks. The task queue function sends it through Brevo to the guest’s verified U.S. number. Firebase Authentication sends phone verification codes. Store the delivery without the phone number. Resolve the number from the Firebase account at send time and skip accounts without a verified U.S. phone sign-in, such as Google-only accounts. Direct confirmations and manual additions of guests who were not waitlisted send no text.
 
 ## Spotify pilot
 

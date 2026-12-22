@@ -9,6 +9,7 @@ import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./ev
 import { isEventId, type EventRecord } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
+import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 
 export class HostEventGuests {
   constructor(
@@ -64,8 +65,11 @@ export class HostEventGuests {
         : waitlisted.length;
       if (openSpots <= queueIndex) return "capacity_reached";
 
-      // Promotion fills open spots in queue order, which includes a waitlisted target; each promoted guest gets an email.
-      const confirmations = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      // Promotion fills open spots in queue order, which includes a waitlisted target. Each promoted guest
+      // gets an email and, if they signed in by SMS, an approval text. Adding a guest who was not waitlisted
+      // is a direct confirmation and gets only the email.
+      const promoted = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      const confirmations = [...promoted];
       if (queueIndex === waitlisted.length) {
         const participant: EventParticipant = {
           uid: user.uid,
@@ -79,6 +83,7 @@ export class HostEventGuests {
         confirmations.push({ ref: guestRef, participant });
       }
       queueRsvpConfirmations(transaction, eventRef, confirmations);
+      queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       // Manual confirmations contend on the same event document as guest RSVPs and capacity changes.
       transaction.update(eventRef, { rsvpSequence: (event.rsvpSequence ?? 0) + 1 });
       return "confirmed";
