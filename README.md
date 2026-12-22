@@ -58,6 +58,35 @@ GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on 
 
 The checks use no secrets or live service credentials, so pull requests from forks run them too. The workflow can only read the repository, and a newer push to the same pull request cancels the older run.
 
+`.github/workflows/tests.yml` runs the automated suites on the same triggers, with each suite as its own step.
+
+| Job | What runs |
+| --- | --- |
+| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
+| Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:invites`, `test:redemption`, `test:rsvp`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`. |
+
+The runner installs Java 21 for the emulators and runs `firebase-tools` 14.27.0 through `npx`. The app job uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite runs after the services start, even when an earlier suite fails. If any step fails, the job prints the end of the emulator and Next.js logs.
+
+Coverage that CI skips or cannot reach:
+
+- The host invitation check for disabled sending is skipped because the app job runs with sending enabled. `tests/events/host-invitation-rollout.test.mjs` still covers the gate.
+- The Spotify suites simulate Spotify in the test process. The app server's own Spotify requests use the placeholder credentials and fail, which the guest search checks expect as `503 spotify_unavailable`.
+- The email worker runs only against the Brevo stub. CI deploys no functions, so recorded event emails and invitations are never delivered.
+
+### Live-only checks
+
+These need real services or the pilot deployment and are verified by hand, never in CI:
+
+- Firebase access controls, TTL, and rules on the pilot project ([#94](https://github.com/Ackberry/taal/issues/94)).
+- The pilot web service on Railway ([#95](https://github.com/Ackberry/taal/issues/95)).
+- Deploying the notification queue and Cloud Tasks ([#96](https://github.com/Ackberry/taal/issues/96)).
+- Live Brevo email delivery and quota behavior ([#97](https://github.com/Ackberry/taal/issues/97)).
+- Host activation before enabling invitations ([#98](https://github.com/Ackberry/taal/issues/98)).
+- Google sign-in and U.S. SMS sign-in on the pilot domain ([#99](https://github.com/Ackberry/taal/issues/99), [#100](https://github.com/Ackberry/taal/issues/100)).
+- Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
+- Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
+
 ## Event image storage
 
 For local event image work, add `storage` to the emulator startup command and set `FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199` when starting Next.js. The app uses the demo project’s local bucket. Run `npm run test:event-images` for image validation and `npm run test:event-image-storage` against the Storage emulator for upload, retrieval, and deletion.
