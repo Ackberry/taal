@@ -3,6 +3,7 @@ import "server-only";
 import { FieldValue, getFirestore, Timestamp, type DocumentReference, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
+import { hasEventGrant } from "./event-grants";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 
@@ -31,10 +32,23 @@ export interface EventAnnouncementPostingPolicy {
   canPost(viewer: EventBoardViewer): Promise<boolean>;
 }
 
-/** The current rule: only the event owner posts. Guest posting grants can compose with this later. */
+/** Only the event owner posts. */
 export const eventOwnerPostingPolicy: EventAnnouncementPostingPolicy = {
   async canPost({ role }) {
     return role === "owner";
+  },
+};
+
+/**
+ * The current rule: the owner, or a confirmed guest the owner granted `postAnnouncements` for this event.
+ * The grant is read from the participant record loaded in the board's transaction, so revoking it, or a
+ * cancellation or removal, refuses the next post even from a page opened earlier. Grants for other
+ * events and the editing grant don't count.
+ */
+export const eventGrantPostingPolicy: EventAnnouncementPostingPolicy = {
+  async canPost(viewer) {
+    return (await eventOwnerPostingPolicy.canPost(viewer)) ||
+      (viewer.role === "confirmed_guest" && hasEventGrant(viewer.guest, "postAnnouncements"));
   },
 };
 
@@ -61,7 +75,7 @@ export type EventBoardPublishResult = BoardDenied | { status: "posting_not_allow
 export class EventAnnouncements {
   constructor(
     private readonly db: Firestore = getFirestore(getFirebaseAdminApp()),
-    private readonly postingPolicy: EventAnnouncementPostingPolicy = eventOwnerPostingPolicy,
+    private readonly postingPolicy: EventAnnouncementPostingPolicy = eventGrantPostingPolicy,
   ) {}
 
   async read(eventId: string, uid: string): Promise<EventBoardReadResult> {

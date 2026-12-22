@@ -58,7 +58,7 @@ function open(path, account, headers = {}) {
   return fetch(appOrigin + path, { headers: { ...(account && { cookie: account.cookie }), ...headers } });
 }
 
-test("only the event owner can publish valid announcement text", async (t) => {
+test("only the owner or a guest with the posting grant can publish valid announcement text", async (t) => {
   const [owner, confirmed, waitlisted, stranger] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
   const event = await createEvent(t, owner.uid);
   await addMember(event, confirmed);
@@ -576,3 +576,163 @@ test("each publication saves an audit entry that outlives the author's access", 
   assert.equal((await readBoard(event.id, owner, 404)).code, "event_unavailable");
   assert.equal((await audits()).length, 2);
 });
+
+const poster = { grants: ["postAnnouncements"] };
+const posts = async (event) => (await event.collection("announcements").get()).docs.map((doc) => doc.data());
+const participantId = (account) => createHash("sha256").update(account.uid).digest("hex");
+
+test("a confirmed guest with the posting grant publishes as themselves with the owner's validation", async (t) => {
+  const [owner, guest, reader] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, guest, poster);
+  await addMember(event, reader);
+
+  assert.equal((await readBoard(event.id, guest, 200)).canPublish, true);
+  assert.equal((await readBoard(event.id, reader, 200)).canPublish, false);
+  for (const invalid of [{ text: "" }, { text: " \n " }, { text: "x".repeat(2001) }, { text: "Hi", authorUid: owner.uid }]) {
+    assert.equal((await publish(event.id, guest, invalid, 400)).code, "invalid_input");
+  }
+
+  const post = await publish(event.id, guest, { text: "  Bring a jacket  " }, 201);
+  assert.deepEqual(Object.keys(post).sort(), ["id", "publishedAt", "text"]);
+  assert.equal(post.text, "Bring a jacket");
+  const stored = (await event.collection("announcements").doc(post.id).get()).data();
+  assert.equal(stored.authorUid, guest.uid);
+  const [entry] = (await event.collection("auditEntries").get()).docs.map((doc) => doc.data());
+  assert.equal(entry.actorUid, guest.uid);
+  assert.equal(entry.announcementId, post.id);
+
+  // Readers get the post with the same fields as an owner post and no account IDs.
+  const board = await readBoard(event.id, reader, 200);
+  assert.deepEqual(board.announcements, [post]);
+  assert.ok(!JSON.stringify(board).includes(guest.uid));
+});
+
+test("the editing grant, a grant at another event, or a stale grant can't publish", async (t) => {
+  const [owner, editor, elsewhere, waitlisted, canceled, removed] = await Promise.all(Array.from({ length: 6 }, () => signIn()));
+  const event = await createEvent(t, owner.uid);
+  const other = await createEvent(t, owner.uid);
+  await addMember(event, editor, { grants: ["editDetails"] });
+  await addMember(event, elsewhere);
+  await addMember(other, elsewhere, poster);
+  await addMember(event, waitlisted, { ...poster, rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  await addMember(event, canceled, { ...poster, membershipStatus: "canceled", rsvpStatus: "none" });
+  await addMember(event, removed, { ...poster, membershipStatus: "removed", rsvpStatus: "none", blockedAt: Timestamp.now() });
+  const body = { text: "Not allowed" };
+
+  for (const account of [editor, elsewhere]) {
+    assert.equal((await readBoard(event.id, account, 200)).canPublish, false);
+    assert.equal((await publish(event.id, account, body, 403)).code, "posting_not_allowed");
+  }
+  assert.equal((await publish(event.id, waitlisted, body, 403)).code, "confirmed_rsvp_required");
+  for (const account of [canceled, removed]) {
+    assert.equal((await publish(event.id, account, body, 404)).code, "event_unavailable");
+  }
+  assert.deepEqual(await posts(event), []);
+  assert.deepEqual((await event.collection("auditEntries").get()).size, 0);
+  // The grant still works at its own event.
+  await publish(other.id, elsewhere, { text: "Allowed here" }, 201);
+});
+
+test("the event page shows the posting form only to accounts that can post", async (t) => {
+  const [owner, guest, reader] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, guest, poster);
+  await addMember(event, reader, { grants: ["editDetails"] });
+  const html = async (account) => (await open(`/events/${event.id}`, account)).text();
+
+  for (const account of [owner, guest]) assert.match(await html(account), /id="event-announcement-text"/);
+  assert.doesNotMatch(await html(reader), /id="event-announcement-text"/);
+  await event.collection("participants").doc(participantId(guest)).update({ grants: [] });
+  const revoked = await html(guest);
+  assert.match(revoked, /id="event-announcements-heading"/);
+  assert.doesNotMatch(revoked, /id="event-announcement-text"/);
+});
+
+/** Owner actions that end a guest's ability to post, sent through the app as the owner or guest would. */
+const endPosting = {
+  revoke: async (event, owner, guest) => {
+    const response = await fetch(`${appOrigin}/api/host/events/${event.id}/guests/${participantId(guest)}/permissions`, {
+      method: "PUT",
+      headers: { origin: appOrigin, cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ grants: [] }),
+    });
+    assert.equal(response.status, 200, await response.text());
+  },
+  cancel: async (event, _owner, guest) => {
+    const response = await fetch(`${appOrigin}/api/events/${event.id}/rsvp`, {
+      method: "DELETE", headers: { origin: appOrigin, cookie: guest.cookie },
+    });
+    assert.equal(response.status, 204, await response.text());
+  },
+  remove: async (event, owner, guest) => {
+    const response = await fetch(`${appOrigin}/api/host/events/${event.id}/guests/${participantId(guest)}`, {
+      method: "DELETE", headers: { origin: appOrigin, cookie: owner.cookie },
+    });
+    assert.equal(response.status, 200, await response.text());
+  },
+};
+// After a revoke the guest can still read the board; after a cancel or removal they can't.
+const refusal = { revoke: [403, "posting_not_allowed"], cancel: [404, "event_unavailable"], remove: [404, "event_unavailable"] };
+
+for (const change of Object.keys(endPosting)) {
+  test(`a ${change} before a publish refuses it, even from a page opened earlier`, async (t) => {
+    const [owner, guest] = await Promise.all([signIn(), signIn()]);
+    const event = await createEvent(t, owner.uid);
+    await addMember(event, guest, poster);
+    assert.match(await (await open(`/events/${event.id}`, guest)).text(), /id="event-announcement-text"/);
+
+    await endPosting[change](event, owner, guest);
+    const [status, code] = refusal[change];
+    assert.equal((await publish(event.id, guest, { text: "From an old page" }, status)).code, code);
+    assert.deepEqual(await posts(event), []);
+    if (change === "revoke") {
+      const board = await readBoard(event.id, guest, 200);
+      assert.equal(board.canPublish, false);
+    } else {
+      assert.equal((await readBoard(event.id, guest, 404)).code, "event_unavailable");
+    }
+  });
+
+  test(`a publish before a ${change} stays on the board after the guest loses access`, async (t) => {
+    const [owner, guest, reader] = await Promise.all([signIn(), signIn(), signIn()]);
+    const event = await createEvent(t, owner.uid);
+    await addMember(event, guest, poster);
+    await addMember(event, reader);
+
+    const post = await publish(event.id, guest, { text: "Posted in time" }, 201);
+    await endPosting[change](event, owner, guest);
+    assert.deepEqual((await readBoard(event.id, reader, 200)).announcements, [post]);
+    assert.equal((await event.collection("announcements").doc(post.id).get()).get("authorUid"), guest.uid);
+    assert.equal((await event.collection("auditEntries").where("announcementId", "==", post.id).get()).size, 1);
+  });
+
+  test(`a publish racing a ${change} is either stored before it or refused`, async (t) => {
+    const [owner, guest] = await Promise.all([signIn(), signIn()]);
+    const event = await createEvent(t, owner.uid);
+    const guestRef = await addMember(event, guest, poster);
+
+    const [response] = await Promise.all([
+      fetch(`${appOrigin}/api/events/${event.id}/announcements`, {
+        method: "POST",
+        headers: { origin: appOrigin, cookie: guest.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ text: "Racing" }),
+      }),
+      endPosting[change](event, owner, guest),
+    ]);
+    const stored = await posts(event);
+    if (response.status === 201) {
+      assert.equal(stored.length, 1);
+      assert.equal(stored[0].authorUid, guest.uid);
+    } else {
+      const [status, code] = refusal[change];
+      assert.equal(response.status, status);
+      assert.equal((await response.json()).code, code);
+      assert.equal(stored.length, 0);
+    }
+    // Either way the change itself committed.
+    const after = (await guestRef.get()).data();
+    if (change === "revoke") assert.deepEqual(after.grants, []);
+    else assert.notEqual(after.rsvpStatus, "confirmed");
+  });
+}
