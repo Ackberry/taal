@@ -29,7 +29,7 @@ export default async function HostSongRequestsPage({ params }: PageProps<"/host/
             {list.requests.map(({ id, name, track, createdAt }) => (
               <li key={id}>
                 <p>
-                  <a href={track.url} target="_blank" rel="noreferrer">{track.name}</a>
+                  <a href={track.url} target="_blank" rel="noopener noreferrer">{track.name} (new tab)</a>
                   {track.artists.length ? ` · ${track.artists.join(", ")}` : ""}
                 </p>
                 <p className="invite-meta">

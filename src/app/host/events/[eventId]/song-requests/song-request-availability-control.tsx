@@ -24,13 +24,14 @@ export default function SongRequestAvailabilityControl(
     setError(null);
     setStatus("");
     try {
-      const response = await fetch(`/api/host/events/${eventId}/song-requests/availability`, {
+      const response = await fetch(`/api/host/events/${encodeURIComponent(eventId)}/song-requests/availability`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ open }),
       });
       if (!response.ok) {
-        setError(await response.json().catch(() => saveFailure));
+        const body = await response.json().catch(() => null);
+        setError(typeof body?.message === "string" && body.message ? body : saveFailure);
         return;
       }
       const result: SongRequestAvailability = await response.json();
@@ -55,7 +56,7 @@ export default function SongRequestAvailabilityControl(
       {error?.code === "sign_in_required" && <Link href="/">Sign in to Taal</Link>}
       <div>
         {/* aria-disabled keeps keyboard focus on the button while the change saves. */}
-        <button type="button" aria-disabled={pending} onClick={toggle}>
+        <button className="button button-secondary" type="button" aria-disabled={pending} onClick={toggle}>
           {availability.open ? "Close song requests" : "Reopen song requests"}
         </button>
       </div>
