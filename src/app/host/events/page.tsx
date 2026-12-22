@@ -101,6 +101,9 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
                   <Link href={`/host/events/${eventId}/spotify-playlist`} aria-label={`Manage Spotify playlist for ${name}`} prefetch={false}>
                     Manage Spotify playlist
                   </Link>
+                  <Link href={`/host/events/${eventId}/song-requests`} aria-label={`Manage song requests for ${name}`}>
+                    Manage song requests
+                  </Link>
                 </div>
                 <EventListingControl eventId={eventId} name={name} initialListed={listed}
                   initialFeaturedArtists={featuredArtists} />
