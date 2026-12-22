@@ -127,6 +127,30 @@ test("a relinked playable copy is accepted with or without linked_from", async (
   assert.equal((await getSpotifyTrack(credentials, id, new SpotifyAppTokens(playable.send), playable.send))?.id, id);
 });
 
+test("rate limits and server errors throw after one lookup, even with a playable copy in the body", async () => {
+  const copy = catalogTrack({ id: "1111111111111111111111" });
+  for (const status of [403, 429, 500, 502, 503, 504]) {
+    const { send, calls } = spotify(() => globalThis.Response.json(copy, { status, headers: { "retry-after": "1" } }));
+    await assert.rejects(getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send), SpotifyCatalogError, String(status));
+    assert.deepEqual(calls, { token: 1, track: 1 }, String(status));
+  }
+  const missing = spotify(() => globalThis.Response.json(copy, { status: 404 }));
+  assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(missing.send), missing.send), null);
+});
+
+test("malformed answers never become a track", async () => {
+  const relinkedId = "1111111111111111111111";
+  for (const body of [{}, [], "track", 7, true, [catalogTrack({ id: relinkedId })], { track: catalogTrack({ id: relinkedId }) },
+    ...[{ id: null }, { id: `${relinkedId}1` }, { name: " " }, { artists: null }, { artists: [null] }, { type: undefined }]
+      .map((extra) => catalogTrack({ id: relinkedId, ...extra }))]) {
+    const { send } = spotify(() => globalThis.Response.json(body));
+    assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send), null, JSON.stringify(body));
+  }
+  const cutOff = JSON.stringify(catalogTrack({ id: relinkedId })).slice(0, -5);
+  const { send } = spotify(() => new globalThis.Response(cutOff, { status: 200 }));
+  await assert.rejects(getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send), SpotifyCatalogError);
+});
+
 test("track lookups send only the app token to the Spotify API and never leak it in errors", async () => {
   const requests = [];
   const send = async (url, options) => {
