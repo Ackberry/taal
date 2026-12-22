@@ -8,6 +8,8 @@ import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance
 import { blockEventGuest, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
+import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
+import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 
 export class HostEventGuests {
   constructor(
@@ -63,7 +65,11 @@ export class HostEventGuests {
         : waitlisted.length;
       if (openSpots <= queueIndex) return "capacity_reached";
 
-      promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      // Promotion fills open spots in queue order, which includes a waitlisted target. Each promoted guest
+      // gets an email and, if they signed in by SMS, an approval text. Adding a guest who was not waitlisted
+      // is a direct confirmation and gets only the email.
+      const promoted = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      const confirmations = [...promoted];
       if (queueIndex === waitlisted.length) {
         const participant: EventParticipant = {
           uid: user.uid,
@@ -74,7 +80,10 @@ export class HostEventGuests {
           joinedAt: active ? guest.joinedAt : Timestamp.now(),
         };
         transaction.set(guestRef, participant, { merge: true });
+        confirmations.push({ ref: guestRef, participant });
       }
+      queueRsvpConfirmations(transaction, eventRef, confirmations);
+      queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       // Manual confirmations contend on the same event document as guest RSVPs and capacity changes.
       transaction.update(eventRef, { rsvpSequence: (event.rsvpSequence ?? 0) + 1 });
       return "confirmed";
@@ -102,7 +111,10 @@ export class HostEventGuests {
       if (guest.rsvpStatus === "confirmed") {
         const { confirmed, waitlisted } = await readEventAttendance(transaction, participants);
         const openSpots = (event.capacity ?? Infinity) - (confirmed.length - 1);
-        promotedCount = promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
+        const promoted = promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
+        queueRsvpConfirmations(transaction, eventRef, promoted);
+        queueWaitlistApprovalTexts(transaction, eventRef, promoted);
+        promotedCount = promoted.length;
       }
 
       blockEventGuest(transaction, guestRef, Timestamp.now());

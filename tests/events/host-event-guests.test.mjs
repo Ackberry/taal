@@ -225,6 +225,17 @@ test("concurrent removals block only this event and promote the oldest waiter on
   assert.equal((await secondRef.get()).get("rsvpStatus"), "waitlisted");
   assert.equal((await event.get()).get("capacity"), 1);
 
+  const [emails, texts] = await Promise.all([
+    db.collection("eventEmailBatches").where("eventId", "==", event.id).get(),
+    db.collection("smsDeliveries").where("eventId", "==", event.id).get(),
+  ]);
+  assert.equal(emails.size, 1);
+  assert.equal(emails.docs[0].get("kind"), "rsvp-confirmation");
+  assert.deepEqual(emails.docs[0].get("recipients").map(({ participantId }) => participantId), [firstRef.id]);
+  assert.equal(texts.size, 1);
+  assert.equal(texts.docs[0].get("kind"), "waitlist-approval");
+  assert.equal(texts.docs[0].get("recipient.participantId"), firstRef.id);
+
   assert.equal((await eventView(event, guest)).status, 404);
   assert.equal((await eventView(otherEvent, guest)).status, 200);
   assert.equal((await (await eventView(event, visitor)).json()).role, "preview");
