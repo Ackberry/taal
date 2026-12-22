@@ -36,7 +36,8 @@ function describeSavedTrack({ name, artists }: SpotifyTrack) {
 
 type SongRequestFormProps = {
   eventId: string;
-  track: SpotifyTrack;
+  /** The track ID to request: the pasted link's ID, or the chosen search result's. */
+  trackId: string;
   trackLabel: string;
   name: string;
   onNameChange: (name: string) => void;
@@ -46,7 +47,7 @@ type SongRequestFormProps = {
  * Sends the selected track with the guest's first name or nickname. The parent keys this form by track,
  * so choosing another song starts a fresh request while the name carries over.
  */
-export default function SongRequestForm({ eventId, track, trackLabel, name, onNameChange }: SongRequestFormProps) {
+export default function SongRequestForm({ eventId, trackId, trackLabel, name, onNameChange }: SongRequestFormProps) {
   const router = useRouter();
   const nameId = useId();
   const hintId = useId();
@@ -91,7 +92,7 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
       const response = await fetch(`/api/events/${encodeURIComponent(eventId)}/song-requests`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ trackId: track.id, name: checked.name }),
+        body: JSON.stringify({ trackId, name: checked.name }),
         cache: "no-store",
       });
       const body = await response.json().catch(() => null);
