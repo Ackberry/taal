@@ -29,10 +29,13 @@ export function songRequestId(participantId: string, trackId: string): string {
 }
 
 /**
- * Whether the event currently accepts new song requests. Requests are open by default. The owner's
- * manual close (`songRequestsClosedAt`) closes them until reopened. Every check of request availability
- * goes through this function, so a scheduled closing time can be added here alongside the manual close.
+ * Whether the event accepts new song requests at `now` (milliseconds since the epoch, read from the
+ * server's clock). Requests are open by default. The owner's manual close (`songRequestsClosedAt`) closes
+ * them until reopened, and a scheduled closing time (`songRequestsCloseAt`) closes them from that instant
+ * on. Every check of request availability goes through this function.
  */
-export function songRequestsOpen(event: EventRecord): boolean {
-  return !event.songRequestsClosedAt;
+export function songRequestsOpen(event: EventRecord, now: number): boolean {
+  if (event.songRequestsClosedAt) return false;
+  const closeAt = event.songRequestsCloseAt;
+  return !closeAt || now < closeAt.toMillis();
 }

@@ -116,7 +116,8 @@ export class GuestSongRequests {
       const saved = requestSnapshot.data() as SongRequestRecord | undefined;
       // A request accepted earlier stays accepted, so repeating it succeeds even after requests close.
       if (saved) return { status: "existing" as const, request: toGuestRequest(saved) };
-      if (!songRequestsOpen(event)) return { status: "song_requests_closed" as const };
+      // Server time inside the write transaction, so a page opened before the deadline can't submit after it.
+      if (!songRequestsOpen(event, Date.now())) return { status: "song_requests_closed" as const };
       const burst = checkSongRequestBurst(burstSnapshot.data() as SongRequestBurst | undefined, Date.now());
       if (burst.status === "limited") return { status: "burst_limited" as const, retryAfter: burst.retryAfter };
       if (!request) return { status: "missing" as const };

@@ -6,6 +6,7 @@ import type { SpotifyTrack } from "@/lib/spotify/track";
 import {
   looksLikeTrackLink, maxTrackLinkLength, parseSpotifyTrackLink, trackLinkProblemMessages,
 } from "@/lib/spotify/track-link";
+import SongRequestCountdown from "./song-request-countdown";
 import SongRequestForm from "./song-request-form";
 
 const maxQueryLength = 100;
@@ -46,7 +47,8 @@ function formatDuration(durationMs: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export default function TrackSearchSection({ eventId }: { eventId: string }) {
+/** `closesAt` is the scheduled closing time for song requests, or `null` without an active schedule. */
+export default function TrackSearchSection({ eventId, closesAt }: { eventId: string; closesAt: string | null }) {
   const router = useRouter();
   const inputId = useId();
   const hintId = useId();
@@ -144,6 +146,7 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
   return (
     <section aria-labelledby="event-track-search" className="track-search">
       <h2 id="event-track-search">Request a song</h2>
+      {closesAt && <SongRequestCountdown key={closesAt} closesAt={closesAt} />}
       <form className="stack" role="search" onSubmit={handleSubmit}>
         <label htmlFor={inputId}>Song title, artist, or Spotify link</label>
         <p id={hintId} className="track-search-hint">Paste a track link from Spotify’s Share menu to pick that song.</p>
