@@ -33,6 +33,7 @@ export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/e
       <nav className="invite-actions" aria-label="Event navigation">
         <Link href="/host/events">Back to host events</Link>
         <Link href={`/events/${eventId}`}>View event</Link>
+        <Link href={`/host/events/${eventId}/tracklist-sharing`}>Share the tracklist</Link>
       </nav>
       <h1>Spotify playlist</h1>
       <p className="invite-event-name">{eventName}</p>

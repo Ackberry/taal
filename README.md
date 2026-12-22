@@ -34,7 +34,7 @@ npm run dev
 
 Open `http://localhost:3000`. The emulator supplies a simulated Google sign-in and shows SMS verification codes in its terminal. With both processes running, run `npm run test:auth` to check session creation, access control, U.S.-only phone handling, and per-session sign-out.
 
-For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
+For live testing, copy `.env.example` to `.env.local` and fill in the Firebase Web app configuration. Authenticate the server with Application Default Credentials for the Firebase project or provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a private server variable. Set `TAAL_APP_ORIGIN` to the origin users actually visit. Initialize the default Firestore database in production mode and apply the server-only rules in `firestore.rules`. Give the server credentials access to Firebase Auth and Firestore. Enable Firestore TTL on `authSessions.expiresAt` to clean up expired session records, and on `songRequestBursts.expiresAt` to clean up ended song request windows. Add the deployed domain to Firebase Authentication’s authorized domains before testing Google and real SMS. [Firebase Admin setup](https://firebase.google.com/docs/admin/setup) · [Firestore TTL](https://firebase.google.com/docs/firestore/ttl) · [Firebase web phone sign-in](https://firebase.google.com/docs/auth/web/phone-auth)
 
 ### Contact email settings
 
@@ -45,6 +45,47 @@ An SMS guest without a saved contact email can also add one on the event page af
 `PATCH /api/account/contact-email` requires the app’s origin, a verified SMS session, and a JSON body containing only `{ contactEmail }`. The server trims surrounding spaces and validates the address before saving it for the account in the session. A successful response is `200 { contactEmail }` with the saved address. Taal stores this unverified address in Firestore for communications. Firebase Authentication retains the verified sign-in details used for authentication and manual guest lookup.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for malformed JSON or an invalid address, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `403 sms_sign_in_required` for a session from another provider, `415 invalid_content_type` for a non-JSON request, and `503 contact_email_unavailable` if the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:contact-email` with Next.js and the Auth and Firestore emulators running.
+
+## Continuous integration
+
+GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on pushes to `main`. A clean Ubuntu runner installs dependencies with `npm ci` on Node.js 24 and runs each check as its own job, so a failure names the check that failed.
+
+| Job | Command |
+| --- | --- |
+| Lint | `npm run lint` |
+| Type check | `npm run typecheck` |
+| Production build | `npm run build` |
+
+The checks use no secrets or live service credentials, so pull requests from forks run them too. The workflow can only read the repository, and a newer push to the same pull request cancels the older run.
+
+`.github/workflows/tests.yml` runs the automated suites on the same triggers, with each suite as its own step.
+
+| Job | What runs |
+| --- | --- |
+| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
+| Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:invites`, `test:redemption`, `test:rsvp`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`. |
+
+The runner installs Java 21 for the emulators and runs `firebase-tools` 14.27.0 through `npx`. The app job uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite runs after the services start, even when an earlier suite fails. If any step fails, the job prints the end of the emulator and Next.js logs.
+
+Coverage that CI skips or cannot reach:
+
+- The host invitation check for disabled sending is skipped because the app job runs with sending enabled. `tests/events/host-invitation-rollout.test.mjs` still covers the gate.
+- The Spotify suites simulate Spotify in the test process. The app server's own Spotify requests use the placeholder credentials and fail, which the guest search checks expect as `503 spotify_unavailable`.
+- The email worker runs only against the Brevo stub. CI deploys no functions, so recorded event emails and invitations are never delivered.
+
+### Live-only checks
+
+These need real services or the pilot deployment and are verified by hand, never in CI:
+
+- Firebase access controls, TTL, and rules on the pilot project ([#94](https://github.com/Ackberry/taal/issues/94)).
+- The pilot web service on Railway ([#95](https://github.com/Ackberry/taal/issues/95)).
+- Deploying the notification queue and Cloud Tasks ([#96](https://github.com/Ackberry/taal/issues/96)).
+- Live Brevo email delivery and quota behavior ([#97](https://github.com/Ackberry/taal/issues/97)).
+- Host activation before enabling invitations ([#98](https://github.com/Ackberry/taal/issues/98)).
+- Google sign-in and U.S. SMS sign-in on the pilot domain ([#99](https://github.com/Ackberry/taal/issues/99), [#100](https://github.com/Ackberry/taal/issues/100)).
+- Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
+- Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
 
 ## Event image storage
 
@@ -128,11 +169,25 @@ A Spotify failure still returns the saved selection. When choices cannot load, `
 
 Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 host_approval_required` or `invalid_origin`, `404 event_unavailable` for a missing event or a non-owner, and `415 invalid_content_type`. Saves and refreshes can return `409 spotify_reconnect_required` or `playlist_unavailable` and `503 spotify_unavailable` for a temporary Spotify failure or a concurrent reconnect. A refresh can return `409 tracklist_changed` if the requested link is stale, the host relinks during the refresh, or another refresh publishes first. All operations can return `503 events_unavailable` during a server failure. Responses use `Cache-Control: no-store`.
 
+### Tracklist sharing API
+
+From the Spotify playlist page, open **Share the tracklist** to reach `/host/events/{eventId}/tracklist-sharing`. The owner chooses who besides them can see the synced tracklist and the playlist link: only the owner, selected confirmed guests, or all confirmed guests. Sharing is private by default. Selected sharing excludes other confirmed guests. All-confirmed sharing includes guests confirmed later, such as waitlist promotions. Confirmed guests it is shared with see a **Tracklist** section with the playlist link on the event page. Listing previews and the event view are unchanged.
+
+`GET /api/host/events/{eventId}/tracklist-sharing` requires the event owner’s verified session. Success returns `200 { name, mode, confirmedGuests }`. `mode` is `private`, `selected`, or `confirmed`. Each confirmed guest is `{ participantId, label, selected }`, where `label` is the verified sign-in email or phone number.
+
+`PUT /api/host/events/{eventId}/tracklist-sharing` requires the event owner’s verified session, the app’s origin, and JSON `{ mode, participantIds? }`. Send unique confirmed participant IDs, at least one and up to 500, only with `selected`. Other modes omit `participantIds` or send an empty list. The change replaces the previous choice in a transaction that checks each selected guest is still confirmed and records an audit entry. Success returns `200 { mode, selectedCount }`. A selected guest stays selected for their current membership only. After cancellation or removal they lose access, and if they rejoin the owner must select them again.
+
+`GET /api/events/{eventId}/tracklist` returns `200 { playlist, tracklist }` to the owner or to a confirmed guest the tracklist is shared with. `playlist` is `{ name, url }` with the `https://open.spotify.com/playlist/{id}` link, or `null` when no playlist is linked. `tracklist` lists `{ id, name, artists }` in playlist order, or is `null` until the linked playlist has synced. Responses never include who requested a track. Membership, confirmation, and sharing are checked in the same read as the tracklist, so withdrawn sharing and lost confirmation block the next request.
+
+Errors return `{ code, message }`. All three endpoints return `401 sign_in_required` without a session and `503` (`events_unavailable` or `tracklist_unavailable`) on a server failure. The owner endpoints return `404 event_unavailable` to anyone but the owner, and `PUT` can return `400 invalid_input`, `403 invalid_origin`, `409 stale_selection` when a selected guest is no longer confirmed, and `415 invalid_content_type`. The guest endpoint returns `404 event_unavailable` for accounts without active membership, `403 confirmed_rsvp_required` for members without a confirmed RSVP, and `403 tracklist_not_shared` when the owner has not shared the tracklist with the guest. Responses use `Cache-Control: private, no-store`. The sharing choice is stored at `events/{eventId}/tracklistSharing/current`.
+
+With Next.js and both Firebase emulators running, run `npm run test:tracklist-sharing` to verify owner-only changes, selected and all-confirmed sharing, promotions, revocation, and that guests receive only track IDs, names, and artists.
+
 ### Guest track search API
 
-Confirmed guests see **Find a song** at the end of the event page. They can search by title or artist or paste a Spotify track link into the same field, choose one result, and retry after a failure. The choice stays on the page until song requests can be submitted. A new search or link lookup clears it, so a failed or unavailable link never leaves an earlier song selected. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
+Confirmed guests see **Request a song** at the end of the event page. They can search by title or artist or paste a Spotify track link into the same field, choose one result, and retry after a failure. The choice stays on the page until the guest requests it or picks another song. A new search or link lookup clears it, so a failed or unavailable link never leaves an earlier song selected. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
 
-Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An empty array means nothing matched. Each track has this shape, which pasted track links also return and song requests will reuse.
+Success returns `200 { tracks }` with up to ten tracks in Spotify's order. An empty array means nothing matched. Each track has this shape, which pasted track links and song requests also use.
 
 | Field | Value |
 | --- | --- |
@@ -158,6 +213,28 @@ Errors contain `{ code, message }`. Expect `400 invalid_input` for a missing, re
 The ID must have 22 base62 characters. Other hosts, lookalike hosts, user info, explicit ports (including default ones), encoded or non-ASCII dots in the host, `.` or `..` and extra path segments, whitespace, and albums, playlists, artists, episodes, or shows are refused. Short `spotify.link` and `spotify.app.link` links are refused too, because resolving them means following a redirect. The guest is asked to open the link and copy the `open.spotify.com` track link instead. The event page applies the same checks before sending a request.
 
 After the access checks and rate limit used by search, the server reads `GET https://api.spotify.com/v1/tracks/{id}?market=US` with Taal's app token. The U.S. market makes Spotify report whether the track is playable for Taal's U.S. guests. Success returns `200 { track }`. Errors contain `{ code, message }`. Expect `400 invalid_track_link` for a missing, repeated, or unusable link, and `404 track_unavailable` when Spotify has no catalog track for the ID or marks it unplayable in the U.S. The other errors match search: `401 sign_in_required`, `403 confirmed_rsvp_required`, `404 event_unavailable`, `429 rate_limited` with `Retry-After`, `503 spotify_unavailable`, and `503 track_search_unavailable`. Responses use `Cache-Control: no-store`.
+
+### Song request API
+
+After choosing a song, the guest enters a first name or nickname and selects **Request this song**. The name carries over when they choose another song. The page reports a new or repeated request and offers a retry for rate limits and temporary failures. Access errors refresh the page. Only the event host sees the name.
+
+`POST /api/events/{eventId}/song-requests` requires a verified session, the app’s origin, and JSON `{ trackId, name }` with no other fields. `trackId` is a Spotify track ID of 22 base62 characters. Taal reads the track details from Spotify itself, so the browser cannot supply them. The name must fit on one line and contain a letter, number, or symbol. The server normalizes it to NFC, trims it, and collapses inner spaces. After that it can have up to 40 characters, counted as Unicode code points. Control characters and invisible format characters such as bidi overrides are refused. The zero-width joiner is allowed for emoji sequences.
+
+The server also screens every name for obvious slurs, including names sent directly to the API. Screening folds the name to lowercase ASCII by applying NFKC, removing accents, and mapping common digit, symbol, and Cyrillic or Greek lookalikes. It matches a term as a whole word, with punctuation, symbols, and emoji inside a word treated both as joiners and as separators, or as spaced-out letters of at most two per word joined together. A name followed by an initial, or two ordinary words that happen to spell a term, pass. Whole-word terms allow stretched vowels and a plural ending but not doubled consonants, so surnames like that pass. Only a few long terms also match, fully stretched, anywhere in the name with every separator removed. Terms that are also common given names or nicknames are left out, since a whole-word match cannot tell them apart. The term list lives in a server-only module and is never sent to browsers. A flagged name returns `400 invalid_input` with `fields: { "name": "flagged" }` and the message “Choose a different name.” It creates no request. The event page keeps the song selected and moves focus to the name field, so the guest can send the same song with another name. Screening runs with the other input checks, before access checks, so a flagged attempt uses none of the lookup budget. It catches casual disguises, not every deliberate misspelling.
+
+The server first checks that the caller is an active, unblocked guest with a confirmed RSVP and counts the submission against the guest’s shared 30-per-minute lookup budget. It returns an existing request for the same account and track without contacting Spotify, unless Spotify relinked the track, in which case a repeat sent with the original ID is matched after the lookup. Otherwise it reads the track with the U.S. market as described for track links. It then checks membership, the confirmed RSVP, and whether the event accepts requests again in the transaction that stores the request. A page opened before the guest canceled, was removed or blocked, or before requests closed cannot submit.
+
+Each browser can create 5 new requests per event in a 10-minute window. The window starts with the browser's first counted request, and the count resets when it ends. A browser is identified by its Taal session: each sign-in gets its own session, so another browser signed in to the same account has a separate limit. Signing out and back in starts a new session. The transaction that stores a request also checks and advances the count, so simultaneous submissions cannot pass the limit. Only newly created requests count. Repeated requests for a track the account already requested, invalid or flagged input, and other refusals do not. Over the limit, the server returns `429 rate_limited` with `Retry-After` in seconds and a message that differs from the lookup budget's, and it stores nothing. A browser already at its limit is refused before the Spotify lookup, though the attempt still uses one lookup from the budget. The event page keeps the song and name, holds back sending until the wait ends so repeated clicks spend no lookups, then says the guest can try again and offers **Try again**. The counts live at `events/{eventId}/songRequestBursts/{browserKey}` as `{ count, expiresAt }`, where `browserKey` is a SHA-256 hash derived from the session record ID. Enable Firestore TTL on the `songRequestBursts` collection group's `expiresAt` field to delete ended windows.
+
+A new request returns `201 { request }`. Repeating a request for the same track returns `200 { request }` with the saved request and creates nothing, including after requests close. `request` is `{ track, name, createdAt }`, with the track shape above and an ISO timestamp. The response never contains other guests’ names.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` with `fields` such as `{ "trackId": "invalid" }` or `{ "name": "blank" | "too_long" | "invalid" | "flagged" }` for malformed JSON or invalid input, `401 sign_in_required`, `403 invalid_origin`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, `404 event_unavailable`, `404 track_unavailable`, `409 song_requests_closed`, `415 invalid_content_type`, `429 rate_limited` with `Retry-After` for the lookup budget or the per-browser limit, `503 spotify_unavailable`, and `503 song_requests_unavailable`. Responses use `Cache-Control: no-store`.
+
+Requests are stored at `events/{eventId}/songRequests/{participantId}_{trackId}`, where `participantId` is the guest's event participant ID. The ID allows one request per account and track. A guest can request several different tracks. Each record holds `uid`, `participantId`, `trackId`, the server's `track` snapshot, `name`, and `createdAt`. When Spotify relinks a track to a playable copy, Taal stores the request under the returned ID. Requests are open unless the event has `songRequestsClosedAt` set.
+
+`GET /api/host/events/{eventId}/song-requests` returns `200 { requests, truncated }` to the event owner, with up to 500 requests oldest first. `truncated` is `true` when more requests exist past the limit. Each request is `{ id, name, track, createdAt }`, where `id` is `{participantId}_{trackId}`. Only the owner receives guests’ names. Other accounts and unknown events get `404 event_unavailable`. Expect `401 sign_in_required` without a session and `503 song_requests_unavailable` on a server failure. Responses use `Cache-Control: private, no-store`.
+
+Run `npm run test:song-request-input` to check name validation, screening, input parsing, and the per-browser window without emulators. With Next.js and both emulators running, run `npm run test:song-requests` to check storage, duplicates, access rechecks, closed requests, the per-browser limit, and the owner-only list.
 
 `npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. `tests/spotify/track-link.test.mjs`, `tests/spotify/track-link-cases.test.mjs`, and `tests/spotify/track-lookup.test.mjs` cover link parsing and track lookups without emulators. `tests/spotify/guest-track-link.test.mjs` checks link access, the shared rate limit, and route errors. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
 
@@ -262,7 +339,7 @@ With Next.js and both Firebase emulators running, run `npm run test:event-schedu
 
 ## Host event capacity interface
 
-From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor uses confirmed guests’ verified sign-in emails or phone numbers to identify removal options and shows a count for the waitlist. It refreshes attendance after a conflict and keeps the requested limit for review.
+From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor shows confirmed and waitlisted counts and offers confirmed guests as removal options when lowering capacity. It refreshes attendance after a conflict and keeps the requested limit for review.
 
 `PATCH /api/host/events/{eventId}/capacity` requires the event owner’s verified session, the app’s origin, and a JSON body with `capacity` and optional `removeParticipantIds`. Set `capacity` to a positive safe integer or `null` for unlimited. Send unique confirmed participant IDs only when the confirmed count exceeds the new limit.
 
@@ -346,11 +423,23 @@ Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_req
 
 With Next.js and both emulators running, run `npm run test:host-guests` to check account eligibility, event access, and capacity.
 
+## Host guest removal
+
+On **Guests and capacity**, the **Guest roster** shows active guests with their RSVP status. Select **Remove** and confirm to end a guest’s membership and block them from this event. The capacity stays the same. If a confirmed place opens, the longest-waiting guest is confirmed.
+
+`DELETE /api/host/events/{eventId}/guests/{participantId}` requires the event owner’s verified session and the app’s origin. Use the participant ID from the roster. The request takes no body.
+
+Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
+
+With Next.js and both Firebase emulators running, run `npm run test:host-guests` to verify event-scoped blocking and waitlist promotions.
+
 ## Event emails
 
 A successful change to event details, schedule, event photo, or reference images records the confirmed audience and changed field labels in the same Firestore transaction. The Firebase worker resolves eligible recipients through Firebase Auth, checks their current access and contact address before delivery, and uses the ordinary event URL. Unchanged or rejected edits and host-only settings do not create email records.
 
-Each transition to a confirmed RSVP records an RSVP confirmation email in the same transaction. This covers a direct confirmation, a host’s manual addition, and a waitlist promotion after a cancellation, a manual addition, or a capacity change. The email names the event, says the RSVP is confirmed, and links to the ordinary event URL. Repeat RSVP submissions and repeat manual additions for a guest who is already confirmed record nothing. Confirmation batches use generated IDs, so recording one never collides with an earlier record. The transaction prevents duplicates: Firestore discards writes from failed or retried attempts, and a guest who is already confirmed returns before any write. A guest who cancels and later rejoins gets a new confirmation when confirmed again.
+Each transition to a confirmed RSVP records an RSVP confirmation email in the same transaction. This covers a direct confirmation, a host’s manual addition, and a waitlist promotion after a cancellation, a host’s guest removal or manual addition, or a capacity change. The email names the event, says the RSVP is confirmed, and links to the ordinary event URL. Repeat RSVP submissions and repeat manual additions for a guest who is already confirmed record nothing. Confirmation batches use generated IDs, so recording one never collides with an earlier record. The transaction prevents duplicates: Firestore discards writes from failed or retried attempts, and a guest who is already confirmed returns before any write. A guest who cancels and later rejoins gets a new confirmation when confirmed again.
 
 Both kinds are stored in `eventEmailBatches` as `{ kind, eventId, recipients, state: "pending", createdAt }`, where `kind` is `event-update` or `rsvp-confirmation`, and each recipient is `{ participantId, uid, joinedAt }`. Event updates add `labels`. The worker treats batches without a `kind` as event updates. A batch with a `kind` the worker doesn't recognize is marked `unsupported` with reason `unknown_kind` and logged as `email_batch_unsupported`, so it can't hold later batches. After deploying a worker that supports it, set its `state` back to `pending` to deliver it. Each batch expands into one `emailDeliveries` record per recipient with ID `{batchId}-{participantId}`. Before sending, the worker skips recipients who are no longer confirmed or whose membership changed since the batch was recorded.
 
@@ -364,7 +453,7 @@ Run the app and Firebase emulators to exercise the outbox with `node --test test
 
 ## Waitlist approval texts
 
-Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
+Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation, a host’s guest removal, or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
 
 Texts are stored in `smsDeliveries` with generated IDs as `{ kind: "waitlist-approval", eventId, recipient: { participantId, uid, joinedAt }, state: "queued", createdAt }`. Records never store a phone number. The worker claims each text in a transaction that skips guests who are no longer confirmed or whose membership changed, with reason `ineligible`. It then looks up the account in Firebase Auth. It sends only to accounts that signed in with a verified U.S. phone number, using the same U.S. validation as the app. Google-only accounts and other numbers are `skipped` with `no_phone`. The text reads `Taal: You're off the waitlist for {event name}. Your RSVP is confirmed. {ordinary event URL}` and contains no invite link or private details. The event name is trimmed to one line of at most 60 characters, and content outside printable ASCII is sent with Unicode enabled.
 

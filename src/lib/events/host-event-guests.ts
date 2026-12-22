@@ -5,7 +5,7 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
-import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
+import { blockEventGuest, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
@@ -87,6 +87,38 @@ export class HostEventGuests {
       // Manual confirmations contend on the same event document as guest RSVPs and capacity changes.
       transaction.update(eventRef, { rsvpSequence: (event.rsvpSequence ?? 0) + 1 });
       return "confirmed";
+    });
+  }
+
+  async remove(eventId: string, ownerUid: string, participantId: string) {
+    if (!isEventId(eventId)) return "event_unavailable";
+    const eventRef = this.db.collection("events").doc(eventId);
+    const participants = eventRef.collection("participants");
+    const guestRef = participants.doc(participantId);
+
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
+      const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
+      const event = eventSnapshot.data() as EventRecord | undefined;
+      const guest = guestSnapshot.data() as EventParticipant | undefined;
+      if (event?.ownerUid !== ownerUid) return "event_unavailable";
+      if (!guest || guest.uid === ownerUid) return "guest_unavailable";
+      if (guest.membershipStatus === "removed" && guest.blockedAt) {
+        return { removed: false, promotedCount: 0 };
+      }
+      if (!isActiveEventGuest(guest)) return "guest_unavailable";
+
+      let promotedCount = 0;
+      if (guest.rsvpStatus === "confirmed") {
+        const { confirmed, waitlisted } = await readEventAttendance(transaction, participants);
+        const openSpots = (event.capacity ?? Infinity) - (confirmed.length - 1);
+        const promoted = promoteWaitlistedGuests(transaction, waitlisted, Math.min(1, openSpots));
+        queueRsvpConfirmations(transaction, eventRef, promoted);
+        queueWaitlistApprovalTexts(transaction, eventRef, promoted);
+        promotedCount = promoted.length;
+      }
+
+      blockEventGuest(transaction, guestRef, Timestamp.now());
+      return { removed: true, promotedCount };
     });
   }
 }
