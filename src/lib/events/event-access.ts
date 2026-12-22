@@ -19,8 +19,8 @@ type MemberEventView = { name: string; photo?: EventImageSummary } & (
     rsvpStatus: "confirmed";
     details: EventDetails;
     songRequestsOpen: boolean;
-    /** The scheduled closing time while requests are open, or `null` without an active schedule. */
-    songRequestsClosesAt: string | null;
+    /** The scheduled closing time while requests are open. Omitted without an active schedule. */
+    songRequestsClosesAt?: string;
   }
   | { role: "guest"; rsvpStatus: "none" | "waitlisted" }
 );
@@ -55,7 +55,7 @@ function memberEventView(event: EventRecord, guest: EventParticipant | undefined
         rsvpStatus: "confirmed",
         details: eventDetails(event),
         songRequestsOpen: open,
-        songRequestsClosesAt: open ? closesAt : null,
+        ...(open && closesAt && { songRequestsClosesAt: closesAt }),
       };
     }
     case "none":
