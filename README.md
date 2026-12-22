@@ -64,7 +64,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 | --- | --- |
 | Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
-| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:invites`, `test:redemption`, `test:rsvp`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:song-request-closure`. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:rsvp`, `test:guest-permissions`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:song-request-closure`. |
 
 The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
 
@@ -242,15 +242,24 @@ Run `npm run test:song-request-input` to check name validation, screening, input
 
 ### Closing song requests
 
-Requests start open. The event owner opens **Manage song requests** from the host events page to close or reopen them. The page at `/host/events/{eventId}/song-requests` shows whether requests are open, a **Close song requests** or **Reopen song requests** button, and the requests already made. Requests stay listed while closed. The button stays focusable while a change saves and announces the result. Other accounts get a 404.
+Requests start open. The event owner opens **Manage song requests** from the host events page to close or reopen them, or to set a closing time. The page at `/host/events/{eventId}/song-requests` says whether requests are open. While closed, it says whether the owner closed them or the closing time passed, and when. While a closing time is ahead and requests are open, it shows a countdown. It has a **Close song requests** or **Reopen song requests** button and a **Close requests at** date and time field in the owner’s time zone, with **Save closing time** and **Remove closing time**. The requests already made stay listed while closed. The buttons stay focusable while a change saves, and the result is announced. Other accounts get a 404.
 
-`PUT /api/host/events/{eventId}/song-requests/availability` requires a verified session, the app’s origin, and JSON `{ open }` with a boolean and no other fields. Only the event owner can change it. Success returns `200 { open, closedAt }`, where `closedAt` is the ISO time requests were closed, or `null` while open. Closing stores `songRequestsClosedAt` on the event and records an `event_song_requests_closed` audit entry. Closing again keeps the first close time. Reopening clears the field and records `event_song_requests_reopened`. A request that changes nothing records no audit entry. Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for other accounts and unknown events, `415 invalid_content_type`, and `503 song_requests_unavailable`. Responses use `Cache-Control: private, no-store`.
+`PUT /api/host/events/{eventId}/song-requests/availability` requires a verified session, the app’s origin, and JSON with exactly one field. Only the event owner can change it.
 
-`songRequestsOpen(event)` in `src/lib/events/song-request-record.ts` is the one check for whether requests are open. The owner’s manual close lives in its own field, so a scheduled closing time can be stored separately and added to that check later.
+| Body | Effect |
+| --- | --- |
+| `{ "open": false }` | Closes requests now. Stores `songRequestsClosedAt` and records `event_song_requests_closed`. Closing while already closed keeps the first close time. |
+| `{ "open": true }` | Reopens requests. Clears `songRequestsClosedAt`, and clears a closing time that has already passed so it can't close requests again. A closing time still ahead stays. Records `event_song_requests_reopened` when requests were closed. |
+| `{ "closesAt": "2031-04-13T16:47:00.000Z" }` | Schedules the close. Send a UTC ISO time with milliseconds, after the server’s current time and at most 366 days ahead. It replaces any earlier closing time, stores `songRequestsCloseAt`, and records `event_song_requests_close_scheduled` with `closesAt`. A manual close stays in place. If an earlier closing time had already closed requests, this reopens them until the new time. |
+| `{ "closesAt": null }` | Removes the closing time. If that time had already closed requests, this reopens them. Records `event_song_requests_close_cleared`. |
 
-A confirmed guest’s event view includes `songRequestsOpen`. While requests are closed, the event page shows “Song requests are closed.” in place of song search. A page opened before the close gets `409 song_requests_closed` on submit and refreshes to show the closed state. A submission after closure creates no request and does not contact Spotify. It still counts against the guest’s lookup budget, since that check comes first. Reopening lets confirmed guests request songs again.
+Success returns `200 { open, closedAt, closedBy, closesAt }`. While closed, `closedAt` is when requests closed and `closedBy` is `owner` or `schedule`; both are `null` while open. `closesAt` is a closing time still ahead, or `null`. A request that changes nothing records no audit entry. Errors contain `{ code, message }`. Expect `400 invalid_input` for a malformed body, `400 invalid_closing_time` for a time that has passed or is too far ahead, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for other accounts and unknown events, `415 invalid_content_type`, and `503 song_requests_unavailable`. Responses use `Cache-Control: private, no-store`.
 
-With Next.js and both emulators running, run `npm run test:song-request-closure` to check owner-only closing and reopening, refused submissions, the owner list while closed, and the guest and owner pages.
+`songRequestsOpen(event, now)` in `src/lib/events/song-request-record.ts` is the one check for whether requests are open. Requests are closed while `songRequestsClosedAt` is set, or once `now` reaches `songRequestsCloseAt`. Callers pass the server’s current time. Guest submissions check it again inside the transaction that stores a request.
+
+A confirmed guest’s event view includes `songRequestsOpen`. While requests are open with a closing time ahead, it also includes `songRequestsClosesAt` as an ISO time. The field is omitted otherwise. The event page then shows “Song requests close in…” with the local closing time above song search. The text updates about once a minute and isn’t a live region, so screen readers don’t announce each change. At the closing time the page shows “Checking whether song requests have closed…” and refreshes until the server reports the close, since a guest’s clock can run ahead. While requests are closed, the event page shows “Song requests are closed.” in place of song search. A page opened before the close gets `409 song_requests_closed` on submit and refreshes to show the closed state. A submission after closure creates no request and does not contact Spotify. It still counts against the guest’s lookup budget, since that check comes first. Reopening lets confirmed guests request songs again.
+
+With Next.js and both emulators running, run `npm run test:song-request-closure` to check owner-only closing, reopening, and scheduling, refused submissions before and after a closing time, the owner list while closed, and the guest and owner pages and countdown.
 
 `npm run test:spotify` includes `tests/spotify/track-search.test.mjs` and `tests/spotify/track-search-cases.test.mjs`, which simulate Spotify's token and search endpoints, and `tests/spotify/guest-track-search.test.mjs`, which checks access, rate limits, and route errors. `tests/spotify/track-link.test.mjs`, `tests/spotify/track-link-cases.test.mjs`, and `tests/spotify/track-lookup.test.mjs` cover link parsing and track lookups without emulators. `tests/spotify/guest-track-link.test.mjs` checks link access, the shared rate limit, and route errors. Run the suite with the Auth and Firestore emulators and Next.js running, as described above. The route checks pass without real Spotify credentials because a confirmed guest's search then returns `503 spotify_unavailable`.
 
@@ -353,13 +362,25 @@ Errors return `{ code, message }` with an optional `fields.startAt` message. Exp
 
 With Next.js and both Firebase emulators running, run `npm run test:event-schedule` to verify scheduling and invite expiration behavior.
 
+## Guest event editing
+
+A confirmed guest the owner granted **Edit event details** can use the same detail, schedule, and image editors as the owner: `PATCH /api/host/events/{eventId}/details`, `PATCH /api/host/events/{eventId}/schedule`, and `POST` and `DELETE /api/host/events/{eventId}/media`. Requests, validation, responses, and errors are the same as for the owner. Each saved change records an `event_details_updated` audit entry with the guest’s account as `actorUid` and queues the same attendee update emails. A rescheduled start also moves live default-expiration invite links, as it does for the owner.
+
+`readEventEditor` in `src/lib/events/event-editor-access.ts` is the one check for these editors. It allows the owner, or a guest holding the grant with an active, unblocked membership and a confirmed RSVP. Each write repeats it inside the transaction that saves the change, so revoking the grant, canceling, or removal blocks the next write, including one sent from an editor that was already open. An image upload is also checked before the file is read and stored. Anyone else gets the owner editors’ `404` response.
+
+On the event page, such a guest sees **Edit event details**, **Edit date and time**, and **Manage event images** links to the editor pages at `/host/events/{eventId}/details`, `/schedule`, and `/media`. Those pages hide links to owner controls. `GET /api/events/{eventId}` includes `canEditDetails: true` for a confirmed guest with the grant and omits it otherwise.
+
+The grant gives no access to owner controls. Capacity, guests and permissions, listing and featured artists, invites, blocks, song requests, tracklist sharing, and the Spotify playlist keep checking event ownership, and their pages return 404 to editors.
+
+With Next.js and the Auth, Firestore, and Storage emulators running, run `npm run test:guest-event-editing` to check editing as a guest, refused writes after revocation, cancellation, or removal, and refused owner controls.
+
 ## Host event capacity interface
 
 From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capacity`. The owner-only editor shows confirmed and waitlisted counts and offers confirmed guests as removal options when lowering capacity. It refreshes attendance after a conflict and keeps the requested limit for review.
 
 `PATCH /api/host/events/{eventId}/capacity` requires the event owner’s verified session, the app’s origin, and a JSON body with `capacity` and optional `removeParticipantIds`. Set `capacity` to a positive safe integer or `null` for unlimited. Send unique confirmed participant IDs only when the confirmed count exceeds the new limit.
 
-Success returns `200` with `{ capacity, promotedCount, removedCount }`. The limit, selected removals, event blocks, and waitlist promotions commit together. Promotions fill open spots in waitlist order, including when the limit is cleared.
+Success returns `200` with `{ capacity, promotedCount, removedCount }`. The limit, selected removals, event blocks, cleared permission grants, and waitlist promotions commit together. Promotions fill open spots in waitlist order, including when the limit is cleared.
 
 Errors return `{ code, message }`. Expect `400` for invalid input, `401` for a missing or invalid session, `403` for the wrong origin, `404` for a missing event or non-owner, `415` for a non-JSON request, and `503` when editing is unavailable. A `409` with `stale_selection` or `insufficient_selection` includes `requiredRemovals` from the current confirmed count. Reload attendance before retrying a conflict. Responses use `Cache-Control: no-store`.
 
@@ -413,7 +434,7 @@ The browser entry point is `GET /invite/{slug}-{token}`. It checks availability 
 
 `GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. Eligible verified accounts without active membership see a locked preview for listed events. A verified account without access receives the default 404. Opening the event URL does not create membership.
 
-`GET /api/events/{eventId}` requires a verified session. Active guests receive `{ name, role: "guest", rsvpStatus }`, with RSVP status `none`, `waitlisted`, or `confirmed`. Confirmed guests also receive `details` with `startAt` and the optional fields listed under the host event details interface, and `songRequestsOpen`, which is `false` while the owner has closed song requests. The event owner receives `{ name, role: "host", details }` with the same details shape. The start time is an ISO timestamp or null for TBA. Unset optional fields are omitted from the API response. The page displays TBA when `location` is unset. Both the page and endpoint use the current membership and RSVP status to determine which fields to return.
+`GET /api/events/{eventId}` requires a verified session. Active guests receive `{ name, role: "guest", rsvpStatus }`, with RSVP status `none`, `waitlisted`, or `confirmed`. Confirmed guests also receive `details` with `startAt` and the optional fields listed under the host event details interface, and `songRequestsOpen`, which is `false` while song requests are closed. While requests are open with a closing time ahead, they also receive `songRequestsClosesAt`. The event owner receives `{ name, role: "host", details }` with the same details shape. The start time is an ISO timestamp or null for TBA. Unset optional fields are omitted from the API response. The page displays TBA when `location` is unset. Both the page and endpoint use the current membership and RSVP status to determine which fields to return.
 
 Eligible verified nonmembers receive `{ role: "preview", eventId, name, banner?, hostDisplayName?, hostProfileId?, featuredArtists? }` from the shared listing projection. The banner summary uses the existing event image endpoint, which checks listing visibility again on each request. Hidden events and active event blocks return `404` to viewers ineligible for the preview. The preview contains no RSVP status, exact start, venue, reference images, full tracklist, or Spotify playlist link.
 
@@ -423,7 +444,7 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 `POST /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. The server uses the event ID and the signed-in account’s membership to decide the outcome. A successful response returns `200` and `{ rsvpStatus }` with `confirmed` or `waitlisted`. Repeat submissions return the guest’s current saved status. Fetch the event view for details available to that guest.
 
-`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP and ends their membership. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
+`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP, ends their membership, and clears their permission grants. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
@@ -457,7 +478,7 @@ On **Guests and capacity**, the **Guest roster** shows active guests with their 
 
 `DELETE /api/host/events/{eventId}/guests/{participantId}` requires the event owner’s verified session and the app’s origin. Use the participant ID from the roster. The request takes no body.
 
-Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
+Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP and permission grants, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
 
@@ -474,11 +495,11 @@ In the **Guest roster** on **Guests and capacity**, choose **Edit permissions** 
 | `GET` | None. | `200` and `{ participantId, grants }`. |
 | `PUT` | The app’s origin and JSON `{ grants }`, the complete set the guest should hold. Send unique grant names, or `[]` to remove all grants. | `200` and the saved `{ participantId, grants }`. |
 
-Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change. A guest who rejoins after their membership ended, through an invite or the owner’s confirmation, starts with no grants.
+Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change. Both grants are deleted in the same transaction that ends a guest’s attendance, whether they cancel, the owner removes them, or a capacity change removes them. A save that arrives afterwards returns `409 stale_selection`. Announcements and audit entries stay. A guest who rejoins, through an invite or the owner’s confirmation, starts with no grants, even if their record still held grants saved before attendance changes cleared them.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `415 invalid_content_type`, and `503 events_unavailable`. `GET` returns `404 guest_unavailable` when the participant has no confirmed RSVP. `PUT` returns `409 stale_selection` when the guest has lost confirmation. Reload the guest list before retrying. Responses use `Cache-Control: no-store`.
 
-With Next.js and both emulators running, run `npm run test:guest-permissions` to check owner access, stale selections, combined changes, and concurrent cancellations.
+With Next.js and both emulators running, run `npm run test:guest-permissions` to check owner access, stale selections, combined changes, and grants ending with attendance.
 
 ## Event emails
 

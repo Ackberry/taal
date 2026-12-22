@@ -11,17 +11,17 @@ export default async function EditEventDetailsPage({ params }: PageProps<"/host/
   if (!session) redirect("/");
 
   const { eventId } = await params;
-  const details = await new HostEventDetails().read(eventId, session.uid);
-  if (!details) notFound();
+  const editable = await new HostEventDetails().read(eventId, session.uid);
+  if (!editable) notFound();
 
   return (
     <main className="page invite-page host-events-page">
       <nav className="invite-actions" aria-label="Event navigation">
-        <Link href="/host/events">Back to host events</Link>
+        {editable.role === "owner" && <Link href="/host/events">Back to host events</Link>}
         <Link href={`/events/${eventId}`}>View event</Link>
       </nav>
       <h1>Edit event details</h1>
-      <EditEventDetailsForm eventId={eventId} initialDetails={details} />
+      <EditEventDetailsForm eventId={eventId} initialDetails={editable.details} />
     </main>
   );
 }
