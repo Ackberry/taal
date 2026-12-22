@@ -73,6 +73,12 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
       next = { status: "failed", message: unavailableMessage, field: null, canRetry: true };
     }
     setRequest(next);
+    if (next.status === "failed" && next.field === "name") {
+      // The server refused the name, for example after screening. The song stays selected, so the
+      // guest can change the name and send the same request again.
+      nameRef.current?.focus();
+      nameRef.current?.select();
+    }
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {

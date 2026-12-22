@@ -7,6 +7,7 @@ import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { GuestTrackSearch } from "../../src/lib/events/guest-track-search.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
+import { screenedTerms } from "../../src/lib/events/requester-name-screening.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
@@ -444,4 +445,89 @@ test("only the signed-in owner can read the request list", async (t) => {
   }
   assert.equal((await list(null)).status, 401);
   assert.equal((await list(host, "Bad_ID")).status, 404);
+});
+
+// Screened names are built from the list so these tests never spell a term out.
+const screenedName = screenedTerms[0].term;
+const disguisedNames = [
+  screenedName.toUpperCase(),
+  `DJ ${Array.from(screenedName).join(".")}`,
+  Array.from(screenedName, (char) => ({ a: "4", e: "3", i: "1", o: "0" })[char] ?? char).join(""),
+];
+
+test("a flagged name is refused before Spotify, and a corrected name requests the same track", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await addMember(event, uid);
+  const { lookups, requests } = spotify();
+
+  for (const name of [screenedName, ...disguisedNames]) {
+    assert.deepEqual(parseSongRequestInput({ trackId, name }), { fields: { name: "flagged" } });
+  }
+  const corrected = await requests.submit(event.id, uid, input({ trackId, name: "Sam" }));
+  assert.equal(corrected.status, "created");
+  assert.equal(corrected.request.name, "Sam");
+  assert.equal(await requestCount(event), 1);
+  assert.equal((await requestDoc(event, uid, trackId).get()).get("name"), "Sam");
+  assert.deepEqual(lookups, [trackId]);
+});
+
+test("the request route refuses flagged names without counting, storing, or echoing them", async (t) => {
+  const [host, guest, waitlisted, outsider] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  await addMember(event, waitlisted.uid, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+
+  const expectFlagged = async (response, name) => {
+    const text = await response.text();
+    assert.equal(response.status, 400, text);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(JSON.parse(text), {
+      code: "invalid_input", message: "Choose a different name.", fields: { name: "flagged" },
+    });
+    assert.equal(text.toLowerCase().includes(screenedName), false);
+    assert.equal(text.includes(name), false);
+  };
+  for (const name of [screenedName, ...disguisedNames]) {
+    await expectFlagged(await post(event.id, guest, { trackId, name }), name);
+  }
+  // Screening is part of input validation, so it answers before the event or the account is checked.
+  for (const [eventId, account] of [[event.id, waitlisted], [event.id, outsider], [event.id, host],
+    [`test-${randomUUID()}`, guest]]) {
+    await expectFlagged(await post(eventId, account, { trackId, name: screenedName }), screenedName);
+  }
+  // Within the length limit a flagged name is flagged; past it, the length problem is reported.
+  const padded = `${screenedName} ${"x".repeat(39 - screenedName.length)}`;
+  assert.equal([...padded].length, 40);
+  await expectFlagged(await post(event.id, guest, { trackId, name: padded }), padded);
+  const long = await expectJson(await post(event.id, guest, { trackId, name: `${padded}x` }), 400, "invalid_input");
+  assert.deepEqual(long.fields, { name: "too_long" });
+
+  for (const account of [guest, waitlisted, outsider, host]) {
+    assert.equal((await attempts(event, account.uid).get()).exists, false);
+  }
+  assert.equal(await requestCount(event), 0);
+
+  // The corrected name passes screening and reaches the Spotify lookup.
+  await expectJson(await post(event.id, guest, { trackId, name: "Sam" }), 503, "spotify_unavailable");
+});
+
+test("a flagged name is refused even when the account already requested the track", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  const track = { id: trackId, name: "Song", artists: ["Artist"], album: null, imageUrl: null, durationMs: null,
+    url: `https://open.spotify.com/track/${trackId}` };
+  const saved = requestDoc(event, guest.uid, trackId);
+  await saved.create({
+    uid: guest.uid, participantId: eventAccountKey(guest.uid), trackId, track, name: "Original",
+    createdAt: Timestamp.fromDate(new Date("2031-01-02T03:04:05.000Z")),
+  });
+  const before = (await saved.get()).data();
+
+  const refused = await expectJson(await post(event.id, guest, { trackId, name: screenedName }), 400, "invalid_input");
+  assert.deepEqual(refused.fields, { name: "flagged" });
+  assert.deepEqual((await saved.get()).data(), before);
+  assert.equal((await expectJson(await post(event.id, guest, { trackId, name: "Sam" }), 200)).request.name, "Original");
+  assert.equal(await requestCount(event), 1);
 });
