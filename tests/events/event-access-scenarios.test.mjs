@@ -90,9 +90,11 @@ async function reach(viewer) {
   ]);
   const [homeHtml, profileHtml, pageHtml, apiText] = await Promise.all([home.text(), profile.text(), page.text(), api.text()]);
   const listed = (html) => html.includes(`href="${eventPath}"`);
+  // Other suites may have listings of their own, so read the marker from this event's card only.
+  const locked = (html) => html.split("<li").some((card) => card.includes(`href="${eventPath}"`) && card.includes("Locked · Invitation required"));
   return {
-    homeStatus: home.status, homeListed: listed(homeHtml), homeHtml,
-    profileStatus: profile.status, profileListed: listed(profileHtml), profileHtml,
+    homeStatus: home.status, homeListed: listed(homeHtml), homeLocked: locked(homeHtml), homeHtml,
+    profileStatus: profile.status, profileListed: listed(profileHtml), profileLocked: locked(profileHtml), profileHtml,
     pageStatus: page.status, pageHtml,
     apiStatus: api.status, api: api.status === 200 ? JSON.parse(apiText) : null, apiText,
     bannerStatus: banner.status, referenceStatus: reference.status,
@@ -176,17 +178,20 @@ test("access while listed: signed-out, verified non-member, member, and blocked 
 
   const outsider = await reach(s.outsider);
   assert.deepEqual([outsider.homeListed, outsider.profileListed], [true, true]);
+  assert.deepEqual([outsider.homeLocked, outsider.profileLocked], [true, true]);
   assert.equal(outsider.pageStatus, 200);
   assert.match(outsider.pageHtml, /This event is locked/);
   assert.equal(outsider.api.role, "preview");
   assert.equal(outsider.api.banner.id, s.photo.id);
   assert.deepEqual([outsider.bannerStatus, outsider.referenceStatus], [200, 404]);
-  for (const text of [outsider.pageHtml, outsider.apiText, outsider.homeHtml]) {
+  for (const text of [outsider.pageHtml, outsider.apiText, outsider.homeHtml, outsider.profileHtml]) {
     assert.ok(!text.includes(privateVenue) && !text.includes(s.reference.id), "preview exposed private details");
   }
 
   const member = await reach(s.member);
   assert.deepEqual([member.homeListed, member.profileListed, member.pageStatus], [true, true, 200]);
+  assert.deepEqual([member.homeLocked, member.profileLocked], [false, false]);
+  assert.ok(member.pageHtml.includes(privateVenue), "a confirmed member sees the full event page");
   assert.deepEqual([member.api.role, member.api.rsvpStatus, member.api.details.location], ["guest", "confirmed", privateVenue]);
   assert.deepEqual([member.bannerStatus, member.referenceStatus], [200, 200]);
 
@@ -230,6 +235,11 @@ test("access while hidden: no preview or listings for non-members, members keep 
   s.lateGuest = s.outsider;
   const joined = await reach(s.lateGuest);
   assert.deepEqual([joined.pageStatus, joined.api.role, joined.api.rsvpStatus, joined.bannerStatus], [200, "guest", "none", 200]);
+  // Membership without a confirmed RSVP gives no exact details or reference images.
+  assert.equal(joined.referenceStatus, 404);
+  for (const text of [joined.pageHtml, joined.apiText]) {
+    assert.ok(!text.includes(privateVenue) && !text.includes(s.reference.id), "unconfirmed member saw private details");
+  }
 });
 
 test("redeeming again gives one membership and leaves the active RSVP unchanged", async () => {
@@ -314,7 +324,9 @@ test("a link that expires during sign-in fails at redemption", async () => {
 test("the blocked account still can't redeem a newly created live link", async () => {
   s.links.latest = await json(await createLink("party-latest"), 201);
   assert.equal((await redeem(s.links.latest, s.blocked)).status, 404);
-  assert.equal((await membership(s.blocked)).membershipStatus, "removed");
+  const record = await membership(s.blocked);
+  assert.equal(record.membershipStatus, "removed");
+  assert.ok(record.blockedAt);
   const view = await reach(s.blocked);
   assert.deepEqual([view.pageStatus, view.apiStatus, view.profileStatus], [404, 404, 200]);
 });
