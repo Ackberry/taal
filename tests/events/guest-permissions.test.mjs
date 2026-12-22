@@ -213,7 +213,7 @@ test("a grant save ordered after the guest cancels is rejected", async () => {
 
   await expectResponse(await savePermissions(event, guestRef.id, owner, { grants: ["postAnnouncements"] }), 409,
     { code: "stale_selection" });
-  assert.deepEqual((await guestRef.get()).get("grants") ?? [], saved ? ["editDetails"] : []);
+  assertNoGrants((await guestRef.get()).data());
 });
 
 test("a guest who rejoins through an invite starts with standard access", async () => {
@@ -353,14 +353,12 @@ test("a save racing a capacity removal leaves a removed guest who cannot use gra
   assert.equal(participant.membershipStatus, "removed");
   assert.ok(participant.blockedAt instanceof Timestamp);
   if (save.status === 200) {
-    assert.deepEqual(participant.grants, allGrants.grants);
     assert.equal((await auditEntries(event)).length, 1);
   } else {
     await expectResponse(save, 409, { code: "stale_selection" });
-    assert.equal(participant.grants, undefined);
     assert.equal((await auditEntries(event)).length, 0);
   }
-  for (const grant of allGrants.grants) assert.equal(hasEventGrant(participant, grant), false);
+  assertNoGrants(participant);
   await expectResponse(await readPermissions(event, guestRef.id, owner), 404, { code: "guest_unavailable" });
 });
 
@@ -424,7 +422,7 @@ test("an SMS guest who rejoins by invite or owner confirmation starts with stand
     const guestRef = await addMember(event, guest);
     await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
     assert.equal((await rsvp(event, guest, "DELETE")).status, 204);
-    assert.deepEqual((await guestRef.get()).get("grants"), allGrants.grants, "a canceled membership keeps its stored grants");
+    assertNoGrants((await guestRef.get()).data());
 
     if (rejoin === "invite") {
       assert.equal((await redeem(await createInvite(event), guest)).status, 200);
@@ -466,7 +464,7 @@ test("a guest removed from the roster can't use grants, and returns with standar
   assert.equal(removal.status, 200, await removal.clone().text());
   const removed = (await guestRef.get()).data();
   assert.equal(removed.membershipStatus, "removed");
-  for (const grant of allGrants.grants) assert.equal(hasEventGrant(removed, grant), false);
+  assertNoGrants(removed);
   await expectResponse(await readPermissions(event, guestRef.id, owner), 404, { code: "guest_unavailable" });
   await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 409, { code: "stale_selection" });
   assert.equal((await redeem(invite, guest)).status, 404);
@@ -497,3 +495,82 @@ test("one roster row offers both permission editing and removal for each confirm
   assert.doesNotMatch(row(waiting), /Edit permissions/);
   assert.match(row(waiting), /Remove /);
 });
+
+// Every request that ends a confirmed guest's attendance.
+const endings = [
+  { name: "cancellation", status: 204, end: (event, owner, guest) => rsvp(event, guest, "DELETE") },
+  {
+    name: "host removal",
+    status: 200,
+    end: (event, owner, guest) => guestRequest(`/api/host/events/${event.id}/guests/${participantKey(guest)}`, owner, { method: "DELETE" }),
+  },
+  {
+    name: "capacity removal",
+    status: 200,
+    end: (event, owner, guest) => guestRequest(`/api/host/events/${event.id}/capacity`, owner, {
+      method: "PATCH", body: { capacity: 1, removeParticipantIds: [participantKey(guest)] },
+    }),
+  },
+];
+
+// Stands in for a delegated action: it checks the grant in the same transaction as the write it allows.
+function actWithGrant(event, guestRef, grant) {
+  return db.runTransaction(async (transaction) => {
+    if (!hasEventGrant((await transaction.get(guestRef)).data(), grant)) return false;
+    transaction.create(event.collection("delegatedActions").doc(), { grant });
+    return true;
+  });
+}
+
+for (const { name, status, end } of endings) {
+  test(`${name} deletes both grants and keeps announcements, event edits, and audit history`, async () => {
+    const [owner, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+    const event = await createEvent(owner, 2);
+    const [guestRef, otherRef] = await Promise.all([addMember(event, guest), addMember(event, other)]);
+    for (const { id } of [guestRef, otherRef]) {
+      await expectResponse(await savePermissions(event, id, owner, allGrants), 200, { participantId: id, ...allGrants });
+    }
+    await event.update({ name: "Name saved by the guest" });
+    await event.collection("announcements").doc("guest-post").create({
+      text: "Posted by the guest", authorUid: guest.uid, publishedAt: Timestamp.now(),
+    });
+    await event.collection("auditEntries").doc("guest-post").create({
+      action: "event_announcement_published", actorUid: guest.uid, announcementId: "guest-post", createdAt: Timestamp.now(),
+    });
+    const announcements = async () => (await event.collection("announcements").get()).docs.map((doc) => doc.data());
+    const before = { announcements: await announcements(), audit: await auditEntries(event) };
+    for (const grant of allGrants.grants) assert.equal(await actWithGrant(event, guestRef, grant), true);
+
+    const ended = await end(event, owner, guest);
+    assert.equal(ended.status, status, await ended.clone().text());
+
+    assertNoGrants((await guestRef.get()).data());
+    for (const grant of allGrants.grants) assert.equal(await actWithGrant(event, guestRef, grant), false);
+    const publish = await guestRequest(`/api/events/${event.id}/announcements`, guest, { body: { text: "Stale post" } });
+    await expectResponse(publish, 404, { code: "event_unavailable" });
+    await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 409, { code: "stale_selection" });
+
+    assert.deepEqual({ announcements: await announcements(), audit: await auditEntries(event) }, before);
+    assert.equal((await event.get()).get("name"), "Name saved by the guest");
+    assert.deepEqual((await otherRef.get()).get("grants"), allGrants.grants, "another guest keeps their grants");
+  });
+
+  test(`${name} racing a permission save and a delegated action leaves no grants`, async () => {
+    const [owner, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+    const event = await createEvent(owner, 2);
+    const [guestRef] = await Promise.all([addMember(event, guest, { grants: ["postAnnouncements"] }), addMember(event, other)]);
+
+    const [ended, save, acted] = await Promise.all([
+      end(event, owner, guest),
+      savePermissions(event, guestRef.id, owner, allGrants),
+      actWithGrant(event, guestRef, "postAnnouncements"),
+    ]);
+    assert.equal(ended.status, status, await ended.clone().text());
+    if (save.status !== 200) await expectResponse(save, 409, { code: "stale_selection" });
+    assert.equal((await auditEntries(event)).length, save.status === 200 ? 1 : 0);
+
+    assertNoGrants((await guestRef.get()).data());
+    assert.equal(await actWithGrant(event, guestRef, "postAnnouncements"), false);
+    assert.equal((await event.collection("delegatedActions").get()).size, acted ? 1 : 0);
+  });
+}

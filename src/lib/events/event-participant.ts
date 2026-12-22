@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import type { DocumentReference, Timestamp, Transaction } from "firebase-admin/firestore";
+import { FieldValue, type DocumentReference, type Timestamp, type Transaction } from "firebase-admin/firestore";
 import type { EventGrant } from "./event-grants";
 
 export type EventParticipant = {
@@ -22,13 +22,14 @@ export function isActiveEventGuest(guest: EventParticipant | undefined): guest i
   return guest?.membershipStatus === "active" && !guest.blockedAt;
 }
 
-// Every way a guest's attendance ends goes through this write, so the RSVP always ends with the membership.
+// Every way a guest's attendance ends goes through this write, so the RSVP and delegated grants always end with
+// the membership.
 function endEventMembership(
   transaction: Transaction,
   ref: DocumentReference,
   ending: { membershipStatus: "canceled" } | { membershipStatus: "removed"; blockedAt: Timestamp },
 ) {
-  transaction.update(ref, { ...ending, rsvpStatus: "none", waitlistPosition: null });
+  transaction.update(ref, { ...ending, rsvpStatus: "none", waitlistPosition: null, grants: FieldValue.delete() });
 }
 
 export function cancelEventGuest(transaction: Transaction, ref: DocumentReference) {

@@ -359,7 +359,7 @@ From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capac
 
 `PATCH /api/host/events/{eventId}/capacity` requires the event owner’s verified session, the app’s origin, and a JSON body with `capacity` and optional `removeParticipantIds`. Set `capacity` to a positive safe integer or `null` for unlimited. Send unique confirmed participant IDs only when the confirmed count exceeds the new limit.
 
-Success returns `200` with `{ capacity, promotedCount, removedCount }`. The limit, selected removals, event blocks, and waitlist promotions commit together. Promotions fill open spots in waitlist order, including when the limit is cleared.
+Success returns `200` with `{ capacity, promotedCount, removedCount }`. The limit, selected removals, event blocks, cleared permission grants, and waitlist promotions commit together. Promotions fill open spots in waitlist order, including when the limit is cleared.
 
 Errors return `{ code, message }`. Expect `400` for invalid input, `401` for a missing or invalid session, `403` for the wrong origin, `404` for a missing event or non-owner, `415` for a non-JSON request, and `503` when editing is unavailable. A `409` with `stale_selection` or `insufficient_selection` includes `requiredRemovals` from the current confirmed count. Reload attendance before retrying a conflict. Responses use `Cache-Control: no-store`.
 
@@ -423,7 +423,7 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 `POST /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. The server uses the event ID and the signed-in account’s membership to decide the outcome. A successful response returns `200` and `{ rsvpStatus }` with `confirmed` or `waitlisted`. Repeat submissions return the guest’s current saved status. Fetch the event view for details available to that guest.
 
-`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP and ends their membership. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
+`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP, ends their membership, and clears their permission grants. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
@@ -457,7 +457,7 @@ On **Guests and capacity**, the **Guest roster** shows active guests with their 
 
 `DELETE /api/host/events/{eventId}/guests/{participantId}` requires the event owner’s verified session and the app’s origin. Use the participant ID from the roster. The request takes no body.
 
-Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
+Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP and permission grants, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
 
@@ -474,11 +474,11 @@ In the **Guest roster** on **Guests and capacity**, choose **Edit permissions** 
 | `GET` | None. | `200` and `{ participantId, grants }`. |
 | `PUT` | The app’s origin and JSON `{ grants }`, the complete set the guest should hold. Send unique grant names, or `[]` to remove all grants. | `200` and the saved `{ participantId, grants }`. |
 
-Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change. A guest who rejoins after their membership ended, through an invite or the owner’s confirmation, starts with no grants.
+Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change. Both grants are deleted in the same transaction that ends a guest’s attendance, whether they cancel, the owner removes them, or a capacity change removes them. A save that arrives afterwards returns `409 stale_selection`. Announcements and audit entries stay. A guest who rejoins, through an invite or the owner’s confirmation, starts with no grants, even if their record still held grants saved before attendance changes cleared them.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `415 invalid_content_type`, and `503 events_unavailable`. `GET` returns `404 guest_unavailable` when the participant has no confirmed RSVP. `PUT` returns `409 stale_selection` when the guest has lost confirmation. Reload the guest list before retrying. Responses use `Cache-Control: no-store`.
 
-With Next.js and both emulators running, run `npm run test:guest-permissions` to check owner access, stale selections, combined changes, and concurrent cancellations.
+With Next.js and both emulators running, run `npm run test:guest-permissions` to check owner access, stale selections, combined changes, and grants ending with attendance.
 
 ## Event emails
 
