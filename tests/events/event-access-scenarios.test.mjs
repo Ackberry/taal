@@ -171,6 +171,9 @@ test("access while listed: signed-out, verified non-member, member, and blocked 
   const signedOut = await reach(null);
   assert.equal(signedOut.homeStatus, 200);
   assert.match(signedOut.homeHtml, /Sign in to Taal/);
+  // Both sign-in methods are offered. A first sign-in creates the account; the page has no separate sign-up wording.
+  assert.match(signedOut.homeHtml, /Continue with Google/);
+  assert.match(signedOut.homeHtml, /Get a code by text/);
   assert.match(signedOut.profileHtml, /Sign in to view the host profile/);
   assert.match(signedOut.pageHtml, /Sign in to view the event/);
   assert.deepEqual([signedOut.apiStatus, signedOut.bannerStatus, signedOut.referenceStatus], [401, 401, 401]);
