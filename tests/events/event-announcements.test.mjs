@@ -11,7 +11,12 @@ const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
 
 async function createEvent(t, ownerUid, fields = {}) {
   const event = db.collection("events").doc(`test-${randomUUID()}`);
-  t.after(() => db.recursiveDelete(event));
+  t.after(async () => {
+    // Posts to confirmed guests record email batches outside the event.
+    const batches = await db.collection("eventEmailBatches").where("eventId", "==", event.id).get();
+    await Promise.all(batches.docs.map(({ ref }) => ref.delete()));
+    await db.recursiveDelete(event);
+  });
   await event.create({ ownerUid, name: "Announcement test event", startAt: null, capacity: null, ...fields });
   return event;
 }
@@ -856,8 +861,16 @@ test("two permitted guests and the owner posting at once all publish, each as th
   assert.equal(entries.length, 5);
   assert.deepEqual(entries.map(({ actorUid }) => actorUid).sort(), stored.map(({ authorUid }) => authorUid).sort());
   assert.equal((await readBoard(event.id, first, 200)).announcements.length, 5);
-  // Publishing sends and queues nothing.
-  assert.deepEqual(await deliveryCounts(), before);
+  // Each post records one email batch for the confirmed guests, both with an address, and sends nothing itself.
+  const after = await deliveryCounts();
+  assert.deepEqual(after, { ...before, eventEmailBatches: before.eventEmailBatches + 5 });
+  const queued = (await db.collection("eventEmailBatches").where("eventId", "==", event.id).get()).docs;
+  assert.equal(queued.length, 5);
+  for (const batch of queued) {
+    assert.equal(batch.get("kind"), "announcement");
+    assert.deepEqual(batch.get("recipients").map(({ participantId: id }) => id).sort(),
+      [participantId(first), participantId(second)].sort());
+  }
 });
 
 test("guest posts expose no account IDs, emails, or authors on the board or page", async (t) => {

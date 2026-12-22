@@ -1,0 +1,336 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { registerHooks } from "node:module";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL, URL } from "node:url";
+import { appOrigin, signIn } from "./emulator-session.mjs";
+
+// The announcement modules use the app's `@/` alias and extensionless imports, which plain Node can't resolve.
+const srcRoot = fileURLToPath(new URL("../../src/", import.meta.url));
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const fromSrc = context.parentURL?.startsWith(pathToFileURL(srcRoot).href);
+    let base = null;
+    if (specifier.startsWith("@/")) base = srcRoot + specifier.slice(2);
+    else if (fromSrc && specifier.startsWith(".") && !/\.[cm]?[jt]sx?$/.test(specifier)) {
+      base = fileURLToPath(new URL(specifier, context.parentURL));
+    }
+    if (base) {
+      for (const candidate of [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`]) {
+        if (existsSync(candidate)) return nextResolve(pathToFileURL(candidate).href, context);
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
+process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = "demo-taal";
+
+const { getAuth } = await import("firebase-admin/auth");
+const { getFirestore, Timestamp } = await import("firebase-admin/firestore");
+const { AnnouncementRecipients } = await import("../../src/lib/events/announcement-email-queue.ts");
+const { EventAnnouncements } = await import("../../src/lib/events/event-announcements.ts");
+const { eventAccountKey } = await import("../../src/lib/events/event-participant.ts");
+const { getFirebaseAdminApp } = await import("../../src/lib/firebase/admin.ts");
+
+const app = getFirebaseAdminApp();
+const db = getFirestore(app);
+const auth = getAuth(app);
+const batches = db.collection("eventEmailBatches");
+const contacts = db.collection("guestContacts");
+
+async function createEvent(t, ownerUid, fields = {}) {
+  const event = db.collection("events").doc(`test-${randomUUID()}`);
+  await event.create({ ownerUid, name: "Announcement email event", startAt: null, capacity: null, ...fields });
+  t.after(async () => {
+    for (const doc of (await batches.where("eventId", "==", event.id).get()).docs) await doc.ref.delete();
+    await db.recursiveDelete(event);
+  });
+  return event;
+}
+
+/** Creates an Auth account directly, for guests who never need to sign in during the test. */
+async function createAccount(t, { email, disabled = false, contactEmail } = {}) {
+  const uid = `announcement-${randomUUID()}`;
+  await auth.createUser({ uid, ...(email !== undefined && { email }), disabled });
+  t.after(() => Promise.all([auth.deleteUser(uid).catch(() => {}), contacts.doc(uid).delete()]));
+  if (contactEmail !== undefined) await contacts.doc(uid).set({ contactEmail });
+  return { uid };
+}
+
+const withEmail = (t, fields) => createAccount(t, { email: `${randomUUID()}@example.test`, ...fields });
+
+async function addMember(event, { uid }, fields = {}) {
+  const ref = event.collection("participants").doc(eventAccountKey(uid));
+  await ref.create({
+    uid, membershipStatus: "active", blockedAt: null, rsvpStatus: "confirmed", waitlistPosition: null,
+    joinedAt: Timestamp.now(), ...fields,
+  });
+  return ref;
+}
+
+function call(path, account, method = "POST", body) {
+  return fetch(`${appOrigin}/api/${path}`, {
+    method,
+    headers: { origin: appOrigin, cookie: account.cookie, ...(body !== undefined && { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function publish(event, account, text = "Doors open at eight.") {
+  const response = await call(`events/${event.id}/announcements`, account, "POST", { text });
+  assert.equal(response.status, 201, await response.clone().text());
+  return response.json();
+}
+
+async function announcementBatches(event) {
+  const snapshot = await batches.where("eventId", "==", event.id).get();
+  return snapshot.docs.filter((doc) => doc.get("kind") === "announcement");
+}
+
+async function recipientIds(event) {
+  return (await announcementBatches(event)).flatMap((doc) => doc.get("recipients").map(({ participantId }) => participantId)).sort();
+}
+
+const ids = (...refs) => refs.map(({ id }) => id).sort();
+
+test("publishing records confirmed guests who have an email address at that moment", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid);
+  const signInEmail = await addMember(event, await withEmail(t));
+  const savedContact = await addMember(event, await createAccount(t, { contactEmail: "saved@example.test" }));
+  const noEmail = await createAccount(t);
+  const noEmailRef = await addMember(event, noEmail);
+  await addMember(event, await createAccount(t, { contactEmail: "" }));
+  await addMember(event, await withEmail(t, { disabled: true }));
+  await addMember(event, { uid: `announcement-missing-${randomUUID()}` });
+  const waitlisted = await addMember(event, await withEmail(t), { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  await addMember(event, await withEmail(t), { rsvpStatus: "none" });
+  await addMember(event, await withEmail(t), { membershipStatus: "canceled", rsvpStatus: "none" });
+  await addMember(event, await withEmail(t), { blockedAt: Timestamp.now() });
+
+  const post = await publish(event, owner, "Private gate code 4471");
+  assert.deepEqual(Object.keys(post).sort(), ["id", "publishedAt", "text"]);
+  const [batch] = await announcementBatches(event);
+  assert.equal((await announcementBatches(event)).length, 1);
+  assert.deepEqual(Object.keys(batch.data()).sort(), ["createdAt", "eventId", "kind", "recipients", "state"]);
+  assert.equal(batch.get("eventId"), event.id);
+  assert.equal(batch.get("state"), "pending");
+  for (const recipient of batch.get("recipients")) {
+    assert.deepEqual(Object.keys(recipient).sort(), ["joinedAt", "participantId", "uid"]);
+  }
+  assert.deepEqual(await recipientIds(event), ids(signInEmail, savedContact));
+  // The batch names who to email, never what was posted or who posted it.
+  const stored = JSON.stringify(batch.data());
+  assert.doesNotMatch(stored, /4471|Private gate|@example\.test/);
+  assert.doesNotMatch(stored, new RegExp(owner.uid));
+  // Publishing records work for the worker and sends nothing itself.
+  assert.equal((await db.collection("emailDeliveries").where("eventId", "==", event.id).count().get()).data().count, 0);
+
+  // A first address added later and a later promotion don't change who this post goes to.
+  await contacts.doc(noEmail.uid).set({ contactEmail: "later@example.test" });
+  await waitlisted.update({ rsvpStatus: "confirmed", waitlistPosition: null });
+  await contacts.doc((await savedContact.get()).get("uid")).set({ contactEmail: "changed@example.test" });
+  assert.deepEqual(await recipientIds(event), ids(signInEmail, savedContact));
+
+  // The next post is fixed at its own publication, so it includes them.
+  await publish(event, owner, "Second post");
+  const [first, second] = (await announcementBatches(event))
+    .sort((a, b) => a.get("recipients").length - b.get("recipients").length);
+  assert.deepEqual(first.get("recipients").map(({ participantId }) => participantId).sort(), ids(signInEmail, savedContact));
+  assert.deepEqual(second.get("recipients").map(({ participantId }) => participantId).sort(),
+    ids(signInEmail, savedContact, noEmailRef, waitlisted));
+});
+
+test("a post from a permitted guest is emailed like the owner's, including to the author", async (t) => {
+  const [owner, author] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  const authorRef = await addMember(event, author, { grants: ["postAnnouncements"] });
+  const reader = await addMember(event, await withEmail(t));
+
+  await publish(event, author, "Guest post");
+  const [batch] = await announcementBatches(event);
+  assert.deepEqual(await recipientIds(event), ids(authorRef, reader));
+  assert.equal(batch.get("authorUid"), undefined);
+  assert.doesNotMatch(JSON.stringify(batch.data()), /Guest post/);
+});
+
+test("no batch is written when no confirmed guest has an address", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, await createAccount(t));
+  await addMember(event, await withEmail(t), { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+
+  await publish(event, owner);
+  assert.equal((await batches.where("eventId", "==", event.id).count().get()).data().count, 0);
+  assert.equal((await event.collection("announcements").count().get()).data().count, 1);
+});
+
+test("more than 100 recipients are split into batches of 100 with each guest once", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid);
+  const guests = await Promise.all(Array.from({ length: 205 }, () => withEmail(t)));
+  const writer = db.bulkWriter();
+  const joinedAt = Timestamp.now();
+  for (const { uid } of guests) {
+    writer.create(event.collection("participants").doc(eventAccountKey(uid)), {
+      uid, membershipStatus: "active", blockedAt: null, rsvpStatus: "confirmed", waitlistPosition: null, joinedAt,
+    });
+  }
+  await writer.close();
+
+  await publish(event, owner);
+  const sizes = (await announcementBatches(event)).map((doc) => doc.get("recipients").length).sort((a, b) => b - a);
+  assert.deepEqual(sizes, [100, 100, 5]);
+  const recorded = await recipientIds(event);
+  assert.equal(new Set(recorded).size, 205);
+  assert.deepEqual(recorded, guests.map(({ uid }) => eventAccountKey(uid)).sort());
+});
+
+test("a waitlisted guest promoted after publication isn't added to the post's recipients", async (t) => {
+  const [owner, leaving] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid, { capacity: 1 });
+  const leavingRef = await addMember(event, leaving);
+  const waiting = await addMember(event, await withEmail(t), { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+
+  await publish(event, owner);
+  const canceled = await call(`events/${event.id}/rsvp`, leaving, "DELETE");
+  assert.ok(canceled.ok, await canceled.clone().text());
+  assert.equal((await waiting.get()).get("rsvpStatus"), "confirmed");
+  // The canceled guest stays on the record; the worker skips them because they no longer hold the RSVP.
+  assert.deepEqual(await recipientIds(event), ids(leavingRef));
+});
+
+test("a post racing a cancellation names the guest only if the post committed first", async (t) => {
+  const owner = await signIn();
+  for (let round = 0; round < 4; round += 1) {
+    const guest = await signIn();
+    const event = await createEvent(t, owner.uid);
+    const guestRef = await addMember(event, guest);
+    const stay = await addMember(event, await withEmail(t));
+
+    const post = () => publish(event, owner, `Round ${round}`);
+    const cancel = () => call(`events/${event.id}/rsvp`, guest, "DELETE");
+    const [canceled] = round % 2 ? await Promise.all([cancel(), post()]) : (await Promise.all([post(), cancel()])).reverse();
+    assert.ok(canceled.ok, await canceled.clone().text());
+
+    assert.equal((await event.collection("announcements").count().get()).data().count, 1);
+    const [entry] = (await event.collection("auditEntries").where("action", "==", "event_announcement_published").get()).docs;
+    const guestSnapshot = await guestRef.get();
+    assert.equal(guestSnapshot.get("rsvpStatus"), "none");
+    const postFirst = entry.get("createdAt").toMillis() < guestSnapshot.updateTime.toMillis();
+    assert.deepEqual(await recipientIds(event), postFirst ? ids(guestRef, stay) : ids(stay));
+  }
+});
+
+/** A stand-in for Firebase Auth that records each lookup. Every listed account has an email unless told otherwise. */
+function fakeAuth({ noEmail = new Set(), fail = () => false, onLookup = async () => {} } = {}) {
+  const lookups = [];
+  return {
+    lookups,
+    async getUsers(identifiers) {
+      lookups.push(identifiers.map(({ uid }) => uid));
+      await onLookup(lookups.length);
+      if (fail(lookups.length)) throw new Error("Auth is unavailable.");
+      return {
+        users: identifiers.map(({ uid }) => ({ uid, disabled: false, email: noEmail.has(uid) ? undefined : `${uid}@example.test` })),
+        notFound: [],
+      };
+    },
+  };
+}
+
+async function seedGuests(event, count) {
+  const writer = db.bulkWriter();
+  const uids = Array.from({ length: count }, () => `fake-${randomUUID()}`);
+  for (const uid of uids) {
+    writer.create(event.collection("participants").doc(eventAccountKey(uid)), {
+      uid, membershipStatus: "active", blockedAt: null, rsvpStatus: "confirmed", waitlistPosition: null, joinedAt: Timestamp.now(),
+    });
+  }
+  await writer.close();
+  return uids;
+}
+
+const board = (fake) => new EventAnnouncements(db, undefined, () => new AnnouncementRecipients(fake));
+
+test("account lookups run before the transaction in groups of 100 and aren't repeated inside it", async (t) => {
+  const ownerUid = `owner-${randomUUID()}`;
+  const event = await createEvent(t, ownerUid);
+  const uids = await seedGuests(event, 150);
+  const fake = fakeAuth();
+
+  const result = await board(fake).publish(event.id, ownerUid, "Service post");
+  assert.equal(result.status, "published");
+  assert.deepEqual(fake.lookups.map((chunk) => chunk.length), [100, 50]);
+  assert.deepEqual(fake.lookups.flat().sort(), [...uids].sort());
+  assert.equal((await recipientIds(event)).length, 150);
+
+  // A retried transaction reads with the same instance, so cached accounts aren't looked up again.
+  const recipients = new AnnouncementRecipients(fake);
+  const eventRef = db.collection("events").doc(event.id);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const read = await db.runTransaction((transaction) => recipients.read(transaction, eventRef), { readOnly: true });
+    assert.equal(read.length, 150);
+  }
+  assert.deepEqual(fake.lookups.map((chunk) => chunk.length), [100, 50, 100, 50]);
+});
+
+test("a guest confirmed after the lookups is checked inside the transaction", async (t) => {
+  const ownerUid = `owner-${randomUUID()}`;
+  const event = await createEvent(t, ownerUid);
+  await seedGuests(event, 2);
+  let late;
+  const fake = fakeAuth({
+    async onLookup(count) {
+      if (count === 1) [late] = await seedGuests(event, 1);
+    },
+  });
+
+  assert.equal((await board(fake).publish(event.id, ownerUid, "Late guest")).status, "published");
+  assert.deepEqual(fake.lookups.map((chunk) => chunk.length), [2, 1]);
+  assert.deepEqual(fake.lookups[1], [late]);
+  assert.equal((await recipientIds(event)).length, 3);
+});
+
+test("a failed account lookup stores neither the post nor its recipients", async (t) => {
+  const ownerUid = `owner-${randomUUID()}`;
+  const event = await createEvent(t, ownerUid);
+  await seedGuests(event, 3);
+
+  // Failing before the transaction, and failing for a guest confirmed in between, both refuse the publication.
+  const beforeTransaction = fakeAuth({ fail: () => true });
+  await assert.rejects(board(beforeTransaction).publish(event.id, ownerUid, "Lost"), /Auth is unavailable/);
+  const insideTransaction = fakeAuth({
+    fail: (count) => count === 2,
+    async onLookup(count) {
+      if (count === 1) await seedGuests(event, 1);
+    },
+  });
+  await assert.rejects(board(insideTransaction).publish(event.id, ownerUid, "Lost"), /Auth is unavailable/);
+
+  assert.equal((await event.collection("announcements").count().get()).data().count, 0);
+  assert.equal((await event.collection("auditEntries").count().get()).data().count, 0);
+  assert.equal((await batches.where("eventId", "==", event.id).count().get()).data().count, 0);
+
+  // Once Auth answers, the same publication goes through once.
+  assert.equal((await board(fakeAuth()).publish(event.id, ownerUid, "Kept")).status, "published");
+  assert.equal((await event.collection("announcements").count().get()).data().count, 1);
+  assert.equal((await recipientIds(event)).length, 4);
+});
+
+test("a caller who can't post never reaches Auth", async (t) => {
+  const ownerUid = `owner-${randomUUID()}`;
+  const event = await createEvent(t, ownerUid);
+  const [guestUid] = await seedGuests(event, 1);
+  const fake = fakeAuth();
+
+  assert.equal((await board(fake).publish(event.id, guestUid, "Not allowed")).status, "posting_not_allowed");
+  assert.equal((await board(fake).publish(event.id, `stranger-${randomUUID()}`, "Not allowed")).status, "event_unavailable");
+  assert.deepEqual(fake.lookups, []);
+  assert.equal((await batches.where("eventId", "==", event.id).count().get()).data().count, 0);
+});
