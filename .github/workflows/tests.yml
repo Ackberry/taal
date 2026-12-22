@@ -1,0 +1,186 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Suites run against local Firebase emulators and a local Next.js server with synthetic accounts.
+# Nothing here uses secrets or contacts Spotify, Brevo, or a live Firebase project, so pull requests
+# from forks run the same suites. Each suite is its own step so a failure names the suite that failed.
+env:
+  FIREBASE_TOOLS_VERSION: 14.27.0
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Browser time
+        run: node --test tests/events/browser-time.test.mjs
+      - name: Host invitation rollout gate
+        run: node --conditions=react-server --test tests/events/host-invitation-rollout.test.mjs
+      - name: Event images
+        run: npm run test:event-images
+
+  worker:
+    name: Email worker tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The notification functions deploy on the Node.js 22 runtime.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ env.FIREBASE_TOOLS_VERSION }}
+      - run: npm ci --prefix functions
+      - name: Email worker with a Brevo stub
+        run: >-
+          npx -y "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:exec --only firestore --project demo-taal
+          "npm test --prefix functions"
+
+  app:
+    name: App tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8080
+      FIREBASE_STORAGE_EMULATOR_HOST: 127.0.0.1:9199
+      NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL: http://127.0.0.1:9099
+      NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-taal
+      TAAL_APP_ORIGIN: http://localhost:3000
+      # Placeholder Spotify app credentials. The Spotify suites stub Spotify in the test process. Requests
+      # the app server sends with them fail, which the guest search checks expect as spotify_unavailable.
+      SPOTIFY_CLIENT_ID: test-client
+      SPOTIFY_CLIENT_SECRET: test-secret
+      # Invitations are only recorded in Firestore; no email worker runs here.
+      TAAL_HOST_INVITATIONS_ENABLED: "true"
+      TAAL_TEST_HOST_INVITATIONS_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ env.FIREBASE_TOOLS_VERSION }}
+      - run: npm ci
+
+      - name: Start Firebase emulators
+        run: |
+          npx -y "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:start --only auth,firestore,storage \
+            --project demo-taal > "$RUNNER_TEMP/emulators.log" 2>&1 &
+          for port in 9099 8080 9199; do
+            timeout 180 bash -c "until curl -s -o /dev/null http://127.0.0.1:$port; do sleep 2; done"
+          done
+      - name: Create the synthetic project owner
+        run: echo "TAAL_PROJECT_OWNER_UID=$(node scripts/ci-owner-session.mjs uid)" >> "$GITHUB_ENV"
+      - name: Start Next.js
+        run: |
+          npm run dev > "$RUNNER_TEMP/next.log" 2>&1 &
+          timeout 180 bash -c "until curl -s -o /dev/null http://localhost:3000; do sleep 2; done"
+      - name: Save the owner session
+        id: services
+        run: |
+          node scripts/ci-owner-session.mjs session "$RUNNER_TEMP/owner-session.json"
+          echo "TAAL_TEST_PROJECT_OWNER_SESSION_FILE=$RUNNER_TEMP/owner-session.json" >> "$GITHUB_ENV"
+
+      # Each suite runs once the services are up, even if an earlier suite failed.
+      - name: Sessions
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:auth
+      - name: Contact email
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:contact-email
+      - name: Spotify
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:spotify
+      - name: Host guests
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:host-guests
+      - name: Host events
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:host-events
+      - name: Host profile
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:host-profile
+      - name: Profile announcements
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:profile-announcements
+      - name: Event details
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-details
+      - name: Event schedule
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-schedule
+      - name: Event capacity
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-capacity
+      - name: Event listings
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-listings
+      - name: Event image storage
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-image-storage
+      - name: Host event media
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:host-event-media
+      - name: Invites
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:invites
+      - name: Invite redemption
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:redemption
+      - name: RSVP
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:rsvp
+      - name: Event update emails
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: node --test tests/events/event-update-queue.test.mjs
+      - name: Host invitations and activation
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs
+
+      - name: Show service logs
+        if: failure()
+        run: |
+          tail -n 200 "$RUNNER_TEMP/emulators.log" || true
+          tail -n 200 "$RUNNER_TEMP/next.log" || true

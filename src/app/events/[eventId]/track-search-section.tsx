@@ -6,6 +6,7 @@ import type { SpotifyTrack } from "@/lib/spotify/track";
 import {
   looksLikeTrackLink, maxTrackLinkLength, parseSpotifyTrackLink, trackLinkProblemMessages,
 } from "@/lib/spotify/track-link";
+import SongRequestForm from "./song-request-form";
 
 const maxQueryLength = 100;
 
@@ -51,6 +52,8 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState>({ status: "idle" });
   const [selected, setSelected] = useState<SpotifyTrack | null>(null);
+  // Kept across selections so a guest requesting several songs types their name once.
+  const [requesterName, setRequesterName] = useState("");
 
   async function runSearch(text: string) {
     // A new lookup replaces the previous choice, so a failed or unavailable link never leaves a stale selection.
@@ -137,7 +140,7 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
 
   return (
     <section aria-labelledby="event-track-search" className="track-search">
-      <h2 id="event-track-search">Find a song</h2>
+      <h2 id="event-track-search">Request a song</h2>
       <form className="stack" role="search" onSubmit={handleSubmit}>
         <label htmlFor={inputId}>Song title, artist, or Spotify link</label>
         <p id={hintId} className="track-search-hint">Paste a track link from Spotify’s Share menu to pick that song.</p>
@@ -196,10 +199,14 @@ export default function TrackSearchSection({ eventId }: { eventId: string }) {
         </fieldset>
       )}
       {selected && (
-        <p className="track-search-selection">
-          <strong>Selected:</strong> {describeTrack(selected)}{" "}
-          <a href={selected.url} target="_blank" rel="noopener noreferrer">Open in Spotify (new tab)</a>
-        </p>
+        <>
+          <p className="track-search-selection">
+            <strong>Selected:</strong> {describeTrack(selected)}{" "}
+            <a href={selected.url} target="_blank" rel="noopener noreferrer">Open in Spotify (new tab)</a>
+          </p>
+          <SongRequestForm key={selected.id} eventId={eventId} track={selected} trackLabel={describeTrack(selected)}
+            name={requesterName} onNameChange={setRequesterName} />
+        </>
       )}
     </section>
   );
