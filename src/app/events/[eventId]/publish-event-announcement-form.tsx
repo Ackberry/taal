@@ -27,7 +27,7 @@ export default function PublishEventAnnouncementForm({ eventId }: { eventId: str
 
     setSubmitting(true);
     try {
-      const response = await fetch(`/api/events/${eventId}/announcements`, {
+      const response = await fetch(`/api/events/${encodeURIComponent(eventId)}/announcements`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: announcement }),

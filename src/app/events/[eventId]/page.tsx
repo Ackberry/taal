@@ -37,7 +37,7 @@ function AnnouncementBoard({ eventId, board }: { eventId: string; board: EventBo
   return (
     <section className="event-announcements stack" aria-labelledby="event-announcements-heading">
       <h2 id="event-announcements-heading">Announcements</h2>
-      {!board ? <p role="alert">Couldn’t load announcements. Try again later.</p> : (
+      {!board ? <p>Couldn’t load announcements. Try again later.</p> : (
         <>
           {board.canPublish && <PublishEventAnnouncementForm eventId={eventId} />}
           {board.announcements.length ? (
