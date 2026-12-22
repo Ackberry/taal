@@ -12,8 +12,9 @@ import {
   parseSongRequestAvailability,
   maxSongRequestCloseDelayMs,
 } from "../../src/lib/events/song-request-availability.ts";
-import { songRequestsOpen } from "../../src/lib/events/song-request-record.ts";
+import { songRequestBurstKey } from "../../src/lib/events/song-request-burst.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
+import { songRequestsOpen } from "../../src/lib/events/song-request-record.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
 import { appOrigin, signIn } from "./emulator-session.mjs";
@@ -463,4 +464,214 @@ test("pages show a countdown only while a schedule is active and requests are op
   await expectJson(await put(event.id, host, { open: true }), 200);
   await expectJson(await put(event.id, host, { closesAt: null }), 200);
   assert.equal((await guestPage()).includes("Song requests close"), false);
+});
+
+/** Fake Spotify whose track lookup runs `during` while the request is between its two transactions. */
+function spotifyDuring(during) {
+  const send = async (url) => {
+    if (url.origin === "https://accounts.spotify.com") {
+      return globalThis.Response.json({ access_token: "app-token", token_type: "Bearer", expires_in: 3600 });
+    }
+    await during?.();
+    return globalThis.Response.json(catalogTrack(url.pathname.split("/").at(-1)));
+  };
+  return new GuestSongRequests(credentials, db, new SpotifyAppTokens(send), send);
+}
+
+const lookupCount = async (event, uid) =>
+  (await event.collection("trackSearchAttempts").doc(eventAccountKey(uid)).get()).get("count") ?? 0;
+const burstCount = async (event, sessionKey) =>
+  (await event.collection("songRequestBursts").doc(songRequestBurstKey(sessionKey)).get()).get("count") ?? 0;
+
+test("a closed submission stores nothing and leaves the burst window unchanged", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const browser = { uid: guest, sessionKey: `session-${randomUUID()}` };
+  const { requests } = spotify();
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
+  await new HostSongRequestAvailability(db).update(event.id, ownerUid, { open: false });
+
+  const before = { burst: await burstCount(event, browser.sessionKey) };
+  assert.equal(before.burst, 1);
+  for (const id of [otherTrackId, "1111111111111111111111"]) {
+    assert.deepEqual(await requests.submit(event.id, browser, input({ trackId: id, name: "Sam" })),
+      { status: "song_requests_closed" });
+  }
+  assert.equal(await requestCount(event), 1);
+  assert.equal(await burstCount(event, browser.sessionKey), before.burst);
+
+  // The guest's earlier request is still answered while closed, without a new request.
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "existing");
+  assert.equal(await requestCount(event), 1);
+});
+
+test("reopening restores submissions for confirmed guests only", async (t) => {
+  const { event, ownerUid } = await createEvent(t, undefined, { songRequestsClosedAt: Timestamp.now() });
+  const states = {
+    confirmed: {},
+    waitlisted: { rsvpStatus: "waitlisted", waitlistPosition: 1 },
+    none: { rsvpStatus: "none" },
+    canceled: { membershipStatus: "canceled", rsvpStatus: "none" },
+    removed: { membershipStatus: "removed" },
+    blocked: { blockedAt: Timestamp.now() },
+  };
+  const uids = {};
+  for (const [label, fields] of Object.entries(states)) {
+    uids[label] = `guest-${randomUUID()}`;
+    await addMember(event, uids[label], fields);
+  }
+  uids.outsider = `guest-${randomUUID()}`;
+  uids.owner = ownerUid;
+  const { requests } = spotify();
+  const submit = (uid) => requests.submit(event.id, { uid, sessionKey: `session-${uid}` }, input({ trackId, name: "Sam" }));
+
+  assert.equal((await submit(uids.confirmed)).status, "song_requests_closed");
+  assert.equal((await new HostSongRequestAvailability(db).update(event.id, ownerUid, { open: true })).open, true);
+
+  const expected = {
+    confirmed: "created", waitlisted: "confirmed_rsvp_required", none: "confirmed_rsvp_required",
+    canceled: "event_unavailable", removed: "event_unavailable", blocked: "event_unavailable",
+    outsider: "event_unavailable", owner: "confirmed_rsvp_required",
+  };
+  for (const [label, status] of Object.entries(expected)) {
+    assert.equal((await submit(uids[label])).status, status, label);
+  }
+  assert.equal(await requestCount(event), 1);
+});
+
+test("a close that commits while a submission waits on Spotify stops that submission", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const availability = new HostSongRequestAvailability(db);
+  const requests = spotifyDuring(() => availability.update(event.id, ownerUid, { open: false }));
+  const browser = { uid: guest, sessionKey: `session-${randomUUID()}` };
+
+  assert.deepEqual(await requests.submit(event.id, browser, input({ trackId, name: "Sam" })),
+    { status: "song_requests_closed" });
+  assert.equal(await requestCount(event), 0);
+  assert.equal(await burstCount(event, browser.sessionKey), 0);
+  assert.ok(await closedAt(event));
+});
+
+test("parallel closes and submissions end in a consistent state", async (t) => {
+  for (let round = 0; round < 6; round += 1) {
+    const { event, ownerUid } = await createEvent(t);
+    const guests = [`guest-${randomUUID()}`, `guest-${randomUUID()}`, `guest-${randomUUID()}`];
+    for (const uid of guests) await addMember(event, uid);
+    const { requests } = spotify();
+    const availability = new HostSongRequestAvailability(db);
+
+    const [closed, ...results] = await Promise.all([
+      availability.update(event.id, ownerUid, { open: false }),
+      ...guests.map((uid) => requests.submit(event.id, { uid, sessionKey: `s-${uid}` }, input({ trackId, name: "Sam" }))),
+    ]);
+    assert.equal(closed.open, false);
+    const stored = await event.collection("songRequests").get();
+    const created = results.filter(({ status }) => status === "created");
+    assert.equal(stored.size, created.length);
+    for (const result of results) assert.ok(["created", "song_requests_closed"].includes(result.status), result.status);
+    // Every stored request was committed before the close.
+    const closeTime = (await closedAt(event)).toMillis();
+    for (const doc of stored.docs) assert.ok(doc.get("createdAt").toMillis() <= closeTime + 1_000);
+
+    // Once the close has committed, nothing new is accepted.
+    const late = `guest-${randomUUID()}`;
+    await addMember(event, late);
+    assert.equal((await requests.submit(event.id, { uid: late, sessionKey: `s-${late}` },
+      input({ trackId, name: "Sam" }))).status, "song_requests_closed");
+    assert.equal(await requestCount(event), stored.size);
+  }
+});
+
+test("parallel owner closes and reopens settle on one saved state with matching audit entries", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const availability = new HostSongRequestAvailability(db);
+  const results = await Promise.all([false, false, false, true, false].map((wantOpen) =>
+    availability.update(event.id, ownerUid, { open: wantOpen })));
+  for (const result of results) assert.ok(result);
+  const saved = await closedAt(event);
+  const actions = await auditActions(event);
+  // Audit entries alternate, starting with a close, and end with the saved state.
+  for (let index = 0; index < actions.length; index += 1) {
+    assert.equal(actions[index], index % 2 === 0 ? "event_song_requests_closed" : "event_song_requests_reopened");
+  }
+  assert.equal(actions.at(-1) === "event_song_requests_closed", Boolean(saved));
+});
+
+test("the route is idempotent and guests see the saved state on the event API after a refresh", async (t) => {
+  const [host, guest, waiting] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await addMember(event, guest.uid);
+  await addMember(event, waiting.uid, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const eventApi = async (account) => {
+    const response = await fetch(`${appOrigin}/api/events/${event.id}`, { headers: { cookie: account.cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  assert.equal((await eventApi(guest)).songRequestsOpen, true);
+  const first = await expectJson(await put(event.id, host, { open: false }), 200);
+  const second = await expectJson(await put(event.id, host, { open: false }), 200);
+  assert.deepEqual(second, first);
+  assert.equal((await eventApi(guest)).songRequestsOpen, false);
+  assert.equal("songRequestsOpen" in (await eventApi(waiting)), false);
+  assert.equal("songRequestsClosedAt" in (await eventApi(guest)), false);
+
+  assert.deepEqual(await expectJson(await put(event.id, host, { open: true }), 200), open);
+  assert.deepEqual(await expectJson(await put(event.id, host, { open: true }), 200), open);
+  assert.equal((await eventApi(guest)).songRequestsOpen, true);
+  assert.deepEqual(await auditActions(event), ["event_song_requests_closed", "event_song_requests_reopened"]);
+
+  // A waitlisted guest's page has neither the search nor the closed note, open or closed.
+  const waitingPage = await (await fetch(`${appOrigin}/events/${event.id}`, { headers: { cookie: waiting.cookie } })).text();
+  assert.equal(waitingPage.includes('id="event-track-search"'), false);
+  assert.equal(waitingPage.includes("Song requests are closed."), false);
+});
+
+test("the route refuses other methods, bodies, and accounts without changing the state", async (t) => {
+  const [host, otherHost, guest] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  const { event: otherEvent } = await createEvent(t, otherHost.uid);
+  await addMember(event, guest.uid);
+
+  await expectJson(await put(event.id, guest, { open: false }, { origin: "https://attacker.example" }), 403, "invalid_origin");
+  await expectJson(await put(event.id, { cookie: "taal_session=invalid" }, { open: false }), 401, "sign_in_required");
+  await expectJson(await put(event.id, host, { open: false }, { contentType: "application/x-www-form-urlencoded" }), 415,
+    "invalid_content_type");
+  for (const body of ["null", "[]", "[{\"open\":false}]", "\"open\"", "true", { open: 0 }, { open: null }, { Open: false }]) {
+    await expectJson(await put(event.id, host, body), 400, "invalid_input");
+  }
+  await expectJson(await put(otherEvent.id, host, { open: false }), 404, "event_unavailable");
+  for (const method of ["POST", "PATCH", "DELETE"]) {
+    const response = await fetch(`${appOrigin}/api/host/events/${event.id}/song-requests/availability`, {
+      method, headers: { origin: appOrigin, "content-type": "application/json", cookie: host.cookie },
+      body: method === "DELETE" ? undefined : JSON.stringify({ open: false }),
+    });
+    assert.equal(response.status, 405, method);
+  }
+  assert.equal(await closedAt(event), null);
+  assert.equal(await closedAt(otherEvent), null);
+  assert.deepEqual(await auditActions(event), []);
+});
+
+test("one function decides whether requests are open", () => {
+  assert.equal(songRequestsOpen({}, Date.now()), true);
+  assert.equal(songRequestsOpen({ songRequestsClosedAt: null }, Date.now()), true);
+  assert.equal(songRequestsOpen({ songRequestsClosedAt: Timestamp.now() }, Date.now()), false);
+});
+
+// Open question: the shared lookup check counts against the guest's budget before the closed check,
+// so each refused submission still spends budget even though Taal never contacts Spotify.
+test("a closed submission does not spend the guest's lookup budget", { todo: "closed submissions are counted today" }, async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  await new HostSongRequestAvailability(db).update(event.id, ownerUid, { open: false });
+  const { requests } = spotify();
+  const before = await lookupCount(event, guest);
+  assert.equal((await requests.submit(event.id, { uid: guest, sessionKey: "s" }, input({ trackId, name: "Sam" }))).status,
+    "song_requests_closed");
+  assert.equal(await lookupCount(event, guest), before);
 });
