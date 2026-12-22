@@ -221,7 +221,8 @@ test("the editing grant opens no owner controls", async (t) => {
 
 test("the event page links editors to the editors, which show no owner navigation", async (t) => {
   const [owner, guest, plain] = await Promise.all([signIn(), signIn(), signIn()]);
-  const event = await createEvent(t, owner);
+  const closesAt = futureStart();
+  const event = await createEvent(t, owner, { songRequestsCloseAt: Timestamp.fromDate(new Date(closesAt)) });
   await addGuest(event, guest, editor());
   await addGuest(event, plain);
   const html = async (path, account) => {
@@ -232,6 +233,8 @@ test("the event page links editors to the editors, which show no owner navigatio
 
   const view = await json(await request(`/api/events/${event.id}`, guest), 200);
   assert.equal(view.canEditDetails, true);
+  assert.equal(view.songRequestsOpen, true);
+  assert.equal(view.songRequestsClosesAt, closesAt);
   assert.equal("canEditDetails" in await json(await request(`/api/events/${event.id}`, plain), 200), false);
 
   const eventPage = await html(`/events/${event.id}`, guest);

@@ -133,7 +133,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
       {board !== undefined && <AnnouncementBoard eventId={eventId} board={board} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && <SharedTracklistSection eventId={eventId} uid={session.uid} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && (event.songRequestsOpen ? (
-        <TrackSearchSection eventId={eventId} />
+        <TrackSearchSection eventId={eventId} closesAt={event.songRequestsClosesAt ?? null} />
       ) : (
         <section aria-labelledby="event-song-requests-closed">
           <h2 id="event-song-requests-closed">Request a song</h2>

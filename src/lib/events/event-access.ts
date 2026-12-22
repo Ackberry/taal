@@ -9,7 +9,7 @@ import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./ev
 import type { PrivateEventDetails } from "./event-details-input";
 import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
 import { hasEventGrant } from "./event-grants";
-import { songRequestsOpen } from "./song-request-record";
+import { songRequestAvailability } from "./song-request-availability";
 
 export type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
 
@@ -20,6 +20,8 @@ type MemberEventView = { name: string; photo?: EventImageSummary } & (
     rsvpStatus: "confirmed";
     details: EventDetails;
     songRequestsOpen: boolean;
+    /** The scheduled closing time while requests are open. Omitted without an active schedule. */
+    songRequestsClosesAt?: string;
     /** Present when the guest holds the edit-details grant. The editors check it again on each write. */
     canEditDetails?: true;
   }
@@ -49,14 +51,17 @@ function memberEventView(event: EventRecord, guest: EventParticipant | undefined
 
   const base = { name: event.name, role: "guest" } as const;
   switch (guest.rsvpStatus) {
-    case "confirmed":
+    case "confirmed": {
+      const { open, closesAt } = songRequestAvailability(event, Date.now());
       return {
         ...base,
         rsvpStatus: "confirmed",
         details: eventDetails(event),
-        songRequestsOpen: songRequestsOpen(event),
+        songRequestsOpen: open,
+        ...(open && closesAt && { songRequestsClosesAt: closesAt }),
         ...(hasEventGrant(guest, "editDetails") && { canEditDetails: true as const }),
       };
+    }
     case "none":
     case "waitlisted":
       return { ...base, rsvpStatus: guest.rsvpStatus };
