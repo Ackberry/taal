@@ -493,6 +493,19 @@ button:disabled {
   width: auto;
 }
 
+.song-request-success {
+  padding: 1rem;
+  border: 1px solid #ded8e2;
+  border-radius: 0.75rem;
+  background: white;
+}
+
+.song-request-success h3,
+.song-request-success h4,
+.song-request-success dl {
+  margin: 0;
+}
+
 .track-search-status:empty {
   display: none;
 }

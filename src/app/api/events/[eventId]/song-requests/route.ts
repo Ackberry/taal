@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth/session";
+import { readConfirmedGuestEvent } from "@/lib/events/event-access";
 import { GuestSongRequests } from "@/lib/events/guest-song-requests";
 import { trackLookupRateLimitMessage } from "@/lib/events/guest-track-access";
 import { requesterNameProblemMessages } from "@/lib/events/requester-name";
@@ -23,6 +24,16 @@ function requestError(
     { code, message, ...(extra?.fields && { fields: extra.fields }) },
     { status, headers: { ...headers, ...extra?.headers } },
   );
+}
+
+/** The saved request stands even if this read fails, so a failure here only withholds the details. */
+async function eventForGuest(eventId: string, uid: string) {
+  try {
+    return await readConfirmedGuestEvent(eventId, uid);
+  } catch {
+    console.error("Taal could not read event details after a song request.");
+    return null;
+  }
 }
 
 export async function POST(request: Request, { params }: RouteContext<"/api/events/[eventId]/song-requests">) {
@@ -51,9 +62,13 @@ export async function POST(request: Request, { params }: RouteContext<"/api/even
     const result = await new GuestSongRequests(getSpotifyAppCredentials()).submit(eventId, session, input);
     switch (result.status) {
       case "created":
-        return NextResponse.json({ request: result.request }, { status: 201, headers });
-      case "existing":
-        return NextResponse.json({ request: result.request }, { headers });
+      case "existing": {
+        // Read the details after the request is saved, with the event page's access rules.
+        const event = await eventForGuest(eventId, session.uid);
+        return NextResponse.json({ request: result.request, event }, {
+          status: result.status === "created" ? 201 : 200, headers,
+        });
+      }
       case "track_unavailable":
         return requestError(404, result.status, "That song isn’t available on Spotify. Choose another song.");
       case "song_requests_closed":

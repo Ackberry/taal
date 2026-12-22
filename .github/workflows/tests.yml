@@ -172,6 +172,9 @@ jobs:
       - name: RSVP
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:rsvp
+      - name: Song request event details
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:song-request-details
       - name: Event update emails
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: node --test tests/events/event-update-queue.test.mjs

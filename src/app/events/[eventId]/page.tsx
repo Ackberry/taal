@@ -7,8 +7,8 @@ import { GuestContacts } from "@/lib/auth/guest-contacts";
 import { getCurrentSession } from "@/lib/auth/session";
 import { readEventView } from "@/lib/events/event-access";
 import { EventAnnouncements, eventBoardReadLimit, type EventBoardReadResult } from "@/lib/events/event-announcements";
-import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
 import { isEventId } from "@/lib/events/event-record";
+import EventDetailsList from "./event-details-list";
 import PublishEventAnnouncementForm from "./publish-event-announcement-form";
 import RsvpSection from "./rsvp-section";
 import SharedTracklistSection from "./shared-tracklist-section";
@@ -16,10 +16,6 @@ import TrackSearchSection from "./track-search-section";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const timeFormat = new Intl.DateTimeFormat("en-US", {
-  dateStyle: "long", timeStyle: "short", timeZone: "UTC",
-});
 
 const announcementDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
@@ -114,24 +110,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
       {"details" in event && (
         <section aria-labelledby="event-details">
           <h2 id="event-details">Event details</h2>
-          <dl>
-            <dt>Start time</dt>
-            <dd>{event.details.startAt ? (
-              <time dateTime={event.details.startAt}>
-                {timeFormat.format(new Date(event.details.startAt))} UTC
-              </time>
-            ) : "TBA"}</dd>
-            {privateDetailKeys.map((key) => {
-              const value = event.details[key];
-              if (!value && key !== "location") return null;
-              return (
-                <div key={key}>
-                  <dt>{key === "lastEntryTime" ? "Last entry time" : privateDetailFields[key].label}</dt>
-                  <dd>{value ?? "TBA"}</dd>
-                </div>
-              );
-            })}
-          </dl>
+          <EventDetailsList details={event.details} />
         </section>
       )}
       {references && references.length > 0 && (
