@@ -108,12 +108,12 @@ export class EventAnnouncements {
     if (!isEventId(eventId)) return { status: "event_unavailable" };
 
     // Check permission before looking up guest accounts, so a refused caller never reaches Firebase Auth.
-    const allowed = await this.db.runTransaction(async (transaction): Promise<EventBoardPublishResult | null> => {
+    const denied = await this.db.runTransaction(async (transaction): Promise<EventBoardPublishResult | null> => {
       const viewer = await this.readViewer(transaction, eventId, uid);
       if ("status" in viewer) return viewer;
       return (await this.postingPolicy.canPost(viewer)) ? null : { status: "posting_not_allowed" };
     }, { readOnly: true });
-    if (allowed) return allowed;
+    if (denied) return denied;
 
     const recipients = this.recipients();
     await recipients.prefetch(this.db.collection("events").doc(eventId));
