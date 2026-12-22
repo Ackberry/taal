@@ -546,3 +546,33 @@ test("the truncation flag flips exactly between 100 and 101 posts", async (t) =>
   assert.ok(!board.announcements.some(({ id }) => id === "edge-000"));
   assert.match(await (await open(`/events/${event.id}`, guest)).text(), /Showing the latest 100 announcements/);
 });
+
+test("each publication saves an audit entry that outlives the author's access", async (t) => {
+  const [owner, guest, nextOwner] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  await addMember(event, guest);
+  const audits = async () => (await event.collection("auditEntries").get()).docs.map((doc) => doc.data());
+
+  // Refused posts leave no audit entry.
+  await publish(event.id, guest, { text: "Guest post" }, 403);
+  await publish(event.id, owner, { text: "   " }, 400);
+  assert.deepEqual(await audits(), []);
+
+  const first = await publish(event.id, owner, { text: "Doors at 8" }, 201);
+  const second = await publish(event.id, owner, { text: "Bring a jacket" }, 201);
+  const entries = await audits();
+  assert.equal(entries.length, 2);
+  assert.deepEqual(entries.map((entry) => entry.announcementId).sort(), [first.id, second.id].sort());
+  for (const entry of entries) {
+    assert.deepEqual(Object.keys(entry).sort(), ["action", "actorUid", "announcementId", "createdAt"]);
+    assert.equal(entry.action, "event_announcement_published");
+    assert.equal(entry.actorUid, owner.uid);
+    assert.ok(entry.createdAt instanceof Timestamp);
+    assert.ok(!JSON.stringify(entry).includes("Doors at 8"), "the entry does not copy the post text");
+  }
+
+  // The author loses access; the audit history stays.
+  await event.update({ ownerUid: nextOwner.uid });
+  assert.equal((await readBoard(event.id, owner, 404)).code, "event_unavailable");
+  assert.equal((await audits()).length, 2);
+});

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getFirestore, Timestamp, type DocumentReference, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp, type DocumentReference, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
@@ -90,6 +90,13 @@ export class EventAnnouncements {
       const post = viewer.eventRef.collection("announcements").doc();
       const publishedAt = Timestamp.now();
       transaction.create(post, { text, authorUid: uid, publishedAt });
+      // Every publication is audited with the event's other changes. The entry outlives the author's access.
+      transaction.create(viewer.eventRef.collection("auditEntries").doc(), {
+        action: "event_announcement_published",
+        actorUid: uid,
+        announcementId: post.id,
+        createdAt: FieldValue.serverTimestamp(),
+      });
       return { status: "published", announcement: { id: post.id, text, publishedAt: publishedAt.toDate().toISOString() } };
     });
   }
