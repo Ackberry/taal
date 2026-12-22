@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import process from "node:process";
-import { setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
@@ -286,6 +285,13 @@ const hourMs = 60 * 60 * 1_000;
 const iso = (ms) => new Date(ms).toISOString();
 const closeAt = async (event) => (await event.get()).get("songRequestsCloseAt") ?? null;
 
+/** Moves the saved closing time to this instant. The server reads its clock later, so it is at or past it. */
+async function deadlineNow(event) {
+  const at = Date.now();
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(at) });
+  return at;
+}
+
 test("requests close at the scheduled instant and not before", () => {
   const at = Date.parse("2031-04-13T16:47:00.000Z");
   const event = { songRequestsCloseAt: Timestamp.fromMillis(at) };
@@ -333,9 +339,11 @@ test("a passed schedule refuses submissions in the write transaction without a l
   const { lookups, requests } = spotify();
   const browser = { uid: guest, sessionKey: `session-${guest}` };
 
-  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(Date.now() + 1_500) });
+  // Open before the deadline. Then the deadline becomes the current instant, which the submit
+  // transaction reads at or after, so the check meets the deadline without waiting on a timer.
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(Date.now() + hourMs) });
   assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
-  await sleep(1_600);
+  await deadlineNow(event);
   assert.deepEqual(await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" })),
     { status: "song_requests_closed" });
   assert.deepEqual(lookups, [trackId]);
@@ -363,7 +371,6 @@ test("reopening after a passed schedule clears it, and a manual close keeps a sc
 
   assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }), open);
   assert.equal(await closeAt(event), null);
-  await sleep(50);
   assert.equal((await hosts.list(event.id, ownerUid)).availability.open, true, "an expired timer stays cleared");
   assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
 
@@ -396,7 +403,7 @@ test("the route schedules a closing time, and a page opened earlier can't submit
   await expectJson(await put(event.id, otherHost, { closesAt: iso(Date.now() + hourMs) }), 404, "event_unavailable");
   assert.equal(await closeAt(event), null);
 
-  const closesAt = iso(Date.now() + 2_500);
+  const closesAt = iso(Math.ceil((Date.now() + hourMs) / 1_000) * 1_000);
   const saved = await expectJson(await put(event.id, host, { closesAt }), 200);
   assert.deepEqual(saved, { ...open, closesAt });
 
@@ -413,7 +420,9 @@ test("the route schedules a closing time, and a page opened earlier can't submit
   assert.ok(opened.includes("Song requests close"));
   assert.ok(opened.includes(`dateTime="${closesAt}"`));
 
-  await sleep(Math.max(0, Date.parse(closesAt) - Date.now()) + 200);
+  // The deadline passes on the server while the guest's page stays open. Moving the saved time into
+  // the past stands in for waiting, so the test doesn't depend on how fast the app server responds.
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(Date.now() - 1_000) });
   const refused = await postRequest(event.id, guest, { trackId, name: "Sam" });
   assert.equal(refused.status, 409);
   assert.equal((await refused.json()).code, "song_requests_closed");
@@ -675,4 +684,112 @@ test("a closed submission spends one lookup from the guest's budget", async (t) 
     "song_requests_closed");
   assert.equal(await lookupCount(event, guest), before + 1);
   assert.deepEqual(lookups, []);
+});
+
+test("scheduling refuses the current instant and accepts times just inside the range", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const availability = new HostSongRequestAvailability(db);
+
+  // The server's clock is read after these values, so "now" has already passed and the far edge is past the limit.
+  assert.equal(await availability.update(event.id, ownerUid, { closesAt: new Date(Date.now()) }), "invalid_closing_time");
+  assert.equal(await availability.update(event.id, ownerUid, { closesAt: new Date(Date.now() + maxSongRequestCloseDelayMs + 1_000) }),
+    "invalid_closing_time");
+  for (const ms of [Date.now() + 5_000, Date.now() + maxSongRequestCloseDelayMs - 60_000]) {
+    assert.deepEqual(await availability.update(event.id, ownerUid, { closesAt: new Date(ms) }), { ...open, closesAt: iso(ms) });
+  }
+  assert.ok((await closeAt(event)).toMillis() > Date.now() + maxSongRequestCloseDelayMs - hourMs);
+});
+
+test("the owner view switches to a schedule close once the closing time is reached", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const hosts = new HostSongRequests(db);
+  const ahead = Date.now() + hourMs;
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(ahead) });
+  assert.deepEqual((await hosts.list(event.id, ownerUid)).availability, { ...open, closesAt: iso(ahead) });
+
+  const reached = await deadlineNow(event);
+  assert.deepEqual((await hosts.list(event.id, ownerUid)).availability,
+    { open: false, closedAt: iso(reached), closedBy: "schedule", closesAt: null });
+});
+
+test("a manual close followed by a schedule keeps requests closed until reopened", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const { requests } = spotify();
+  const browser = { uid: guest, sessionKey: `session-${guest}` };
+  const availability = new HostSongRequestAvailability(db);
+  const deadline = Math.ceil((Date.now() + hourMs) / 1_000) * 1_000;
+
+  const closed = await availability.update(event.id, ownerUid, { open: false });
+  const scheduled = await availability.update(event.id, ownerUid, { closesAt: new Date(deadline) });
+  assert.deepEqual(scheduled, { ...closed, closesAt: iso(deadline) });
+  assert.equal(scheduled.closedBy, "owner");
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "song_requests_closed");
+
+  // The schedule passes while the manual close is still in place; the owner close is what's reported.
+  await deadlineNow(event);
+  const view = (await new HostSongRequests(db).list(event.id, ownerUid)).availability;
+  assert.deepEqual(view, { open: false, closedAt: closed.closedAt, closedBy: "owner", closesAt: null });
+  // Reopening clears both the manual close and the passed schedule.
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }), open);
+  assert.equal(await closedAt(event), null);
+  assert.equal(await closeAt(event), null);
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
+});
+
+test("a schedule followed by a manual close reopens to the remaining schedule", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  const { requests } = spotify();
+  const browser = { uid: guest, sessionKey: `session-${guest}` };
+  const availability = new HostSongRequestAvailability(db);
+  const deadline = Math.ceil((Date.now() + hourMs) / 1_000) * 1_000;
+
+  await availability.update(event.id, ownerUid, { closesAt: new Date(deadline) });
+  await availability.update(event.id, ownerUid, { open: false });
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }), { ...open, closesAt: iso(deadline) });
+  assert.equal((await requests.submit(event.id, browser, input({ trackId, name: "Sam" }))).status, "created");
+  await deadlineNow(event);
+  assert.equal((await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" }))).status,
+    "song_requests_closed");
+});
+
+test("changing a schedule that already closed requests reopens them without a reopen entry", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const availability = new HostSongRequestAvailability(db);
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(Date.now() - 1_000) });
+  assert.equal((await new HostSongRequests(db).list(event.id, ownerUid)).availability.open, false);
+
+  // Current behavior: a later time replaces the passed one, so requests are open again until then.
+  const later = new Date(Math.ceil((Date.now() + hourMs) / 1_000) * 1_000);
+  assert.deepEqual(await availability.update(event.id, ownerUid, { closesAt: later }), { ...open, closesAt: later.toISOString() });
+  assert.deepEqual(await auditActions(event), ["event_song_requests_close_scheduled"]);
+
+  // Clearing a passed schedule reopens them the same way.
+  await event.update({ songRequestsCloseAt: Timestamp.fromMillis(Date.now() - 1_000) });
+  assert.deepEqual(await availability.update(event.id, ownerUid, { closesAt: null }), open);
+  assert.deepEqual(await auditActions(event), ["event_song_requests_close_scheduled", "event_song_requests_close_cleared"]);
+});
+
+test("the route accepts only UTC closing times with milliseconds", async (t) => {
+  const host = await signIn();
+  const { event } = await createEvent(t, host.uid);
+  const base = new Date(Math.ceil((Date.now() + 2 * hourMs) / 1_000) * 1_000).toISOString();
+  const offsets = [
+    base.replace(".000Z", ".000+02:00"),
+    base.replace(".000Z", ".000-05:00"),
+    base.replace(".000Z", "Z"),
+    base.replace(".000Z", ".000"),
+    base.replace("Z", "z"),
+    base.slice(0, 16),
+    base.slice(0, 10),
+    Date.parse(base),
+  ];
+  for (const closesAt of offsets) {
+    await expectJson(await put(event.id, host, { closesAt }), 400, "invalid_input");
+  }
+  assert.equal(await closeAt(event), null);
+  assert.equal((await expectJson(await put(event.id, host, { closesAt: base }), 200)).closesAt, base);
 });
