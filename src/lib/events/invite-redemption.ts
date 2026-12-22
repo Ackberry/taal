@@ -1,6 +1,6 @@
 import "server-only";
 
-import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { eventAccountKey, type EventParticipant } from "./event-participant";
 import { parseGuestInviteSegment } from "./invite-input";
@@ -75,7 +75,8 @@ export class InviteRedemption {
           waitlistPosition: null,
           joinedAt: now,
         };
-        transaction.set(participantRef, membership, { merge: true });
+        // A returning guest starts with standard access, so grants from an earlier membership are cleared.
+        transaction.set(participantRef, { ...membership, grants: FieldValue.delete() }, { merge: true });
       }
 
       return { status: "redeemed", eventId: invite.eventId };

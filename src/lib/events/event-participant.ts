@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import type { DocumentReference, Timestamp, Transaction } from "firebase-admin/firestore";
+import type { EventGrant } from "./event-grants";
 
 export type EventParticipant = {
   uid: string;
@@ -10,6 +11,7 @@ export type EventParticipant = {
   rsvpStatus: "none" | "waitlisted" | "confirmed";
   waitlistPosition: number | null;
   joinedAt: Timestamp;
+  grants?: EventGrant[];
 };
 
 export function eventAccountKey(uid: string): string {
