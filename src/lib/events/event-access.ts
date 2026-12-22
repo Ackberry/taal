@@ -8,6 +8,7 @@ import { eventImageSummary, eventPhotoDocumentId, isEventImageId, type EventImag
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import type { PrivateEventDetails } from "./event-details-input";
 import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
+import { hasEventGrant } from "./event-grants";
 import { songRequestAvailability } from "./song-request-availability";
 
 export type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
@@ -21,6 +22,8 @@ type MemberEventView = { name: string; photo?: EventImageSummary } & (
     songRequestsOpen: boolean;
     /** The scheduled closing time while requests are open. Omitted without an active schedule. */
     songRequestsClosesAt?: string;
+    /** Present when the guest holds the edit-details grant. The editors check it again on each write. */
+    canEditDetails?: true;
   }
   | { role: "guest"; rsvpStatus: "none" | "waitlisted" }
 );
@@ -56,6 +59,7 @@ function memberEventView(event: EventRecord, guest: EventParticipant | undefined
         details: eventDetails(event),
         songRequestsOpen: open,
         ...(open && closesAt && { songRequestsClosesAt: closesAt }),
+        ...(hasEventGrant(guest, "editDetails") && { canEditDetails: true as const }),
       };
     }
     case "none":

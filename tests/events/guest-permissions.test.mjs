@@ -379,22 +379,29 @@ test("audit entries hold only the documented fields", async () => {
   for (const secret of [guest.email, guest.uid, owner.email]) assert.equal(text.includes(secret), false, secret);
 });
 
-test("grants never appear in guest-facing responses, pages, previews, or listings", async () => {
+test("guest editors see their edit link while raw grants stay private", async () => {
   const [owner, guest, outsider] = await Promise.all([signIn(), signIn(), signIn()]);
   const event = await createEvent(owner, 5);
   await event.update({ listed: true, name: "Listed permissions event" });
   const guestRef = await addMember(event, guest);
   const invite = await createInvite(event);
   await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
-  const leaks = /postAnnouncements|editDetails|Publish announcements|Edit event details|grants/;
+  const grantData = /postAnnouncements|editDetails|Publish announcements|grants/;
+  const leaks = new RegExp(`${grantData.source}|Edit event details|canEditDetails`);
   const fetchText = async (path, account, status = 200) => {
     const response = await fetch(appOrigin + path, { headers: account ? { cookie: account.cookie } : {}, redirect: "manual" });
     assert.equal(response.status, status, path);
     return response.text();
   };
 
-  assert.doesNotMatch(await fetchText(`/api/events/${event.id}`, guest), leaks);
-  assert.doesNotMatch(await fetchText(`/events/${event.id}`, guest), leaks);
+  const editorView = await fetchText(`/api/events/${event.id}`, guest);
+  assert.doesNotMatch(editorView, grantData);
+  assert.equal(JSON.parse(editorView).canEditDetails, true);
+  const editorPage = await fetchText(`/events/${event.id}`, guest);
+  assert.doesNotMatch(editorPage, grantData);
+  assert.ok(editorPage.includes(`href="/host/events/${event.id}/details"`));
+  assert.doesNotMatch(await fetchText(`/api/events/${event.id}`, outsider), leaks);
+  assert.doesNotMatch(await fetchText(`/events/${event.id}`, outsider), leaks);
   for (const account of [guest, outsider]) {
     const listings = await fetchText("/", account);
     assert.match(listings, /Listed permissions event/);
