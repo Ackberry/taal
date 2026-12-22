@@ -272,6 +272,18 @@ Errors return `{ code, message }`. Expect `400` for invalid input, `401` for a m
 
 With Next.js and both Firebase emulators running, run `npm run test:event-capacity` to verify capacity updates, removals, and concurrent RSVPs.
 
+## Host event block interface
+
+Removing a guest blocks the account for that event. From `/host/events`, use **Manage blocked accounts** to open `/host/events/{eventId}/blocks`. The owner-only page lists blocked accounts by verified sign-in email or phone number, newest block first, with a **Clear block** button for each. Clearing a block restores eligibility only. The membership stays removed with no RSVP, so the guest must redeem a live invite and submit a fresh RSVP under the usual capacity and waitlist rules. They rejoin with standard guest access. Other blocks stay in effect.
+
+`GET /api/host/events/{eventId}/blocks` requires the event owner’s verified session. Success returns `200 { name, blockedGuests }`. Each blocked guest is `{ participantId, label, blockedAt }`, where `label` is the account’s verified sign-in email or phone number, or `Guest` followed by the start of the participant ID, and `blockedAt` is an ISO timestamp.
+
+`DELETE /api/host/events/{eventId}/blocks/{participantId}` requires the event owner’s verified session and the app’s origin. Send no body. It clears that participant’s block in a transaction that rechecks ownership and changes only `blockedAt`. Success returns `204` with an empty body. Repeating a clear for the same account also returns `204`.
+
+Errors return `{ code, message }`. Expect `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for a clear from the wrong origin, `404 event_unavailable` for a missing event or a caller who is not the owner, `404 block_unavailable` when the participant is not blocked or was never removed, and `503 events_unavailable` if the service is unavailable. Responses use `Cache-Control: private, no-store`.
+
+With Next.js and both Firebase emulators running, run `npm run test:event-blocks` to verify owner-only access, eligibility-only clearing, rejoining through a live invite, and concurrent clears.
+
 ## Seed an event for invite tests
 
 With the app and both emulators running, sign in as the test host. Find that account’s UID in the local [Authentication emulator](http://127.0.0.1:4000/auth). Seed a private event using the UID, a lowercase event ID, a future UTC start timestamp or `tba`, and an optional RSVP capacity.
