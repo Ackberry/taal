@@ -307,9 +307,9 @@ test("a revoke that commits while an upload is processing deletes the stored fil
   const event = await createEvent(t, owner);
   cleanUp(t, event);
   const ref = await addGuest(event, guest, editor());
-  // A large image keeps the upload busy after its first access check, so the revoke lands before the save.
-  const bytes = await sharp({ create: { width: 4_000, height: 3_000, channels: 3, background: "#963" } })
-    .png({ compressionLevel: 0 }).toBuffer();
+  // Many pixels keep the server processing after its first access check, so the revoke can land before the save.
+  // The file itself stays small: an oversized upload is refused early, and closing that connection can fail the request.
+  const bytes = await sharp({ create: { width: 4_000, height: 3_000, channels: 3, background: "#963" } }).png().toBuffer();
   const body = new globalThis.FormData();
   body.set("kind", "reference");
   body.set("image", new Blob([bytes], { type: "image/png" }), "large.png");
@@ -318,8 +318,10 @@ test("a revoke that commits while an upload is processing deletes the stored fil
   const revoked = await endAccess.revoke(event, owner, guest, ref);
   assert.equal(revoked.status, 200);
   const result = await pending;
-  assert.ok([201, 404, 413].includes(result.status), String(result.status));
-  assert.deepEqual(await storedObjects(event), await mediaPaths(event));
+  assert.ok([201, 404].includes(result.status), String(result.status));
+  const media = await mediaPaths(event);
+  assert.equal(media.length, result.status === 201 ? 1 : 0);
+  assert.deepEqual(await storedObjects(event), media);
 });
 
 test("two editors and the owner saving at once all land, each audited as its author", async (t) => {
