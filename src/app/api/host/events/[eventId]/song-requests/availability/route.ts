@@ -29,11 +29,16 @@ export async function PUT(
     }
 
     const input = parseSongRequestAvailability(await request.json().catch(() => null));
-    if (!input) return availabilityError(400, "invalid_input", "Choose whether song requests are open.");
+    if (!input) {
+      return availabilityError(400, "invalid_input", "Choose whether song requests are open, or send a closing time.");
+    }
 
     const { eventId } = await params;
-    const availability = await new HostSongRequestAvailability().update(eventId, session.uid, input.open);
+    const availability = await new HostSongRequestAvailability().update(eventId, session.uid, input);
     if (!availability) return availabilityError(404, "event_unavailable", "This event is unavailable.");
+    if (availability === "invalid_closing_time") {
+      return availabilityError(400, availability, "Choose a closing time in the future and within a year.");
+    }
     return NextResponse.json(availability, { headers });
   } catch {
     console.error("Taal could not change song request availability for an event.");

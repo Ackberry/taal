@@ -8,13 +8,20 @@ import { eventImageSummary, eventPhotoDocumentId, isEventImageId, type EventImag
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import type { PrivateEventDetails } from "./event-details-input";
 import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
-import { songRequestsOpen } from "./song-request-record";
+import { songRequestAvailability } from "./song-request-availability";
 
 export type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
 
 type MemberEventView = { name: string; photo?: EventImageSummary } & (
   | { role: "host"; details: EventDetails }
-  | { role: "guest"; rsvpStatus: "confirmed"; details: EventDetails; songRequestsOpen: boolean }
+  | {
+    role: "guest";
+    rsvpStatus: "confirmed";
+    details: EventDetails;
+    songRequestsOpen: boolean;
+    /** The scheduled closing time while requests are open. Omitted without an active schedule. */
+    songRequestsClosesAt?: string;
+  }
   | { role: "guest"; rsvpStatus: "none" | "waitlisted" }
 );
 
@@ -41,8 +48,16 @@ function memberEventView(event: EventRecord, guest: EventParticipant | undefined
 
   const base = { name: event.name, role: "guest" } as const;
   switch (guest.rsvpStatus) {
-    case "confirmed":
-      return { ...base, rsvpStatus: "confirmed", details: eventDetails(event), songRequestsOpen: songRequestsOpen(event) };
+    case "confirmed": {
+      const { open, closesAt } = songRequestAvailability(event, Date.now());
+      return {
+        ...base,
+        rsvpStatus: "confirmed",
+        details: eventDetails(event),
+        songRequestsOpen: open,
+        ...(open && closesAt && { songRequestsClosesAt: closesAt }),
+      };
+    }
     case "none":
     case "waitlisted":
       return { ...base, rsvpStatus: guest.rsvpStatus };
