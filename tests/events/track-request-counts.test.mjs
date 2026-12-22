@@ -10,6 +10,7 @@ import { parseSongRequestInput } from "../../src/lib/events/song-request-input.t
 import { TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
+import { appOrigin, signIn } from "./emulator-session.mjs";
 
 process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
@@ -209,4 +210,28 @@ test("only the event owner can read counts", async (t) => {
   assert.equal(await counts.read(`test-${randomUUID()}`, ownerUid), null);
   assert.equal(await counts.read("Bad_ID", ownerUid), null);
   assert.equal((await counts.read(event.id, ownerUid)).review[0].requestCount, 1);
+});
+
+test("the count route answers only the signed-in owner and never includes names", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await legacyRequest(event, "d".repeat(64), trackId, Timestamp.now());
+  const read = (account, eventId = event.id) => fetch(`${appOrigin}/api/host/events/${eventId}/track-requests`, {
+    headers: account ? { cookie: account.cookie } : {},
+  });
+  const expectJson = async (response, status) => {
+    const text = await response.text();
+    assert.equal(response.status, status, text);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    return JSON.parse(text);
+  };
+
+  assert.equal((await expectJson(await read(null), 401)).code, "sign_in_required");
+  assert.equal((await expectJson(await read(guest), 404)).code, "event_unavailable");
+  assert.equal((await expectJson(await read(host, "Bad_ID"), 404)).code, "event_unavailable");
+
+  const body = await expectJson(await read(host), 200);
+  assert.deepEqual(Object.keys(body).sort(), ["onPlaylist", "review", "totalRequests", "tracklistSynced"]);
+  assert.equal(body.review[0].requestCount, 1);
+  assert.doesNotMatch(JSON.stringify(body), /Earlier guest|uid-|participantId/);
 });
