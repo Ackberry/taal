@@ -142,12 +142,9 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
   const waiting = waitUntil !== null;
   const nameError = request.status === "failed" && request.field === "name";
   let statusText = "";
+  // Once sent, focus moves to the confirmation, whose heading states the outcome, so the status
+  // line stays empty instead of announcing it a second time.
   if (request.status === "sending") statusText = `Sending your request for ${trackLabel}…`;
-  else if (request.status === "sent") {
-    statusText = request.repeated
-      ? `You already requested ${trackLabel}.`
-      : `Request sent for ${trackLabel}.`;
-  }
 
   return (
     <form className="stack song-request-form" onSubmit={handleSubmit} noValidate>
