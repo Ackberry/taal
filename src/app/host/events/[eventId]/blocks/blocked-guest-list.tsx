@@ -62,7 +62,8 @@ export default function BlockedGuestList({ eventId, blockedGuests }: { eventId: 
               <span>{guest.label}</span>
               {" · "}
               <span>Blocked {formatBlockedAt(guest.blockedAt)}</span>{" "}
-              <button className="button button-secondary" type="button" disabled={pending}
+              {/* aria-disabled keeps keyboard focus on the button while a clear runs; clearBlock ignores clicks then. */}
+              <button className="button button-secondary" type="button" aria-disabled={pending || undefined}
                 aria-label={`Clear block for ${guest.label}`} onClick={() => void clearBlock(guest)}>
                 {clearing === guest.participantId ? "Clearing…" : "Clear block"}
               </button>

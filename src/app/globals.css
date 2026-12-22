@@ -101,7 +101,8 @@ textarea {
 }
 
 button:disabled,
-.spotify-playlist-picker button[aria-disabled="true"] {
+.spotify-playlist-picker button[aria-disabled="true"],
+.host-events-page .button[aria-disabled="true"] {
   opacity: 0.65;
 }
 
