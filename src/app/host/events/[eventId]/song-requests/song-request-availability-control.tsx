@@ -77,7 +77,9 @@ export default function SongRequestAvailabilityControl(
       });
       return;
     }
-    void save({ closesAt: time.date.toISOString() }, () => "Closing time saved.");
+    const wasOpen = availability.open;
+    void save({ closesAt: time.date.toISOString() }, (result) =>
+      result.open && !wasOpen ? "Closing time saved. Song requests reopened." : "Closing time saved.");
   }
 
   function clearSchedule() {
@@ -120,7 +122,8 @@ export default function SongRequestAvailabilityControl(
         <p className="invite-meta">
           {availability.closesAt ? (
             <>Requests close automatically at <EventStartTime startAt={availability.closesAt} />.</>
-          ) : "No closing time is set."}
+          ) : availability.closedBy === "schedule" ? "Saving a new closing time reopens song requests."
+            : "No closing time is set."}
         </p>
         <label htmlFor="song-request-closes-at">Close requests at</label>
         <input ref={timeInput} id="song-request-closes-at" name="closesAt" type="datetime-local" required value={localTime}

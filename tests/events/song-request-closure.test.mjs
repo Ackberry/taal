@@ -473,6 +473,12 @@ test("pages show a countdown only while a schedule is active and requests are op
   await expectJson(await put(event.id, host, { open: true }), 200);
   await expectJson(await put(event.id, host, { closesAt: null }), 200);
   assert.equal((await guestPage()).includes("Song requests close"), false);
+
+  // After a scheduled close, the owner page says that a new closing time reopens requests.
+  await event.update({ songRequestsCloseAt: Timestamp.now() });
+  const passed = await ownerPage();
+  assert.ok(passed.includes("The scheduled closing time passed at"));
+  assert.ok(passed.includes("Saving a new closing time reopens song requests."));
 });
 
 /** Fake Spotify whose track lookup runs `during` while the request is between its two transactions. */
