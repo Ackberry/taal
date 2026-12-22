@@ -30,6 +30,7 @@
     "seed:test-event": "node scripts/seed-test-event.mjs",
     "test:redemption": "node --test tests/events/invite-redemption.test.mjs",
     "test:rsvp": "node --test tests/events/guest-rsvp.test.mjs",
+    "test:tracklist-sharing": "node --test tests/events/tracklist-sharing.test.mjs",
     "test:rsvp-confirmation-email": "node --test tests/events/rsvp-confirmation-email.test.mjs",
     "test:waitlist-texts": "node --test tests/events/waitlist-approval-texts.test.mjs"
   },
