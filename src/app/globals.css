@@ -103,6 +103,7 @@ textarea {
 button:disabled,
 .spotify-playlist-picker button[aria-disabled="true"],
 .song-request-availability button[aria-disabled="true"],
+.tracklist-sharing-form button[aria-disabled="true"],
 .song-request-form button[aria-disabled="true"] {
   opacity: 0.65;
 }
@@ -112,6 +113,7 @@ button:disabled {
 }
 
 .spotify-playlist-picker button[aria-disabled="true"],
+.tracklist-sharing-form button[aria-disabled="true"],
 .song-request-form button[aria-disabled="true"] {
   cursor: default;
 }
