@@ -8,13 +8,21 @@ import { eventImageSummary, eventPhotoDocumentId, isEventImageId, type EventImag
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import type { PrivateEventDetails } from "./event-details-input";
 import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
+import { hasEventGrant } from "./event-grants";
 import { songRequestsOpen } from "./song-request-record";
 
 export type EventDetails = { startAt: string | null; referenceImages?: EventImageSummary[] } & PrivateEventDetails;
 
 type MemberEventView = { name: string; photo?: EventImageSummary } & (
   | { role: "host"; details: EventDetails }
-  | { role: "guest"; rsvpStatus: "confirmed"; details: EventDetails; songRequestsOpen: boolean }
+  | {
+    role: "guest";
+    rsvpStatus: "confirmed";
+    details: EventDetails;
+    songRequestsOpen: boolean;
+    /** Present when the guest holds the edit-details grant. The editors check it again on each write. */
+    canEditDetails?: true;
+  }
   | { role: "guest"; rsvpStatus: "none" | "waitlisted" }
 );
 
@@ -42,7 +50,13 @@ function memberEventView(event: EventRecord, guest: EventParticipant | undefined
   const base = { name: event.name, role: "guest" } as const;
   switch (guest.rsvpStatus) {
     case "confirmed":
-      return { ...base, rsvpStatus: "confirmed", details: eventDetails(event), songRequestsOpen: songRequestsOpen(event) };
+      return {
+        ...base,
+        rsvpStatus: "confirmed",
+        details: eventDetails(event),
+        songRequestsOpen: songRequestsOpen(event),
+        ...(hasEventGrant(guest, "editDetails") && { canEditDetails: true as const }),
+      };
     case "none":
     case "waitlisted":
       return { ...base, rsvpStatus: guest.rsvpStatus };

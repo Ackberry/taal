@@ -215,3 +215,33 @@ test("the editing grant opens no owner controls", async (t) => {
   assert.deepEqual((await otherRef.get()).data(), otherBefore);
   assert.equal((await db.collection("eventInvites").where("eventId", "==", event.id).get()).size, 0);
 });
+
+test("the event page links editors to the editors, which show no owner navigation", async (t) => {
+  const [owner, guest, plain] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner);
+  await addGuest(event, guest, editor());
+  await addGuest(event, plain);
+  const html = async (path, account) => {
+    const response = await request(path, account);
+    assert.equal(response.status, 200, path);
+    return response.text();
+  };
+
+  const view = await json(await request(`/api/events/${event.id}`, guest), 200);
+  assert.equal(view.canEditDetails, true);
+  assert.equal("canEditDetails" in await json(await request(`/api/events/${event.id}`, plain), 200), false);
+
+  const eventPage = await html(`/events/${event.id}`, guest);
+  assert.match(eventPage, /aria-label="Edit this event"/);
+  for (const path of ["details", "schedule", "media"]) {
+    assert.ok(eventPage.includes(`href="/host/events/${event.id}/${path}"`), path);
+  }
+  assert.doesNotMatch(await html(`/events/${event.id}`, plain), /Edit this event/);
+
+  for (const path of ["details", "schedule", "media"]) {
+    const editorPage = await html(`/host/events/${event.id}/${path}`, guest);
+    assert.ok(editorPage.includes(`href="/events/${event.id}"`), path);
+    assert.doesNotMatch(editorPage, /Back to host events|Manage guest invites|href="\/host\/events"/, path);
+    assert.match(await html(`/host/events/${event.id}/${path}`, owner), /Back to host events/, path);
+  }
+});

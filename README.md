@@ -359,6 +359,8 @@ A confirmed guest the owner granted **Edit event details** can use the same deta
 
 `readEventEditor` in `src/lib/events/event-editor-access.ts` is the one check for these editors. It allows the owner, or a guest holding the grant with an active, unblocked membership and a confirmed RSVP. Each write repeats it inside the transaction that saves the change, so revoking the grant, canceling, or removal blocks the next write, including one sent from an editor that was already open. An image upload is also checked before the file is read and stored. Anyone else gets the owner editors’ `404` response.
 
+On the event page, such a guest sees **Edit event details**, **Edit date and time**, and **Manage event images** links to the editor pages at `/host/events/{eventId}/details`, `/schedule`, and `/media`. Those pages hide links to owner controls. `GET /api/events/{eventId}` includes `canEditDetails: true` for a confirmed guest with the grant and omits it otherwise.
+
 The grant gives no access to owner controls. Capacity, guests and permissions, listing and featured artists, invites, blocks, song requests, tracklist sharing, and the Spotify playlist keep checking event ownership, and their pages return 404 to editors.
 
 With Next.js and the Auth, Firestore, and Storage emulators running, run `npm run test:guest-event-editing` to check editing as a guest, refused writes after revocation, cancellation, or removal, and refused owner controls.
