@@ -415,3 +415,60 @@ test("a batch with an unknown kind is set aside without holding later batches", 
   assert.equal(f.sendLog.length, 1);
   assert.equal(f.sendLog[0].email, "guest-b@example.test");
 });
+
+test("announcement batches send after pending confirmations and updates, to the latest address, once each", { skip }, async (t) => {
+  const f = await fixture(t, "email-announcement");
+  const participants = f.deliveries.firestore.collection("events").doc("queue-test").collection("participants");
+  const joinedAt = timestamp("2032-01-01T00:00:00Z");
+  const recipient = (id) => ({ participantId: id, uid: id, joinedAt });
+  // The app records who had an address when the post was published. Guest c is phone-only with a saved contact.
+  await f.contacts.doc("c").set({ contactEmail: "saved-c@example.test" });
+  await f.batches.doc("announcement-1").create({
+    kind: "announcement", eventId: "queue-test", createdAt: timestamp("2032-01-01T23:55:00Z"),
+    recipients: ["a", "b", "c"].map(recipient), state: "pending",
+  });
+  await f.batches.doc("rsvp-c-1").create({
+    kind: "rsvp-confirmation", eventId: "queue-test", createdAt: timestamp("2032-01-01T23:56:00Z"),
+    recipients: [recipient("c")], state: "pending",
+  });
+  await f.queue("update", ["a"]);
+  // After publication, guest a saves a new address and guest b cancels.
+  await f.contacts.doc("a").set({ contactEmail: "latest-a@example.test" });
+  await participants.doc("b").update({ membershipStatus: "canceled", rsvpStatus: "none" });
+
+  // The provider asks for a retry on the second announcement.
+  let refusals = 0;
+  const sendEmail = async (message) => {
+    if (/announcement/.test(message.subject) && message.email === "saved-c@example.test" && refusals++ === 0) return "retry";
+    f.sendLog.push(message);
+    return "sent";
+  };
+  await f.run({ limit: 10, sendEmail });
+  assert.deepEqual(f.sendLog.map(({ subject, email }) => [subject, email]), [
+    ["Taal · RSVP confirmed", "saved-c@example.test"],
+    ["Taal · Event details changed", "latest-a@example.test"],
+    ["Taal · New event announcement", "latest-a@example.test"],
+  ]);
+  assert.equal((await f.deliveries.doc("announcement-1-c").get()).get("state"), "queued");
+
+  f.setTime("2032-01-01T23:59:10Z");
+  await f.run({ limit: 10, sendEmail });
+  await f.run({ limit: 10, sendEmail });
+  assert.equal(f.sendLog.length, 4);
+  assert.deepEqual([f.sendLog[3].subject, f.sendLog[3].email], ["Taal · New event announcement", "saved-c@example.test"]);
+  assert.equal(f.sendLog[3].textContent,
+    "Event listing name\n\nA new announcement is available.\n\nOpen the event in Taal: https://taal.example.test/events/queue-test");
+  assert.equal((await f.quota.get()).get("used"), 4);
+
+  const expanded = await f.batches.doc("announcement-1").get();
+  assert.equal(expanded.get("state"), "expanded");
+  for (const [id, state, reason] of [["a", "sent", "sent"], ["b", "skipped", "ineligible"], ["c", "sent", "sent"]]) {
+    const delivery = await f.deliveries.doc(`announcement-1-${id}`).get();
+    assert.equal(delivery.get("kind"), "announcement");
+    assert.equal(delivery.get("priority"), 1);
+    assert.equal(delivery.get("state"), state);
+    assert.equal(delivery.get("reason"), reason);
+    assert.equal(delivery.get("labels"), undefined);
+    assert.doesNotMatch(JSON.stringify(delivery.data()), /@example\.test|Private location/);
+  }
+});
