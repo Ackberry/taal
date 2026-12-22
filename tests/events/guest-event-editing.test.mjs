@@ -5,13 +5,16 @@ import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
 import sharp from "sharp";
 import { appOrigin, signIn } from "./emulator-session.mjs";
 
 process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 process.env.FIREBASE_STORAGE_EMULATOR_HOST = "127.0.0.1:9199";
+process.env.STORAGE_EMULATOR_HOST ??= "http://127.0.0.1:9199";
 const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
+const bucket = getStorage(initializeApp({ projectId: "demo-taal", storageBucket: "demo-taal.appspot.com" }, "storage")).bucket();
 const futureStart = () => new Date(Math.ceil((Date.now() + 30 * 86_400_000) / 1_000) * 1_000).toISOString();
 
 async function createEvent(t, owner, fields = {}) {
@@ -244,4 +247,211 @@ test("the event page links editors to the editors, which show no owner navigatio
     assert.doesNotMatch(editorPage, /Back to host events|Manage guest invites|href="\/host\/events"/, path);
     assert.match(await html(`/host/events/${event.id}/${path}`, owner), /Back to host events/, path);
   }
+});
+
+const storedObjects = async (event) => (await bucket.getFiles({ prefix: `events/${event.id}/` }))[0].map((file) => file.name).sort();
+const mediaPaths = async (event) => (await event.collection("media").get()).docs.map((doc) => doc.get("objectPath")).sort();
+
+function cleanUp(t, event) {
+  t.after(async () => {
+    await bucket.deleteFiles({ prefix: `events/${event.id}/` });
+    const batches = await db.collection("eventEmailBatches").where("eventId", "==", event.id).get();
+    await Promise.all(batches.docs.map((doc) => doc.ref.delete()));
+  });
+}
+
+const endAccess = {
+  revoke: (event, owner, guest, ref) => request(`/api/host/events/${event.id}/guests/${ref.id}/permissions`, owner,
+    { method: "PUT", body: { grants: [] } }),
+  cancel: (event, owner, guest) => request(`/api/events/${event.id}/rsvp`, guest, { method: "DELETE" }),
+  remove: (event, owner, guest, ref) => request(`/api/host/events/${event.id}/guests/${ref.id}`, owner, { method: "DELETE" }),
+};
+
+test("a guest with only the publishing grant can't edit", async (t) => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner);
+  cleanUp(t, event);
+  await addGuest(event, guest, { grants: ["postAnnouncements"] });
+
+  assert.equal((await json(await patchDetails(event, guest, { name: "Taken over" }), 404)).code, "event_unavailable");
+  assert.equal((await json(await reschedule(event, guest, futureStart()), 404)).code, "event_unavailable");
+  assert.equal((await json(await upload(event, guest), 404)).code, "media_not_found");
+  for (const path of ["details", "schedule", "media"]) {
+    assert.equal((await request(`/host/events/${event.id}/${path}`, guest)).status, 404, path);
+  }
+  assert.equal("canEditDetails" in await json(await request(`/api/events/${event.id}`, guest), 200), false);
+  assert.deepEqual(await storedObjects(event), []);
+  assert.deepEqual(await audit(event), []);
+});
+
+test("a detail edit racing a revoke, cancel, or removal either saves as the guest or changes nothing", async (t) => {
+  const owner = await signIn();
+  for (const [name, end] of Object.entries(endAccess)) {
+    for (const editFirst of [true, false]) {
+      const guest = await signIn();
+      const event = await createEvent(t, owner);
+      cleanUp(t, event);
+      const ref = await addGuest(event, guest, editor());
+      const edit = () => patchDetails(event, guest, { location: `Edited during ${name}` });
+      const [first, second] = await Promise.all(editFirst ? [edit(), end(event, owner, guest, ref)] : [end(event, owner, guest, ref), edit()]);
+      const [edited, ended] = editFirst ? [first, second] : [second, first];
+      assert.ok([200, 204].includes(ended.status), `${name}: ${await ended.clone().text()}`);
+      assert.ok([200, 404].includes(edited.status), `${name}: ${edited.status}`);
+
+      const saved = (await event.get()).get("privateDetails")?.location;
+      const entries = await audit(event);
+      const guestEntries = entries.filter(({ actorUid }) => actorUid === guest.uid);
+      if (edited.status === 200) {
+        assert.equal(saved, `Edited during ${name}`);
+        assert.equal(guestEntries.length, 1);
+      } else {
+        assert.equal(saved, undefined);
+        assert.equal(guestEntries.length, 0);
+      }
+      // Whatever the order, the open editor can't write afterwards.
+      assert.equal((await patchDetails(event, guest, { location: "After" })).status, 404, name);
+    }
+  }
+});
+
+test("an image upload racing a revoke, cancel, or removal leaves no orphaned file", async (t) => {
+  const owner = await signIn();
+  for (const [name, end] of Object.entries(endAccess)) {
+    for (const uploadFirst of [true, false]) {
+      const guest = await signIn();
+      const event = await createEvent(t, owner);
+      cleanUp(t, event);
+      const ref = await addGuest(event, guest, editor());
+      const send = () => upload(event, guest);
+      const [first, second] = await Promise.all(uploadFirst ? [send(), end(event, owner, guest, ref)] : [end(event, owner, guest, ref), send()]);
+      const uploaded = uploadFirst ? first : second;
+      assert.ok([201, 404].includes(uploaded.status), `${name}: ${uploaded.status} ${await uploaded.clone().text()}`);
+
+      const media = await mediaPaths(event);
+      assert.deepEqual(await storedObjects(event), media, `${name}: stored files match saved records`);
+      assert.equal(media.length, uploaded.status === 201 ? 1 : 0, name);
+      assert.equal((await upload(event, guest)).status, 404, name);
+      assert.deepEqual(await storedObjects(event), media, name);
+    }
+  }
+});
+
+test("a revoke that commits while an upload is processing deletes the stored file", async (t) => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner);
+  cleanUp(t, event);
+  const ref = await addGuest(event, guest, editor());
+  // A large image keeps the upload busy after its first access check, so the revoke lands before the save.
+  const bytes = await sharp({ create: { width: 4_000, height: 3_000, channels: 3, background: "#963" } })
+    .png({ compressionLevel: 0 }).toBuffer();
+  const body = new globalThis.FormData();
+  body.set("kind", "reference");
+  body.set("image", new Blob([bytes], { type: "image/png" }), "large.png");
+  body.set("alt", "Large");
+  const pending = request(`/api/host/events/${event.id}/media`, guest, { method: "POST", body, json: false });
+  const revoked = await endAccess.revoke(event, owner, guest, ref);
+  assert.equal(revoked.status, 200);
+  const result = await pending;
+  assert.ok([201, 404, 413].includes(result.status), String(result.status));
+  assert.deepEqual(await storedObjects(event), await mediaPaths(event));
+});
+
+test("two editors and the owner saving at once all land, each audited as its author", async (t) => {
+  const [owner, first, second] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner);
+  cleanUp(t, event);
+  await Promise.all([addGuest(event, first, editor()), addGuest(event, second, editor())]);
+
+  const results = await Promise.all([
+    patchDetails(event, first, { location: "Hall A" }),
+    patchDetails(event, second, { dressCode: "All white" }),
+    patchDetails(event, owner, { contact: "Text the host line" }),
+    reschedule(event, second, futureStart()),
+  ]);
+  for (const response of results) assert.equal(response.status, 200, await response.clone().text());
+  const saved = (await event.get()).data();
+  assert.deepEqual(saved.privateDetails, { location: "Hall A", dressCode: "All white", contact: "Text the host line" });
+  const actors = (await audit(event)).map(({ actorUid }) => actorUid).sort();
+  assert.deepEqual(actors, [first.uid, second.uid, second.uid, owner.uid].sort());
+
+  // Competing names: one wins, and the audit entries name both authors.
+  const names = await Promise.all([patchDetails(event, first, { name: "First name" }), patchDetails(event, second, { name: "Second name" })]);
+  for (const response of names) assert.equal(response.status, 200);
+  assert.ok(["First name", "Second name"].includes((await event.get()).get("name")));
+});
+
+test("editor pages and responses carry no owner-only data", async (t) => {
+  const [owner, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const profileId = randomUUID();
+  const event = await createEvent(t, owner, {
+    listed: true, featuredArtists: ["Secret Headliner"],
+    spotifyPlaylist: { id: "playlistSecret01", name: "Private Playlist Name", accountId: "spotify-account" },
+  });
+  cleanUp(t, event);
+  await addGuest(event, guest, editor());
+  await addGuest(event, other);
+  const host = db.collection("hostAccounts").doc(owner.uid);
+  t.after(() => host.delete());
+  await host.create({ profileId, displayName: "Owner Display" });
+  const inviteToken = randomUUID().replaceAll("-", "");
+  const invite = db.collection("eventInvites").doc(inviteToken);
+  t.after(() => invite.delete());
+  await invite.create({ eventId: event.id, slug: "owner-only-slug", createdAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 3_600_000), expirationMode: "manual", disabledAt: null });
+
+  const secrets = [inviteToken, "owner-only-slug", "Private Playlist Name", "playlistSecret01", "spotify-account",
+    other.uid, other.email, owner.email, "capacity", "mediaCount"];
+  const bodies = [];
+  for (const path of ["details", "schedule", "media"]) {
+    const response = await request(`/host/events/${event.id}/${path}`, guest);
+    assert.equal(response.status, 200, path);
+    bodies.push([path, await response.text()]);
+  }
+  bodies.push(["patch", await (await patchDetails(event, guest, { location: "Hall" })).text()]);
+  bodies.push(["reschedule", await (await reschedule(event, guest, futureStart())).text()]);
+  bodies.push(["upload", await (await upload(event, guest)).text()]);
+  bodies.push(["event api", await (await request(`/api/events/${event.id}`, guest)).text()]);
+  for (const [label, text] of bodies) {
+    for (const secret of secrets) assert.ok(!text.includes(secret), `${label} includes ${secret}`);
+  }
+});
+
+test("editors get the owner routes' exact 404 with valid bodies, and nothing changes", async (t) => {
+  const [owner, guest, other, blocked] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const event = await createEvent(t, owner);
+  await addGuest(event, guest, editor());
+  const otherRef = await addGuest(event, other);
+  const blockedAt = Timestamp.now();
+  const blockedRef = await addGuest(event, blocked, { membershipStatus: "removed", rsvpStatus: "none", blockedAt });
+  const before = (await event.get()).data();
+  const base = `/api/host/events/${event.id}`;
+
+  const writes = [
+    ["PATCH", `${base}/capacity`, { capacity: 1, removeParticipantIds: [otherRef.id] }, "event_unavailable"],
+    ["PATCH", `${base}/listing`, { listed: true }, "event_unavailable"],
+    ["PATCH", `${base}/listing`, { featuredArtists: ["Guest pick"] }, "event_unavailable"],
+    ["POST", `${base}/invites`, { slug: "guest-made", expiresAt: futureStart() }, "not_found"],
+    ["POST", `${base}/guests`, { signIn: other.email }, "event_unavailable"],
+    ["DELETE", `${base}/guests/${otherRef.id}`, undefined, "event_unavailable"],
+    ["GET", `${base}/guests/${otherRef.id}/permissions`, undefined, "event_unavailable"],
+    ["PUT", `${base}/guests/${otherRef.id}/permissions`, { grants: ["editDetails"] }, "event_unavailable"],
+    ["GET", `${base}/song-requests`, undefined, "event_unavailable"],
+    ["PUT", `${base}/song-requests/availability`, { open: false }, "event_unavailable"],
+    ["GET", `${base}/tracklist-sharing`, undefined, "event_unavailable"],
+    ["PUT", `${base}/tracklist-sharing`, { mode: "confirmed" }, "event_unavailable"],
+    ["GET", `${base}/blocks`, undefined, "event_unavailable"],
+    ["DELETE", `${base}/blocks/${blockedRef.id}?blockedAt=${encodeURIComponent(blockedAt.toDate().toISOString())}`, undefined, "event_unavailable"],
+    ["GET", `${base}/spotify-playlist`, undefined, "event_unavailable"],
+    ["PATCH", `${base}/spotify-playlist`, { playlistId: "abc" }, "event_unavailable"],
+  ];
+  const results = [];
+  for (const [method, path, body, code] of writes) {
+    const response = await request(path, guest, { method, body });
+    const text = await response.text();
+    results.push(`${method} ${path.replace(base, "")} ${response.status} ${response.status === 404 && JSON.parse(text).code === code ? "ok" : text}`);
+  }
+  assert.deepEqual(results.filter((line) => !line.endsWith(" 404 ok")), []);
+  assert.deepEqual((await event.get()).data(), before);
+  assert.deepEqual((await blockedRef.get()).get("blockedAt").toMillis(), blockedAt.toMillis());
+  assert.equal((await db.collection("eventInvites").where("eventId", "==", event.id).get()).size, 0);
 });
