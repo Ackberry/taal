@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
+import SongRequestCountdown from "@/app/events/[eventId]/song-request-countdown";
 import EventStartTime from "../../event-start-time";
 import type { SongRequestAvailability } from "@/lib/events/song-request-availability";
 import { ambiguousStartMessage, parseLocalDateTime, useBrowserTimeZone, useLocalDateTimeValue } from "@/lib/time/browser-time";
@@ -91,13 +92,22 @@ export default function SongRequestAvailabilityControl(
   return (
     <section className="stack invite-panel song-request-availability" aria-labelledby="song-request-availability-title">
       <h2 id="song-request-availability-title">Guest requests</h2>
-      <p className="invite-meta">
-        {availability.open
-          ? "Confirmed guests can request songs."
-          : "Song requests are closed. Guests can’t send new requests."}
-      </p>
-      {!availability.open && availability.closedAt && (
-        <p className="invite-meta">Closed at <EventStartTime startAt={availability.closedAt} />.</p>
+      {availability.open ? (
+        <>
+          <p className="invite-meta">Confirmed guests can request songs.</p>
+          {availability.closesAt && <SongRequestCountdown key={availability.closesAt} closesAt={availability.closesAt} />}
+        </>
+      ) : (
+        <p className="invite-meta">
+          Song requests are closed. Guests can’t send new requests.
+          {availability.closedAt && (
+            <>
+              {" "}{availability.closedBy === "schedule" ? "The scheduled closing time passed at " : "You closed them at "}
+              <EventStartTime startAt={availability.closedAt} />.
+            </>
+          )}
+          {availability.closedBy === "owner" && availability.closesAt && " Reopening keeps the closing time below."}
+        </p>
       )}
       <div>
         {/* aria-disabled keeps keyboard focus on the button while the change saves. */}

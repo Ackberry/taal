@@ -8,11 +8,16 @@ import { isEventId, type EventRecord } from "./event-record.ts";
 import { songRequestsOpen } from "./song-request-record.ts";
 
 /**
- * The owner's view of whether guests can submit. `closedAt` is when requests closed, by the owner's
- * manual close or a scheduled time that has passed, and `closesAt` is a scheduled closing time still
- * ahead. Both are ISO strings or `null`.
+ * The owner's view of whether guests can submit. While closed, `closedAt` is when requests closed and
+ * `closedBy` says whether the owner closed them or a scheduled time passed; both are `null` while open.
+ * `closesAt` is a scheduled closing time still ahead, or `null`. Times are ISO strings.
  */
-export type SongRequestAvailability = { open: boolean; closedAt: string | null; closesAt: string | null };
+export type SongRequestAvailability = {
+  open: boolean;
+  closedAt: string | null;
+  closedBy: "owner" | "schedule" | null;
+  closesAt: string | null;
+};
 
 /** The latest closing time the owner can schedule, measured from the server's clock. */
 export const maxSongRequestCloseDelayMs = 366 * 24 * 60 * 60 * 1_000;
@@ -44,10 +49,12 @@ export function parseSongRequestAvailability(body: unknown): SongRequestAvailabi
 export function songRequestAvailability(event: EventRecord, now: number): SongRequestAvailability {
   const closeAt = event.songRequestsCloseAt ?? null;
   const scheduleDue = closeAt !== null && closeAt.toMillis() <= now;
-  const closedAt = event.songRequestsClosedAt ?? (scheduleDue ? closeAt : null);
+  const manual = event.songRequestsClosedAt ?? null;
+  const closedAt = manual ?? (scheduleDue ? closeAt : null);
   return {
     open: songRequestsOpen(event, now),
     closedAt: closedAt?.toDate().toISOString() ?? null,
+    closedBy: manual ? "owner" : scheduleDue ? "schedule" : null,
     closesAt: closeAt && !scheduleDue ? closeAt.toDate().toISOString() : null,
   };
 }

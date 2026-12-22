@@ -23,7 +23,7 @@ const db = getFirestore(getFirebaseAdminApp());
 const credentials = { clientId: "test-client", clientSecret: "test-secret" };
 const trackId = "4uLU6hMCjMI75M1A2tKUQC";
 const otherTrackId = "7ouMYWpwJ422jRcDASZB7P";
-const open = { open: true, closedAt: null, closesAt: null };
+const open = { open: true, closedAt: null, closedBy: null, closesAt: null };
 
 async function createEvent(t, ownerUid = `host-${randomUUID()}`, fields = {}) {
   const event = db.collection("events").doc(`test-${randomUUID()}`);
@@ -194,7 +194,7 @@ test("the availability route lets only the signed-in owner close and reopen requ
   assert.equal(await closedAt(event), null, "refused requests leave requests open");
 
   const closed = await expectJson(await put(event.id, host, { open: false }), 200);
-  assert.deepEqual(Object.keys(closed).sort(), ["closedAt", "closesAt", "open"]);
+  assert.deepEqual(Object.keys(closed).sort(), ["closedAt", "closedBy", "closesAt", "open"]);
   assert.equal(closed.open, false);
   assert.equal(closed.closedAt, (await closedAt(event)).toDate().toISOString());
 
