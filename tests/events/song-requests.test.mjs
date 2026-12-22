@@ -3,10 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { encodeTracklist } from "../../src/lib/events/event-tracklist.ts";
 import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { GuestTrackSearch } from "../../src/lib/events/guest-track-search.ts";
-import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
+import { HostSongRequests, hostSongRequestLimit } from "../../src/lib/events/host-song-requests.ts";
 import { screenedTerms } from "../../src/lib/events/requester-name-screening.ts";
 import { songRequestBurstKey, songRequestBurstLimit, songRequestBurstWindowMs } from "../../src/lib/events/song-request-burst.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
@@ -453,6 +454,91 @@ test("only the signed-in owner can read the request list", async (t) => {
   }
   assert.equal((await list(null)).status, 401);
   assert.equal((await list(host, "Bad_ID")).status, 404);
+});
+
+test("the owner review counts past the flat list limit, including requests with equal submission times", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const track = { id: trackId, name: "Song", artists: ["First artist", "Second artist"] };
+  const createdAt = Timestamp.fromMillis(1000);
+  const batch = db.batch();
+  for (let index = 0; index < hostSongRequestLimit; index++) {
+    const uid = `guest-${index}`;
+    batch.create(requestDoc(event, uid, trackId), {
+      uid, participantId: eventAccountKey(uid), trackId, track, name: "Sam", createdAt,
+    });
+  }
+  await batch.commit();
+  const uid = "extra-guest";
+  await requestDoc(event, uid, trackId).create({
+    uid, participantId: eventAccountKey(uid), trackId, track, name: "Sam", createdAt,
+  });
+
+  const hosts = new HostSongRequests(db);
+  assert.equal((await hosts.list(event.id, ownerUid)).truncated, true);
+  const review = await hosts.review(event.id, ownerUid);
+  assert.equal(review.status, "ready");
+  assert.equal(review.tracks.length, 1);
+  const [row] = review.tracks;
+  assert.deepEqual(row.track, track);
+  assert.equal(row.requestCount, hostSongRequestLimit + 1);
+  assert.equal(row.submissions.length, hostSongRequestLimit + 1);
+  assert.equal(new Set(row.submissions.map(({ id }) => id)).size, hostSongRequestLimit + 1);
+});
+
+test("the review route is owner-only and excludes tracks on the synced playlist", async (t) => {
+  const [host, guest, otherHost] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await createEvent(t, otherHost.uid);
+  await addMember(event, guest.uid);
+  const readReview = (account, eventId = event.id) => fetch(
+    `${appOrigin}/api/host/events/${eventId}/song-requests/review`,
+    { headers: account ? { cookie: account.cookie } : {} },
+  );
+  async function expectReview(account, status, eventId) {
+    const response = await readReview(account, eventId);
+    assert.equal(response.status, status, await response.clone().text());
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    return response.json();
+  }
+
+  const empty = { status: "ready", eventName: "Song request event", tracks: [] };
+  assert.deepEqual(await expectReview(host, 200), empty);
+
+  const { requests } = spotify();
+  const first = await requests.submit(event.id, guest.uid, input({ trackId, name: "Sam" }));
+  const second = await requests.submit(event.id, guest.uid, input({ trackId: otherTrackId, name: "Sam" }));
+  assert.equal(first.status, "created");
+  assert.equal(second.status, "created");
+  const { track: { id, name, artists }, createdAt } = second.request;
+  const pending = {
+    track: { id, name, artists },
+    requestCount: 1,
+    submissions: [{ id: requestDoc(event, guest.uid, otherTrackId).id, name: "Sam", createdAt }],
+  };
+  assert.equal((await expectReview(host, 200)).tracks.length, 2);
+
+  await event.update({ spotifyPlaylist: { id: "playlist", name: "Playlist", accountId: "account" } });
+  assert.deepEqual(await expectReview(host, 200), {
+    status: "tracklist_sync_required", eventName: empty.eventName,
+  });
+
+  const [part] = encodeTracklist([first.request.track]);
+  const partRef = event.collection("tracklistParts").doc("0");
+  await partRef.create({ data: part });
+  await event.update({ spotifyTracklist: { revision: "initial", partCount: 1 } });
+  assert.deepEqual(await expectReview(host, 200), { ...empty, tracks: [pending] });
+
+  const [emptyPart] = encodeTracklist([]);
+  await partRef.set({ data: emptyPart });
+  assert.equal((await expectReview(host, 200)).tracks.length, 2);
+
+  assert.equal((await expectReview(null, 401)).code, "sign_in_required");
+  for (const account of [guest, otherHost]) {
+    const denied = await expectReview(account, 404);
+    assert.deepEqual(denied, { code: "event_unavailable", message: "This event is unavailable." });
+  }
+  assert.equal((await expectReview(host, 404, "Bad_ID")).code, "event_unavailable");
+  assert.equal((await expectReview(host, 404, `test-${randomUUID()}`)).code, "event_unavailable");
 });
 
 // Screened names are built from the list so these tests never spell a term out.
