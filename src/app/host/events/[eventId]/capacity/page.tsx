@@ -4,6 +4,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { HostEventCapacity } from "@/lib/events/host-event-capacity";
 import ConfirmEventGuestForm from "./confirm-event-guest-form";
 import EditEventCapacityForm from "./edit-event-capacity-form";
+import GuestPermissionsList from "./guest-permissions-list";
 
 export const runtime = "nodejs";
 
@@ -21,6 +22,7 @@ export default async function EditEventCapacityPage({ params }: PageProps<"/host
       <h1>Guests and capacity</h1>
       <p className="invite-event-name">{event.name}</p>
       <ConfirmEventGuestForm eventId={eventId} />
+      <GuestPermissionsList eventId={eventId} guests={event.confirmedGuests} />
       <EditEventCapacityForm eventId={eventId} event={event} />
     </main>
   );

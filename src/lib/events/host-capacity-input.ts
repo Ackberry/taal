@@ -1,9 +1,11 @@
+import type { EventGrant } from "./event-grants";
+
 export type CapacityChange = { capacity: number | null; removeParticipantIds: string[] };
 
 export type HostCapacityView = {
   name: string;
   capacity: number | null;
-  confirmedGuests: { participantId: string; label: string }[];
+  confirmedGuests: { participantId: string; label: string; grants: EventGrant[] }[];
   waitlistedCount: number;
 };
 

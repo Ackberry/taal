@@ -5,6 +5,7 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
+import { storedEventGrants } from "./event-grants";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
@@ -45,6 +46,7 @@ export class HostEventCapacity {
     const confirmedGuests = confirmed.map(({ ref, participant }) => ({
       participantId: ref.id,
       label: contacts.get(participant.uid) || `Guest ${ref.id.slice(0, 8)}`,
+      grants: storedEventGrants(participant.grants),
     }));
     confirmedGuests.sort((first, second) => first.label.localeCompare(second.label));
     return { ...event, confirmedGuests };
