@@ -561,3 +561,18 @@ button:disabled {
   color: #625a66;
   font-size: 0.875rem;
 }
+
+.guest-roster .guest-permissions-editor {
+  flex-basis: 100%;
+}
+
+.guest-permissions-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.guest-permissions-actions .button[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
