@@ -188,6 +188,9 @@ test("a shared event without a synced tracklist returns the link and a null trac
     playlist: { name: "Party playlist", url: `https://open.spotify.com/playlist/${playlistId}` },
     tracklist: null,
   });
+  const page = await (await fetch(`${appOrigin}/events/${event.id}`, { headers: { cookie: guest.cookie } })).text();
+  assert.match(page, /The tracklist hasn’t synced yet\./);
+  assert.doesNotMatch(page, /No playlist is linked yet/);
 });
 
 const sharingDoc = (event) => event.collection("tracklistSharing").doc("current");
@@ -396,4 +399,6 @@ test("the playlist link always points at open.spotify.com, and an event without 
   assert.deepEqual(await expectJson(await readTracklist(bare, host), 200), { playlist: null, tracklist: null });
   const page = await (await fetch(`${appOrigin}/events/${bare.id}`, { headers: { cookie: guest.cookie } })).text();
   assert.doesNotMatch(page, /open\.spotify\.com\/playlist/);
+  assert.match(page, /No playlist is linked yet\./);
+  assert.doesNotMatch(page, /hasn’t synced yet/);
 });

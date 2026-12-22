@@ -31,6 +31,7 @@ export default function TracklistSharingForm({ eventId, initialMode, confirmedGu
   const pending = saving || refreshing;
 
   function toggle(participantId: string, checked: boolean) {
+    if (pending) return;
     setSelected((current) => {
       const next = new Set(current);
       if (checked) next.add(participantId);
@@ -74,14 +75,19 @@ export default function TracklistSharingForm({ eventId, initialMode, confirmedGu
   }
 
   return (
-    <form className="stack invite-panel" onSubmit={save} aria-labelledby="tracklist-sharing-heading">
+    <form className="stack invite-panel tracklist-sharing-form" onSubmit={save} aria-labelledby="tracklist-sharing-heading">
       <h2 id="tracklist-sharing-heading">Who can see the tracklist</h2>
       <fieldset className="stack">
         <legend>Share the tracklist and playlist link with</legend>
         {(Object.keys(modeLabels) as TracklistSharingMode[]).map((value) => (
           <label key={value}>
-            <input type="radio" name="mode" value={value} checked={mode === value} disabled={pending}
-              onChange={() => { setMode(value); setFeedback(null); }} />{" "}
+            <input type="radio" name="mode" value={value} checked={mode === value}
+              onChange={() => {
+                // Inputs stay enabled while saving so focus is kept; changes wait for the save to finish.
+                if (pending) return;
+                setMode(value);
+                setFeedback(null);
+              }} />{" "}
             {modeLabels[value]}
           </label>
         ))}
@@ -91,14 +97,14 @@ export default function TracklistSharingForm({ eventId, initialMode, confirmedGu
           <legend>Confirmed guests</legend>
           {confirmedGuests.length === 0 ? <p>No guests are confirmed yet.</p> : confirmedGuests.map((guest) => (
             <label key={guest.participantId}>
-              <input type="checkbox" checked={selected.has(guest.participantId)} disabled={pending}
+              <input type="checkbox" checked={selected.has(guest.participantId)}
                 onChange={(change) => toggle(guest.participantId, change.target.checked)} />{" "}
               {guest.label}
             </label>
           ))}
         </fieldset>
       )}
-      <button className="button" type="submit" disabled={pending}>{saving ? "Saving…" : "Save sharing"}</button>
+      <button className="button" type="submit" aria-disabled={pending || undefined}>{saving ? "Saving…" : "Save sharing"}</button>
       {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
       <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
     </form>

@@ -20,7 +20,9 @@ export default async function SharedTracklistSection({ eventId, uid }: { eventId
           <a href={playlist.url} target="_blank" rel="noopener noreferrer">Open {playlist.name} in Spotify (new tab)</a>
         </p>
       )}
-      {tracklist === null ? (
+      {playlist === null ? (
+        <p>No playlist is linked yet.</p>
+      ) : tracklist === null ? (
         <p>The tracklist hasn’t synced yet.</p>
       ) : tracklist.length === 0 ? (
         <p>No tracks yet.</p>
