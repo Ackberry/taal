@@ -156,3 +156,46 @@ test("the event page still shows TBA for an unannounced venue", async (t) => {
   assert.match(html, /<dt>Venue or address<\/dt><dd>TBA<\/dd>/);
   assert.match(html, /<dt>Theme or dress code<\/dt><dd>All white<\/dd>/);
 });
+
+test("a rate-limited repeat carries no request or event details", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host.uid, {}, { location: "Hidden venue" });
+  await addGuest(event, guest);
+  await saveRequest(event, guest);
+  await event.collection("trackSearchAttempts").doc(accountKey(guest.uid)).set({
+    count: 10_000, resetsAt: Timestamp.fromMillis(Date.now() + 60 * 60 * 1_000),
+  });
+
+  const limited = await request(event, guest);
+  assert.equal(limited.status, 429);
+  assertNoSuccess(limited, "rate_limited");
+});
+
+test("a failed detail read still confirms the saved request with no event", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host.uid, {}, { location: "Hidden venue" });
+  await addGuest(event, guest);
+  const saved = await saveRequest(event, guest);
+  // Malformed reference images make the event read throw after the request is answered.
+  for (const alt of ["First", "Second"]) {
+    const id = randomUUID();
+    await event.collection("media").doc(id).create({ id, kind: "reference", alt, objectPath: "x", createdAt: "not a time" });
+  }
+
+  const response = await request(event, guest);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, { request: saved, event: null });
+  assert.equal((await event.collection("songRequests").count().get()).data().count, 1);
+});
+
+test("the event page shows TBA for an unannounced start time and venue and omits other blank fields", async (t) => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, host.uid, { startAt: null });
+  await event.update({ privateDetails: { contact: "Text the host line" } });
+  await addGuest(event, guest);
+  const html = await (await fetch(`${appOrigin}/events/${event.id}`, { headers: { cookie: guest.cookie } })).text();
+  assert.match(html, /<dt>Start time<\/dt><dd>TBA<\/dd>/);
+  assert.match(html, /<dt>Venue or address<\/dt><dd>TBA<\/dd>/);
+  assert.match(html, /<dt>Event or accessibility contact<\/dt><dd>Text the host line<\/dd>/);
+  assert.doesNotMatch(html, /<dt>(Theme or dress code|Description|Directions)<\/dt>/);
+});
