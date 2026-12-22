@@ -596,3 +596,137 @@ test("songs group by relinking with an earliest-first, track-ID tie-break", () =
   assert.deepEqual(onPlaylist, []);
   assert.deepEqual(splitByTracklist(songs, [{ id: "zTrack" }, { id: "xTrack" }]).onPlaylist, [{ trackId: "zTrack", requestCount: 2 }]);
 });
+
+/** Small deterministic generator so a failing case can be replayed by its seed. */
+function generator(seed) {
+  let state = seed >>> 0 || 1;
+  return (limit) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state % limit;
+  };
+}
+
+function songRequest(participantId, id, requestedTrackId, ms = 1_000) {
+  return { participantId, trackId: id, ...(requestedTrackId && { requestedTrackId }),
+    track: { id, name: `Song ${id}`, artists: [] }, createdAt: Timestamp.fromMillis(ms) };
+}
+
+function splitSongs(requests, playlist) {
+  return splitByTracklist(groupRequestsBySong(requests), playlist.map((id) => ({ id, name: id, artists: [] })));
+}
+
+/**
+ * Brute-force reading of the one-song rule, without union-find: track IDs are nodes, each request links
+ * its stored and requested IDs, and songs are found by breadth-first search. A song with any ID on the
+ * playlist counts on its earliest playlist ID; otherwise it is one review row from its earliest request
+ * (ties by track ID). Each account counts once per song.
+ */
+function bruteForceSongs(requests, playlist) {
+  const firstAt = new Map();
+  playlist.forEach((id, index) => { if (!firstAt.has(id)) firstAt.set(id, index); });
+  const neighbors = new Map();
+  const node = (id) => neighbors.get(id) ?? neighbors.set(id, new Set()).get(id);
+  for (const { trackId: id, requestedTrackId } of requests) {
+    node(id);
+    if (requestedTrackId) { node(id).add(requestedTrackId); node(requestedTrackId).add(id); }
+  }
+  const seen = new Set();
+  const onPlaylist = [];
+  const review = [];
+  for (const start of neighbors.keys()) {
+    if (seen.has(start)) continue;
+    const ids = new Set([start]);
+    const queue = [start];
+    seen.add(start);
+    while (queue.length) {
+      for (const next of neighbors.get(queue.shift())) {
+        if (!seen.has(next)) { seen.add(next); ids.add(next); queue.push(next); }
+      }
+    }
+    const songRequests = requests.filter(({ trackId: id }) => ids.has(id));
+    if (!songRequests.length) continue;
+    const requestCount = new Set(songRequests.map(({ participantId }) => participantId)).size;
+    const onList = [...ids].filter((id) => firstAt.has(id)).sort((a, b) => firstAt.get(a) - firstAt.get(b));
+    if (onList.length) {
+      onPlaylist.push({ trackId: onList[0], requestCount });
+      continue;
+    }
+    const first = [...songRequests].sort((a, b) =>
+      a.createdAt.toMillis() - b.createdAt.toMillis() || a.trackId.localeCompare(b.trackId))[0];
+    review.push({ trackId: first.trackId, track: first.track, requestCount, firstRequestedAt: first.createdAt.toDate().toISOString() });
+  }
+  onPlaylist.sort((a, b) => firstAt.get(a.trackId) - firstAt.get(b.trackId));
+  review.sort((a, b) => b.requestCount - a.requestCount || a.firstRequestedAt.localeCompare(b.firstRequestedAt) ||
+    a.trackId.localeCompare(b.trackId));
+  return { review, onPlaylist };
+}
+
+function shuffled(items, next) {
+  const copy = [...items];
+  for (let index = copy.length - 1; index > 0; index--) {
+    const other = next(index + 1);
+    [copy[index], copy[other]] = [copy[other], copy[index]];
+  }
+  return copy;
+}
+
+test("random relink patterns match the brute-force song rule in any read order", () => {
+  const ids = ["A", "B", "C", "D", "E", "F", "G"];
+  for (let seed = 1; seed <= 3_000; seed++) {
+    const next = generator(seed);
+    const accounts = Array.from({ length: 1 + next(seed % 10 === 0 ? 80 : 6) }, (_, index) => `p${index}`);
+    const requests = [];
+    const stored = new Set();
+    for (let index = next(40); index >= 0; index--) {
+      const participantId = accounts[next(accounts.length)];
+      const id = ids[next(ids.length)];
+      // Request documents are keyed by account and stored track, so that pair is unique.
+      if (stored.has(`${participantId}_${id}`)) continue;
+      stored.add(`${participantId}_${id}`);
+      requests.push(songRequest(participantId, id, next(3) === 0 ? ids[next(ids.length)] : undefined, 1_000 + next(4)));
+    }
+    const playlist = Array.from({ length: next(7) }, () => ids[next(ids.length)]);
+    const expected = bruteForceSongs(requests, playlist);
+    assert.deepEqual(splitSongs(requests, playlist), expected, `seed ${seed}`);
+    assert.deepEqual(splitSongs(shuffled(requests, next), playlist), expected, `seed ${seed} shuffled`);
+    assert.deepEqual(splitSongs([...requests].reverse(), playlist), expected, `seed ${seed} reversed`);
+
+    // Rule-level invariants: no song in both lists, rows unique, and every account counted per song.
+    const rowIds = [...expected.onPlaylist.map(({ trackId: id }) => id), ...expected.review.map(({ trackId: id }) => id)];
+    assert.equal(new Set(rowIds).size, rowIds.length, `seed ${seed}: an ID has two rows`);
+    const songs = groupRequestsBySong(requests);
+    assert.equal(expected.onPlaylist.length + expected.review.length, songs.length, `seed ${seed}: song count`);
+    const total = (list) => list.reduce((sum, { requestCount }) => sum + requestCount, 0);
+    const perSong = songs.reduce((sum, song) => sum + new Set(song.requests.map(({ participantId }) => participantId)).size, 0);
+    assert.equal(total(expected.onPlaylist) + total(expected.review), perSong, `seed ${seed}: lost or extra accounts`);
+  }
+});
+
+test("cycles count as one song on the earliest playlist copy or one review row", () => {
+  // X was relinked to Y for one guest and Y to X for another.
+  const cycle = [songRequest("p1", "Y", "X", 2_000), songRequest("p2", "X", "Y", 1_000), songRequest("p1", "X", undefined, 3_000)];
+  assert.deepEqual(splitSongs(cycle, ["Y", "X"]), { review: [], onPlaylist: [{ trackId: "Y", requestCount: 2 }] });
+  assert.deepEqual(splitSongs(cycle, ["Q", "X", "Y"]), { review: [], onPlaylist: [{ trackId: "X", requestCount: 2 }] });
+  const offList = splitSongs(cycle, ["Q"]);
+  assert.deepEqual(offList.onPlaylist, []);
+  assert.deepEqual(offList.review.map(({ trackId: id, requestCount, firstRequestedAt }) => [id, requestCount, firstRequestedAt]),
+    [["X", 2, new Date(1_000).toISOString()]]);
+
+  // A three-way cycle with only a requested ID on the playlist (no request is stored under it).
+  const triangle = [songRequest("p1", "B", "A"), songRequest("p2", "C", "B"), songRequest("p3", "A", "C")];
+  assert.deepEqual(splitSongs(triangle, ["C"]), { review: [], onPlaylist: [{ trackId: "C", requestCount: 3 }] });
+  const onlyRequested = [songRequest("p1", "B", "A"), songRequest("p2", "C", "B")];
+  assert.deepEqual(splitSongs(onlyRequested, ["A"]), { review: [], onPlaylist: [{ trackId: "A", requestCount: 2 }] });
+});
+
+test("a chain with every copy on the playlist counts once and leaves the other copies without a row", () => {
+  const chain = [songRequest("p1", "Y", "X"), songRequest("p2", "Z", "Y"), songRequest("p1", "Z", "Y"), songRequest("p3", "X")];
+  for (const playlist of [["X", "Y", "Z"], ["Z", "Y", "X"], ["Y", "Z", "X", "Y"]]) {
+    assert.deepEqual(splitSongs(chain, playlist), { review: [], onPlaylist: [{ trackId: playlist[0], requestCount: 3 }] }, playlist.join());
+  }
+  // A self-link and a legacy request beside the chain change nothing.
+  const withNoise = [...chain, songRequest("p4", "W", "W"), songRequest("p5", "V")];
+  const split = splitSongs(withNoise, ["X"]);
+  assert.deepEqual(split.onPlaylist, [{ trackId: "X", requestCount: 3 }]);
+  assert.deepEqual(split.review.map(({ trackId: id }) => id).sort(), ["V", "W"]);
+});
