@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import process from "node:process";
+import test from "node:test";
+import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
+import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
+import { encodeTracklist } from "../../src/lib/events/event-tracklist.ts";
+import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
+import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
+import { TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
+import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
+import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
+
+process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
+process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = "demo-taal";
+
+const db = getFirestore(getFirebaseAdminApp());
+const credentials = { clientId: "test-client", clientSecret: "test-secret" };
+const trackId = "4uLU6hMCjMI75M1A2tKUQC";
+const otherTrackId = "7ouMYWpwJ422jRcDASZB7P";
+const thirdTrackId = "3n3Ppam7vgaVa1iaRUc9Lp";
+const counts = new TrackRequestCounts(db);
+
+async function createEvent(t, ownerUid = `host-${randomUUID()}`) {
+  const event = db.collection("events").doc(`test-${randomUUID()}`);
+  t.after(() => db.recursiveDelete(event));
+  await event.create({ ownerUid, name: "Request count event", startAt: null, listed: false });
+  return { event, ownerUid };
+}
+
+async function addMember(event, uid) {
+  await event.collection("participants").doc(eventAccountKey(uid)).create({
+    uid, membershipStatus: "active", blockedAt: null, rsvpStatus: "confirmed", waitlistPosition: null,
+    joinedAt: Timestamp.now(),
+  });
+}
+
+function catalogTrack(id) {
+  return {
+    type: "track", id, name: `Song ${id.slice(0, 4)}`, artists: [{ name: "Sample artist" }],
+    album: { name: "Album", images: [] }, duration_ms: 200_000,
+  };
+}
+
+/** Fake Spotify that answers token requests and track lookups and records every call. */
+function spotify() {
+  const calls = [];
+  const send = async (url, init) => {
+    calls.push({ method: init?.method ?? "GET", url: String(url) });
+    if (url.origin === "https://accounts.spotify.com") {
+      return globalThis.Response.json({ access_token: "app-token", token_type: "Bearer", expires_in: 3600 });
+    }
+    return globalThis.Response.json(catalogTrack(url.pathname.split("/").at(-1)));
+  };
+  const service = new GuestSongRequests(credentials, db, new SpotifyAppTokens(send), send);
+  return {
+    calls,
+    submit: (eventId, uid, id, sessionKey = `session-${uid}`) =>
+      service.submit(eventId, { uid, sessionKey }, parseSongRequestInput({ trackId: id, name: "Sam" })),
+  };
+}
+
+/** Stores a synced tracklist the way a playlist sync does. */
+async function syncTracklist(event, ids) {
+  const parts = encodeTracklist(ids.map((id) => ({ id, name: `Song ${id.slice(0, 4)}`, artists: ["Sample artist"] })));
+  const previous = (await event.get()).get("spotifyTracklist")?.partCount ?? 0;
+  const batch = db.batch();
+  parts.forEach((data, index) => batch.set(event.collection("tracklistParts").doc(String(index)), { data }));
+  for (let index = parts.length; index < previous; index++) batch.delete(event.collection("tracklistParts").doc(String(index)));
+  batch.update(event, { spotifyTracklist: { revision: randomUUID(), partCount: parts.length } });
+  await batch.commit();
+}
+
+/** Writes a request directly, in the shape stored before counting existed. */
+function legacyRequest(event, participantId, id, createdAt, writer = null) {
+  const ref = event.collection("songRequests").doc(`${participantId}_${id}`);
+  const create = (data) => writer ? writer.create(ref, data) : ref.create(data);
+  return create({
+    uid: `uid-${participantId}`, participantId, trackId: id,
+    track: { id, name: `Song ${id.slice(0, 4)}`, artists: ["Sample artist"], album: null, imageUrl: null,
+      durationMs: null, url: `https://open.spotify.com/track/${id}` },
+    name: "Earlier guest", createdAt,
+  });
+}
+
+test("two accounts give one row with two requests, and concurrent retries keep it at two", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const [first, second] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all([addMember(event, first), addMember(event, second)]);
+  const { submit } = spotify();
+
+  // Each account retries in parallel, from the same and from another browser session.
+  const results = await Promise.all([first, second].flatMap((uid) => [
+    submit(event.id, uid, trackId), submit(event.id, uid, trackId), submit(event.id, uid, trackId, `other-${uid}`),
+  ]));
+  assert.equal(results.filter(({ status }) => status === "created").length, 2, JSON.stringify(results));
+  for (const uid of [first, second]) await submit(event.id, uid, trackId);
+
+  const result = await counts.read(event.id, ownerUid);
+  assert.equal(result.review.length, 1);
+  assert.deepEqual(Object.keys(result.review[0]).sort(), ["firstRequestedAt", "requestCount", "track", "trackId"]);
+  assert.equal(result.review[0].trackId, trackId);
+  assert.equal(result.review[0].requestCount, 2);
+  assert.equal(result.review[0].track.id, trackId);
+  assert.deepEqual(result.onPlaylist, []);
+  assert.equal(result.tracklistSynced, false);
+  assert.equal(result.totalRequests, 2);
+  assert.doesNotMatch(JSON.stringify(result), /\bSam\b|guest-|"name":"Sam"/);
+});
+
+test("a track on the linked playlist gains a count without a review row or a Spotify write", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  await syncTracklist(event, [otherTrackId, trackId]);
+  const guests = [`guest-${randomUUID()}`, `guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all(guests.map((uid) => addMember(event, uid)));
+  const { submit, calls } = spotify();
+
+  for (const uid of guests) assert.equal((await submit(event.id, uid, trackId)).status, "created");
+  assert.equal((await submit(event.id, guests[0], thirdTrackId)).status, "created");
+
+  const result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 3 }]);
+  assert.deepEqual(result.review.map(({ trackId: id, requestCount }) => [id, requestCount]), [[thirdTrackId, 1]]);
+  assert.equal(result.tracklistSynced, true);
+  assert.equal(result.totalRequests, 4);
+  // Guests' requests only look tracks up. Nothing is added to a playlist.
+  assert.ok(calls.every(({ method, url }) => method === "GET" || url.startsWith("https://accounts.spotify.com")),
+    JSON.stringify(calls));
+  assert.equal(calls.some(({ url }) => url.includes("/playlists/")), false);
+});
+
+test("the same track at another event counts independently", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const { event: otherEvent, ownerUid: otherOwner } = await createEvent(t);
+  const [shared, onlyHere] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all([addMember(event, shared), addMember(event, onlyHere), addMember(otherEvent, shared)]);
+  const { submit } = spotify();
+
+  await Promise.all([submit(event.id, shared, trackId), submit(event.id, onlyHere, trackId), submit(otherEvent.id, shared, trackId)]);
+  assert.equal((await counts.read(event.id, ownerUid)).review[0].requestCount, 2);
+  assert.equal((await counts.read(otherEvent.id, otherOwner)).review[0].requestCount, 1);
+});
+
+test("counts follow tracks moving on or off the playlist and a newly linked playlist", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const base = Date.now() - 60_000;
+  await legacyRequest(event, "a".repeat(64), trackId, Timestamp.fromMillis(base));
+  await legacyRequest(event, "b".repeat(64), trackId, Timestamp.fromMillis(base + 1_000));
+  await legacyRequest(event, "c".repeat(64), otherTrackId, Timestamp.fromMillis(base + 2_000));
+  const shape = async () => {
+    const { review, onPlaylist, tracklistSynced } = await counts.read(event.id, ownerUid);
+    return { review: review.map(({ trackId: id, requestCount }) => [id, requestCount]), onPlaylist, tracklistSynced };
+  };
+
+  assert.deepEqual(await shape(), { review: [[trackId, 2], [otherTrackId, 1]], onPlaylist: [], tracklistSynced: false });
+
+  await syncTracklist(event, [trackId]);
+  assert.deepEqual(await shape(), {
+    review: [[otherTrackId, 1]], onPlaylist: [{ trackId, requestCount: 2 }], tracklistSynced: true,
+  });
+
+  // The host removed the track from the playlist in Spotify and added the other one.
+  await syncTracklist(event, [otherTrackId, thirdTrackId]);
+  assert.deepEqual(await shape(), {
+    review: [[trackId, 2]], onPlaylist: [{ trackId: otherTrackId, requestCount: 1 }], tracklistSynced: true,
+  });
+
+  // Linking a different playlist clears the tracklist until it syncs, as the playlist route does.
+  await event.update({ spotifyTracklist: FieldValue.delete() });
+  assert.deepEqual(await shape(), { review: [[trackId, 2], [otherTrackId, 1]], onPlaylist: [], tracklistSynced: false });
+  await syncTracklist(event, [trackId, otherTrackId]);
+  assert.deepEqual(await shape(), {
+    review: [],
+    onPlaylist: [{ trackId, requestCount: 2 }, { trackId: otherTrackId, requestCount: 1 }],
+    tracklistSynced: true,
+  });
+});
+
+test("requests made before counting count fully, past the owner list's limit", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const base = Date.now() - 3_600_000;
+  const writer = db.bulkWriter();
+  for (let index = 0; index < 520; index++) {
+    const participantId = index.toString(16).padStart(64, "0");
+    void legacyRequest(event, participantId, index < 510 ? trackId : otherTrackId, Timestamp.fromMillis(base + index), writer);
+  }
+  await writer.close();
+  // A duplicated record for one account and track still counts once.
+  await event.collection("songRequests").doc("duplicate").create({
+    uid: "uid-dup", participantId: "0".repeat(64), trackId, track: { id: trackId, name: "Song", artists: [] },
+    name: "Earlier guest", createdAt: Timestamp.fromMillis(base - 1),
+  });
+
+  const result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.review.map(({ trackId: id, requestCount }) => [id, requestCount]), [[trackId, 510], [otherTrackId, 10]]);
+  assert.equal(result.review[0].firstRequestedAt, new Date(base - 1).toISOString());
+  assert.equal(result.totalRequests, 521);
+});
+
+test("only the event owner can read counts", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  await spotify().submit(event.id, guest, trackId);
+
+  assert.equal(await counts.read(event.id, guest), null);
+  assert.equal(await counts.read(event.id, `host-${randomUUID()}`), null);
+  assert.equal(await counts.read(`test-${randomUUID()}`, ownerUid), null);
+  assert.equal(await counts.read("Bad_ID", ownerUid), null);
+  assert.equal((await counts.read(event.id, ownerUid)).review[0].requestCount, 1);
+});
