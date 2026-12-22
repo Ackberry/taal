@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth/session";
+import { trackLookupRateLimitMessage } from "@/lib/events/guest-track-access";
 import { GuestTrackSearch } from "@/lib/events/guest-track-search";
 import { SpotifyCatalogError } from "@/lib/spotify/app-token";
 import { getSpotifyAppCredentials } from "@/lib/spotify/client";
@@ -34,7 +35,7 @@ export async function GET(request: Request, { params }: RouteContext<"/api/event
       case "confirmed_rsvp_required":
         return searchError(403, result.status, "Only guests with a confirmed RSVP can search for songs.");
       case "rate_limited":
-        return searchError(429, result.status, "Too many searches. Wait a moment and try again.", {
+        return searchError(429, result.status, trackLookupRateLimitMessage(result.retryAfter), {
           "Retry-After": String(result.retryAfter),
         });
     }

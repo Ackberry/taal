@@ -528,3 +528,8 @@ button:disabled {
 .track-search-selection a {
   color: #402472;
 }
+
+.track-search-hint {
+  color: #625a66;
+  font-size: 0.875rem;
+}
