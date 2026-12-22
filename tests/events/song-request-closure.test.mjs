@@ -471,16 +471,17 @@ test("one function decides whether requests are open", () => {
   assert.equal(songRequestsOpen({ songRequestsClosedAt: Timestamp.now() }), false);
 });
 
-// Open question: the shared lookup check counts against the guest's budget before the closed check,
-// so each refused submission still spends budget even though Taal never contacts Spotify.
-test("a closed submission does not spend the guest's lookup budget", { todo: "closed submissions are counted today" }, async (t) => {
+// The shared lookup check runs before the closed check, so a refused submission still spends one lookup from the
+// guest's budget. That keeps repeated submissions while closed rate limited, even though Taal never contacts Spotify.
+test("a closed submission spends one lookup from the guest's budget", async (t) => {
   const { event, ownerUid } = await createEvent(t);
   const guest = `guest-${randomUUID()}`;
   await addMember(event, guest);
   await new HostSongRequestAvailability(db).update(event.id, ownerUid, false);
-  const { requests } = spotify();
+  const { requests, lookups } = spotify();
   const before = await lookupCount(event, guest);
   assert.equal((await requests.submit(event.id, { uid: guest, sessionKey: "s" }, input({ trackId, name: "Sam" }))).status,
     "song_requests_closed");
-  assert.equal(await lookupCount(event, guest), before);
+  assert.equal(await lookupCount(event, guest), before + 1);
+  assert.deepEqual(lookups, []);
 });
