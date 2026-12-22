@@ -32,12 +32,12 @@ const iso = (ms) => new Date(Math.floor(ms / 1_000) * 1_000).toISOString();
 const s = { links: {} };
 
 after(async () => {
+  if (s.host) await db.collection("hostAccounts").doc(s.host.uid).delete();
   if (!s.eventId) return;
   const invites = await db.collection("eventInvites").where("eventId", "==", s.eventId).get();
   await Promise.all([
     db.recursiveDelete(db.collection("events").doc(s.eventId)),
     ...invites.docs.map((doc) => doc.ref.delete()),
-    s.host && db.collection("hostAccounts").doc(s.host.uid).delete(),
     bucket.deleteFiles({ prefix: `events/${s.eventId}/` }),
   ]);
 });
