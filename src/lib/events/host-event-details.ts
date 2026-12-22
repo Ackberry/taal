@@ -2,6 +2,7 @@ import "server-only";
 
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { privateDetailKeys, type EditableEventDetails, type EventDetailsPatch } from "./event-details-input";
 import { readEventEditor, type EventEditor } from "./event-editor-access";
 import { isEventId, selectPrivateEventDetails } from "./event-record";
@@ -27,7 +28,7 @@ export class HostEventDetails {
     const ref = this.events.doc(eventId);
     const auditRef = ref.collection("auditEntries").doc();
 
-    return this.db.runTransaction(async (transaction) => {
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const editor = await readEventEditor(transaction, ref, uid);
       if (!editor) return null;
       const { event } = editor;

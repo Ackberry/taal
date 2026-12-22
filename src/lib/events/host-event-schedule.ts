@@ -2,6 +2,7 @@ import "server-only";
 
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { readEventEditor, type EventEditor } from "./event-editor-access";
 import { isEventId } from "./event-record";
 import { assertFutureEventStart } from "./event-start";
@@ -28,7 +29,7 @@ export class HostEventSchedule {
     const startAt = Timestamp.fromDate(newStart);
     const result = { startAt: newStart.toISOString() };
 
-    return this.db.runTransaction(async (transaction) => {
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const editor = await readEventEditor(transaction, eventRef, uid);
       if (!editor) return null;
       if (editor.event.startAt?.isEqual(startAt)) return result;
