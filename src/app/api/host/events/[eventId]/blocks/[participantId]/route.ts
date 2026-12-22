@@ -23,8 +23,13 @@ export async function DELETE(
     const session = await getCurrentSession();
     if (!session) return clearError(401, "sign_in_required", "Sign in again to clear a block.");
 
+    const blockedAt = new URL(request.url).searchParams.get("blockedAt");
+    if (!blockedAt || Number.isNaN(Date.parse(blockedAt)) || new Date(blockedAt).toISOString() !== blockedAt) {
+      return clearError(400, "invalid_input", "Reload the page and try again.");
+    }
+
     const { eventId, participantId } = await params;
-    const result = await new HostEventBlocks().clear(eventId, session.uid, participantId);
+    const result = await new HostEventBlocks().clear(eventId, session.uid, participantId, blockedAt);
     switch (result) {
       case "cleared":
         return new NextResponse(null, { status: 204, headers });
@@ -32,6 +37,8 @@ export async function DELETE(
         return clearError(404, result, "This event is unavailable.");
       case "block_unavailable":
         return clearError(404, result, "This account isn’t blocked from the event.");
+      case "block_changed":
+        return clearError(409, result, "This account was blocked again. Review the list and try again.");
     }
   } catch {
     console.error("Taal could not clear an event block.");

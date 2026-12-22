@@ -20,19 +20,22 @@ export default function BlockedGuestList({ eventId, blockedGuests }: { eventId: 
   const [refreshing, startRefresh] = useTransition();
   const pending = clearing !== null || refreshing;
 
-  async function clearBlock({ participantId, label }: BlockedEventGuest) {
+  async function clearBlock({ participantId, label, blockedAt }: BlockedEventGuest) {
     if (pending) return;
 
     setFeedback(null);
     setClearing(participantId);
     try {
       const response = await fetch(
-        `/api/host/events/${encodeURIComponent(eventId)}/blocks/${encodeURIComponent(participantId)}`,
+        `/api/host/events/${encodeURIComponent(eventId)}/blocks/${encodeURIComponent(participantId)}` +
+          `?blockedAt=${encodeURIComponent(blockedAt)}`,
         { method: "DELETE" },
       );
       if (!response.ok) {
         const error = await response.json().catch(() => null);
         setFeedback({ type: "error", message: typeof error?.message === "string" ? error.message : failureMessage });
+        // The account was blocked again, so show the current list.
+        if (response.status === 409) startRefresh(() => router.refresh());
         return;
       }
 

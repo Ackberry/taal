@@ -17,7 +17,7 @@ export type BlockedEventGuest = {
 
 export type HostEventBlocksView = { name: string; blockedGuests: BlockedEventGuest[] };
 
-export type ClearBlockResult = "cleared" | "event_unavailable" | "block_unavailable";
+export type ClearBlockResult = "cleared" | "event_unavailable" | "block_unavailable" | "block_changed";
 
 const participantIdPattern = /^[0-9a-f]{64}$/;
 
@@ -73,10 +73,12 @@ export class HostEventBlocks {
   }
 
   /**
-   * Clears one account's block. Repeating a clear succeeds while the membership stays removed, so a
+   * Clears one account's block. `blockedAt` is the block time the owner saw in the list. If the account
+   * was removed again since then, the block has a different time and the clear is refused, so a stale
+   * list cannot undo a newer block. Repeating a clear succeeds while the membership stays removed, so a
    * retried request from the owner is safe. Other participants are untouched.
    */
-  async clear(eventId: string, uid: string, participantId: string): Promise<ClearBlockResult> {
+  async clear(eventId: string, uid: string, participantId: string, blockedAt: string): Promise<ClearBlockResult> {
     if (!isEventId(eventId)) return "event_unavailable";
 
     const eventRef = this.db.collection("events").doc(eventId);
@@ -88,6 +90,7 @@ export class HostEventBlocks {
       const participantRef = eventRef.collection("participants").doc(participantId);
       const participant = (await transaction.get(participantRef)).data() as EventParticipant | undefined;
       if (participant?.blockedAt) {
+        if (participant.blockedAt.toDate().toISOString() !== blockedAt) return "block_changed";
         // Only the block is cleared. Membership stays removed, with no RSVP or waitlist position.
         transaction.update(participantRef, { blockedAt: null });
         return "cleared";
