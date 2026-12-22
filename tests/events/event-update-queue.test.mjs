@@ -12,11 +12,12 @@ const db = getFirestore(initializeApp({ projectId: "demo-taal" }));
 test("event updates record changed labels and the confirmed audience in the same save", async (t) => {
   const [host, guest, waitlisted] = await Promise.all([signIn(), signIn(), signIn()]);
   const event = db.collection("events").doc(`email-update-${randomUUID()}`);
-  const batches = db.collection("eventEmailBatches").where("eventId", "==", event.id);
+  const allBatches = db.collection("eventEmailBatches").where("eventId", "==", event.id);
+  const batches = allBatches.where("kind", "==", "event-update");
   const participant = (account) => event.collection("participants")
     .doc(createHash("sha256").update(account.uid).digest("hex"));
   t.after(async () => {
-    for (const doc of (await batches.get()).docs) await doc.ref.delete();
+    for (const doc of (await allBatches.get()).docs) await doc.ref.delete();
     await db.recursiveDelete(event);
   });
 

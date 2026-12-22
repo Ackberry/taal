@@ -1,8 +1,11 @@
 import console from "node:console";
 import { URL } from "node:url";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { isCurrentRecipient } from "./event-recipient.js";
 
 const priorities = [0, 1];
+// RSVP confirmations and event updates share the first priority, ahead of announcements.
+const kindPriorities = { "event-update": 0, "rsvp-confirmation": 0, announcement: 1 };
 const hostInviteWindow = "0000-00-00";
 const staleClaimMs = 5 * 60_000;
 
@@ -39,7 +42,19 @@ async function expandBatch(db, auth, timeZone) {
   const [batch] = (await db.collection("eventEmailBatches").where("state", "==", "pending")
     .orderBy("createdAt").limit(1).get()).docs;
   if (!batch) return false;
-  const { eventId, labels, recipients, createdAt } = batch.data();
+  // Batches written before confirmation emails carry no kind and are event updates.
+  const { kind = "event-update", eventId, labels, recipients, createdAt } = batch.data();
+  if (!Object.hasOwn(kindPriorities, kind)) {
+    // A kind this worker can't send (for example, written by a newer app before the worker is deployed)
+    // is set aside so it can't hold every later batch. Set it back to pending after deploying a worker
+    // that supports it; delivery IDs derive from the batch, so expanding it again is safe.
+    await db.runTransaction(async (transaction) => {
+      if ((await transaction.get(batch.ref)).get("state") !== "pending") return;
+      transaction.update(batch.ref, { state: "unsupported", reason: "unknown_kind" });
+    });
+    report({ operation: "email_batch_unsupported", batchId: batch.id, kind: String(kind) });
+    return true;
+  }
   const { users } = await auth.getUsers(recipients.map(({ uid }) => ({ uid })));
   const accounts = new Map(users.map((user) => [user.uid, user]));
   const contacts = db.collection("guestContacts");
@@ -54,7 +69,9 @@ async function expandBatch(db, auth, timeZone) {
     for (const recipient of recipients) {
       const account = accounts.get(recipient.uid);
       const ref = db.collection("emailDeliveries").doc(`${batch.id}-${recipient.participantId}`);
-      const delivery = { kind: "event-update", priority: 0, eventId, labels, recipient, createdAt };
+      const delivery = {
+        kind, priority: kindPriorities[kind], eventId, ...(labels && { labels }), recipient, createdAt,
+      };
       if (!account || account.disabled || (!account.email && !hasSavedEmail.has(recipient.uid))) {
         transaction.create(ref, {
           ...delivery, state: "skipped", reason: !account || account.disabled ? "ineligible" : "no_email",
@@ -111,12 +128,6 @@ async function reportHeldDeliveries(db, window, exhausted) {
   if (!exhausted) held = held.where("kind", "in", Object.keys(templates));
   const { count } = (await held.count().get()).data();
   if (count) report({ operation: "email_queue_held", window, count });
-}
-
-function isCurrentRecipient(guest, recipient) {
-  return guest?.uid === recipient.uid && guest.membershipStatus === "active" &&
-    guest.rsvpStatus === "confirmed" && !guest.blockedAt &&
-    (guest.joinedAt?.toMillis() ?? null) === (recipient.joinedAt?.toMillis() ?? null);
 }
 
 function skip(transaction, ref, reason) {
