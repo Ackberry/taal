@@ -30,5 +30,5 @@ export function promoteWaitlistedGuests(transaction: Transaction, waitlisted: At
   for (const { ref } of promoted) {
     transaction.update(ref, { rsvpStatus: "confirmed", waitlistPosition: null });
   }
-  return promoted.length;
+  return promoted;
 }

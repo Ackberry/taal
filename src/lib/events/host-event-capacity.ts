@@ -6,6 +6,8 @@ import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { isEventId, type EventRecord } from "./event-record";
+import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
+import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 import type { CapacityChange, HostCapacityView } from "./host-capacity-input";
 
 export class CapacityChangeError extends Error {
@@ -79,10 +81,12 @@ export class HostEventCapacity {
       }
 
       const openSpots = limit - (confirmed.length - removals.length);
-      const promotedCount = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      const promoted = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
+      queueRsvpConfirmations(transaction, eventRef, promoted);
+      queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       // The guest RSVP transaction writes this same document and retries against current attendance.
       transaction.update(eventRef, { capacity });
-      return { capacity, promotedCount, removedCount: removals.length };
+      return { capacity, promotedCount: promoted.length, removedCount: removals.length };
     });
   }
 }
