@@ -368,7 +368,7 @@ With Next.js and both Firebase emulators running, run `npm run test:host-guests`
 
 ## Guest permissions
 
-From **Your events**, open **Manage guests and capacity** and choose **Edit permissions** on a confirmed guest’s row. Select **Publish announcements**, **Edit event details**, both, or neither, then save. After a conflict, the page reloads the guest list.
+In the **Guest roster** on **Guests and capacity**, choose **Edit permissions** on a confirmed guest’s row. Select **Publish announcements**, **Edit event details**, both, or neither, then save. After a conflict, the page reloads the roster.
 
 `/api/host/events/{eventId}/guests/{participantId}/permissions` reads and replaces the grants held by one confirmed guest. Both methods require the event owner’s verified session. The participant ID is the 64-character ID listed for each confirmed guest. Grants are `postAnnouncements` and `editDetails`. Using either one also requires the guest’s current confirmed RSVP.
 

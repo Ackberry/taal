@@ -454,3 +454,46 @@ test("the guest list renders keyboard-accessible permission toggles", async () =
   assert.match(html, /role="status"/);
   assert.match(html, /Standard guest access/);
 });
+
+test("a guest removed from the roster can't use grants, and returns with standard access once unblocked", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  const invite = await createInvite(event);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+
+  const removal = await guestRequest(`/api/host/events/${event.id}/guests/${guestRef.id}`, owner, { method: "DELETE" });
+  assert.equal(removal.status, 200, await removal.clone().text());
+  const removed = (await guestRef.get()).data();
+  assert.equal(removed.membershipStatus, "removed");
+  for (const grant of allGrants.grants) assert.equal(hasEventGrant(removed, grant), false);
+  await expectResponse(await readPermissions(event, guestRef.id, owner), 404, { code: "guest_unavailable" });
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 409, { code: "stale_selection" });
+  assert.equal((await redeem(invite, guest)).status, 404);
+  await expectResponse(await confirmGuest(event, owner, guest), 404, { code: "guest_unavailable" });
+
+  // Clearing the event block is a later host action; model it directly to check the rejoin path.
+  await guestRef.update({ blockedAt: null });
+  assert.equal((await redeem(invite, guest)).status, 200);
+  await expectResponse(await rsvp(event, guest), 200, { rsvpStatus: "confirmed" });
+  assertNoGrants((await guestRef.get()).data());
+  await expectResponse(await readPermissions(event, guestRef.id, owner), 200, { participantId: guestRef.id, grants: [] });
+});
+
+test("one roster row offers both permission editing and removal for each confirmed guest", async () => {
+  const [owner, confirmed, waiting] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 1);
+  await addMember(event, confirmed, { grants: ["editDetails"] });
+  await addMember(event, waiting, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const html = await (await fetch(`${appOrigin}/host/events/${event.id}/capacity`, { headers: { cookie: owner.cookie } })).text();
+
+  assert.equal(html.match(/<h2[^>]*>Guest roster<\/h2>/g)?.length, 1);
+  assert.doesNotMatch(html, /Confirmed guests<\/h2>/);
+  const rows = html.match(/<li>.*?<\/li>/gs) ?? [];
+  const row = (account) => rows.find((item) => item.includes(account.email));
+  assert.match(row(confirmed), /Edit permissions for/);
+  assert.match(row(confirmed), /Remove /);
+  assert.match(row(confirmed), /Edit event details/);
+  assert.doesNotMatch(row(waiting), /Edit permissions/);
+  assert.match(row(waiting), /Remove /);
+});

@@ -557,21 +557,8 @@ button:disabled {
   font-size: 0.875rem;
 }
 
-.guest-permissions-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.guest-permissions-list > li + li {
-  padding-top: 1rem;
-  border-top: 1px solid #ded8e2;
-}
-
-.guest-permissions-list h3 {
-  margin: 0;
-  font-size: 1rem;
-  overflow-wrap: anywhere;
+.guest-roster .guest-permissions-editor {
+  flex-basis: 100%;
 }
 
 .guest-permissions-actions {
