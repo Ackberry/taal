@@ -52,7 +52,7 @@ Accounts are fresh emulator users with generated addresses. Each "viewer" check 
 
 The pilot domain needs these checks:
 
-- **Real sign-in.** Google and SMS sign-in, the session cookie's `Secure` and `SameSite` behavior on the pilot domain, and the browser path from the invite page through sign-in to redemption. The suite signs in through the Auth emulator and calls the redeem endpoint directly. For scenario 18 it opens the page, then expires the link, then redeems.
+- **Real sign-in.** Google and SMS sign-in, the session cookie's `Secure` and `SameSite` behavior on the pilot domain, and the browser path from the invite page through sign-in to redemption. The suite signs in through the Auth emulator and calls the redeem endpoint directly. For scenario 21 it opens the page, then expires the link, then redeems.
 - **Storage exposure.** Production Storage rules and bucket permissions. The suite proves that only the app's image endpoint gates access. It cannot prove that event images are unreachable through public bucket URLs.
 - **Caching.** Whether any CDN or edge layer in front of the deployment caches image, event page, or API responses across viewers. Locally, responses are not cached by an intermediary.
 - **Real time.** Links reaching their expiration by the clock, and clock skew between app instances. The suite simulates expiration with a Firestore write.
