@@ -5,7 +5,7 @@ import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { hasEventGrant } from "../../src/lib/events/event-grants.ts";
-import { appOrigin, signIn } from "./emulator-session.mjs";
+import { appOrigin, signIn, signInByPhone } from "./emulator-session.mjs";
 
 process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
@@ -270,4 +270,187 @@ test("membership and RSVP changes that are not a rejoin keep grants", async () =
   assert.deepEqual(promoted.grants, ["editDetails"]);
   assert.equal(hasEventGrant(promoted, "editDetails"), true);
   assert.equal(hasEventGrant({ ...promoted, rsvpStatus: "waitlisted" }, "editDetails"), false);
+});
+
+const participantKey = ({ uid }) => createHash("sha256").update(uid).digest("hex");
+
+test("oversized selections are refused without saving", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  const before = (await guestRef.get()).data();
+
+  for (const body of [
+    { grants: Array(10_000).fill("editDetails") },
+    { grants: ["editDetails", "postAnnouncements", "editDetails"] },
+    { grants: ["x".repeat(1_000_000)] },
+    { grants: [["editDetails"]] }, { grants: [{ grant: "editDetails" }] }, { grants: null }, "null", '"editDetails"',
+  ]) {
+    const response = await savePermissions(event, guestRef.id, owner, body);
+    assert.ok([400, 413].includes(response.status), `${String(body).slice(0, 40)}: ${response.status}`);
+  }
+  assert.deepEqual((await guestRef.get()).data(), before);
+  assert.deepEqual(await auditEntries(event), []);
+});
+
+test("the owner's own ID and guests of other events cannot receive grants", async () => {
+  const [owner, guest, elsewhere] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const otherEvent = await createEvent(owner);
+  await addMember(event, guest);
+  const elsewhereRef = await addMember(otherEvent, elsewhere);
+  // The owner cannot become a confirmed guest of their own event, so their ID never holds grants.
+  assert.equal((await redeem(await createInvite(event), owner)).status, 200);
+  assert.equal((await rsvp(event, owner)).status, 404);
+  await expectResponse(await readPermissions(event, participantKey(owner), owner), 404, { code: "guest_unavailable" });
+  await expectResponse(await savePermissions(event, participantKey(owner), owner, { grants: ["editDetails"] }), 409,
+    { code: "stale_selection" });
+  assert.equal((await event.collection("participants").doc(participantKey(owner)).get()).get("grants"), undefined);
+
+  await expectResponse(await readPermissions(event, elsewhereRef.id, owner), 404, { code: "guest_unavailable" });
+  await expectResponse(await savePermissions(event, elsewhereRef.id, owner, { grants: ["editDetails"] }), 409,
+    { code: "stale_selection" });
+  assert.equal((await elsewhereRef.get()).get("grants"), undefined);
+  assert.equal((await event.collection("participants").doc(elsewhereRef.id).get()).exists, false);
+});
+
+test("concurrent owner saves end in one of the selections, matching the audit trail", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  const selections = [["postAnnouncements"], ["editDetails"], ["postAnnouncements", "editDetails"], []];
+
+  const responses = await Promise.all(selections.map((grants) => savePermissions(event, guestRef.id, owner, { grants })));
+  for (const response of responses) assert.equal(response.status, 200, await response.clone().text());
+  const final = (await guestRef.get()).get("grants") ?? [];
+  assert.ok(selections.some((grants) => JSON.stringify(grants) === JSON.stringify(final)), JSON.stringify(final));
+
+  // Replaying the audit entries in order reproduces the stored grants.
+  let replayed = [];
+  for (const { added, removed } of await auditEntries(event)) {
+    assert.ok(added.every((grant) => !replayed.includes(grant)), "an entry only adds grants the guest lacked");
+    assert.ok(removed.every((grant) => replayed.includes(grant)), "an entry only removes grants the guest held");
+    replayed = ["postAnnouncements", "editDetails"].filter((grant) => (replayed.includes(grant) || added.includes(grant)) &&
+      !removed.includes(grant));
+  }
+  assert.deepEqual(replayed, final);
+  await expectResponse(await readPermissions(event, guestRef.id, owner), 200, { participantId: guestRef.id, grants: final });
+});
+
+test("a save racing a capacity removal leaves a removed guest who cannot use grants", async () => {
+  const [owner, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 2);
+  const [guestRef] = await Promise.all([addMember(event, guest), addMember(event, other)]);
+
+  const [save, removal] = await Promise.all([
+    savePermissions(event, guestRef.id, owner, allGrants),
+    guestRequest(`/api/host/events/${event.id}/capacity`, owner, {
+      method: "PATCH", body: { capacity: 1, removeParticipantIds: [guestRef.id] },
+    }),
+  ]);
+  assert.equal(removal.status, 200, await removal.clone().text());
+  const participant = (await guestRef.get()).data();
+  assert.equal(participant.membershipStatus, "removed");
+  assert.ok(participant.blockedAt instanceof Timestamp);
+  if (save.status === 200) {
+    assert.deepEqual(participant.grants, allGrants.grants);
+    assert.equal((await auditEntries(event)).length, 1);
+  } else {
+    await expectResponse(save, 409, { code: "stale_selection" });
+    assert.equal(participant.grants, undefined);
+    assert.equal((await auditEntries(event)).length, 0);
+  }
+  for (const grant of allGrants.grants) assert.equal(hasEventGrant(participant, grant), false);
+  await expectResponse(await readPermissions(event, guestRef.id, owner), 404, { code: "guest_unavailable" });
+});
+
+test("audit entries hold only the documented fields", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, { grants: ["editDetails"] }), 200,
+    { participantId: guestRef.id, grants: ["editDetails"] });
+
+  const [entry] = await auditEntries(event);
+  const { createdAt, ...fields } = entry;
+  assert.ok(createdAt instanceof Timestamp);
+  assert.deepEqual(fields, {
+    action: "guest_permissions_changed", actorUid: owner.uid, participantId: guestRef.id, added: ["editDetails"], removed: [],
+  });
+  const text = JSON.stringify(entry);
+  for (const secret of [guest.email, guest.uid, owner.email]) assert.equal(text.includes(secret), false, secret);
+});
+
+test("grants never appear in guest-facing responses, pages, previews, or listings", async () => {
+  const [owner, guest, outsider] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 5);
+  await event.update({ listed: true, name: "Listed permissions event" });
+  const guestRef = await addMember(event, guest);
+  const invite = await createInvite(event);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+  const leaks = /postAnnouncements|editDetails|Publish announcements|Edit event details|grants/;
+  const fetchText = async (path, account, status = 200) => {
+    const response = await fetch(appOrigin + path, { headers: account ? { cookie: account.cookie } : {}, redirect: "manual" });
+    assert.equal(response.status, status, path);
+    return response.text();
+  };
+
+  assert.doesNotMatch(await fetchText(`/api/events/${event.id}`, guest), leaks);
+  assert.doesNotMatch(await fetchText(`/events/${event.id}`, guest), leaks);
+  for (const account of [guest, outsider]) {
+    const listings = await fetchText("/", account);
+    assert.match(listings, /Listed permissions event/);
+    assert.doesNotMatch(listings, leaks);
+  }
+  for (const account of [null, outsider]) assert.doesNotMatch(await fetchText(`/invite/${invite}`, account), leaks);
+  const rsvpResponse = await rsvp(event, guest);
+  assert.doesNotMatch(await rsvpResponse.text(), leaks);
+
+  // The capacity page and its grant summaries are for the owner only.
+  for (const account of [guest, outsider]) {
+    const html = await fetchText(`/host/events/${event.id}/capacity`, account, 404);
+    assert.doesNotMatch(html, /Publish announcements|Edit event details/);
+  }
+  const capacity = await guestRequest(`/api/host/events/${event.id}/capacity`, owner, { method: "PATCH", body: { capacity: 6 } });
+  assert.equal(capacity.status, 200);
+  assert.doesNotMatch(await capacity.text(), leaks);
+});
+
+test("an SMS guest who rejoins by invite or owner confirmation starts with standard access", async () => {
+  const owner = await signIn();
+  const guest = await signInByPhone();
+  for (const rejoin of ["invite", "owner"]) {
+    const event = await createEvent(owner);
+    const guestRef = await addMember(event, guest);
+    await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+    assert.equal((await rsvp(event, guest, "DELETE")).status, 204);
+    assert.deepEqual((await guestRef.get()).get("grants"), allGrants.grants, "a canceled membership keeps its stored grants");
+
+    if (rejoin === "invite") {
+      assert.equal((await redeem(await createInvite(event), guest)).status, 200);
+      await expectResponse(await rsvp(event, guest), 200, { rsvpStatus: "confirmed" });
+    } else {
+      const response = await guestRequest(`/api/host/events/${event.id}/guests`, owner, { body: { signIn: guest.formattedPhone } });
+      await expectResponse(response, 200, { rsvpStatus: "confirmed" });
+    }
+    assertNoGrants((await guestRef.get()).data());
+    await expectResponse(await readPermissions(event, guestRef.id, owner), 200, { participantId: guestRef.id, grants: [] });
+  }
+});
+
+test("the guest list renders keyboard-accessible permission toggles", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  await addMember(event, guest);
+  const html = await (await fetch(`${appOrigin}/host/events/${event.id}/capacity`, { headers: { cookie: owner.cookie } })).text();
+  const buttons = html.match(/<button[^>]*>Edit permissions<\/button>/g) ?? [];
+  assert.equal(buttons.length, 1);
+  const [button] = buttons;
+  assert.match(button, /type="button"/);
+  assert.match(button, /aria-expanded="false"/);
+  // The editor is not rendered while closed, so the button names no controlled element yet.
+  assert.doesNotMatch(button, /aria-controls=/);
+  assert.match(button, new RegExp(`aria-label="Edit permissions for ${guest.email.replace(/[.]/g, "\\.")}"`));
+  assert.match(html, /role="status"/);
+  assert.match(html, /Standard guest access/);
 });
