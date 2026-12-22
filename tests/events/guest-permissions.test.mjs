@@ -599,3 +599,148 @@ test("grants left on an ended membership before attendance changes cleared them 
     }
   }
 });
+
+test("one capacity change removes several granted guests, promotes a waitlisted guest with standard access", async () => {
+  const [owner, first, second, staying, waiting] = await Promise.all([signIn(), signIn(), signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 3);
+  const [firstRef, secondRef, stayingRef] = await Promise.all([
+    addMember(event, first), addMember(event, second), addMember(event, staying),
+  ]);
+  const waitingRef = await addMember(event, waiting, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  for (const { id } of [firstRef, secondRef, stayingRef]) {
+    await expectResponse(await savePermissions(event, id, owner, allGrants), 200, { participantId: id, ...allGrants });
+  }
+  const auditBefore = await auditEntries(event);
+
+  // Capacity 2 needs one removal; removing two opens a spot for the waitlisted guest.
+  const change = await guestRequest(`/api/host/events/${event.id}/capacity`, owner, {
+    method: "PATCH", body: { capacity: 2, removeParticipantIds: [firstRef.id, secondRef.id] },
+  });
+  assert.equal(change.status, 200, await change.clone().text());
+  assert.equal((await change.json()).promotedCount, 1);
+
+  for (const ref of [firstRef, secondRef]) {
+    const participant = (await ref.get()).data();
+    assert.equal(participant.membershipStatus, "removed");
+    assertNoGrants(participant);
+  }
+  assert.deepEqual((await stayingRef.get()).get("grants"), allGrants.grants);
+  const promoted = (await waitingRef.get()).data();
+  assert.equal(promoted.rsvpStatus, "confirmed");
+  assertNoGrants(promoted);
+  for (const grant of allGrants.grants) assert.equal(await actWithGrant(event, waitingRef, grant), false);
+  await expectResponse(await readPermissions(event, waitingRef.id, owner), 200, { participantId: waitingRef.id, grants: [] });
+  assert.deepEqual(await auditEntries(event), auditBefore);
+});
+
+test("repeated cancellation or removal stays without grants and adds no audit entries", async () => {
+  const [owner, leaving, removed] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const [leavingRef, removedRef] = await Promise.all([addMember(event, leaving), addMember(event, removed)]);
+  for (const { id } of [leavingRef, removedRef]) {
+    await expectResponse(await savePermissions(event, id, owner, allGrants), 200, { participantId: id, ...allGrants });
+  }
+  const auditBefore = await auditEntries(event);
+
+  assert.equal((await rsvp(event, leaving, "DELETE")).status, 204);
+  // Canceling again is idempotent and writes nothing.
+  assert.equal((await rsvp(event, leaving, "DELETE")).status, 204);
+  assertNoGrants((await leavingRef.get()).data());
+
+  const removeUrl = `/api/host/events/${event.id}/guests/${removedRef.id}`;
+  const firstRemoval = await guestRequest(removeUrl, owner, { method: "DELETE" });
+  assert.equal(firstRemoval.status, 200);
+  assert.equal((await firstRemoval.json()).removed, true);
+  const blockedAt = (await removedRef.get()).get("blockedAt").toMillis();
+  const again = await guestRequest(removeUrl, owner, { method: "DELETE" });
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { removed: false, promotedCount: 0 });
+  const participant = (await removedRef.get()).data();
+  assert.equal(participant.blockedAt.toMillis(), blockedAt);
+  assertNoGrants(participant);
+  assert.deepEqual(await auditEntries(event), auditBefore);
+});
+
+test("a waitlisted guest who leaves or is removed keeps no grants and promotes nobody", async () => {
+  const [owner, confirmed, leaving, removed, last] = await Promise.all([signIn(), signIn(), signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 1);
+  await addMember(event, confirmed);
+  // Grants stored on a waitlisted record can only come from older data; leaving still deletes them.
+  const leavingRef = await addMember(event, leaving, { rsvpStatus: "waitlisted", waitlistPosition: 1, ...allGrants });
+  const removedRef = await addMember(event, removed, { rsvpStatus: "waitlisted", waitlistPosition: 2, ...allGrants });
+  const lastRef = await addMember(event, last, { rsvpStatus: "waitlisted", waitlistPosition: 3 });
+
+  assert.equal((await rsvp(event, leaving, "DELETE")).status, 204);
+  const removal = await guestRequest(`/api/host/events/${event.id}/guests/${removedRef.id}`, owner, { method: "DELETE" });
+  assert.equal(removal.status, 200);
+  assert.deepEqual(await removal.json(), { removed: true, promotedCount: 0 });
+
+  assertNoGrants((await leavingRef.get()).data());
+  assertNoGrants((await removedRef.get()).data());
+  assert.equal((await lastRef.get()).get("rsvpStatus"), "waitlisted");
+});
+
+test("a guest who rejoins and is promoted from the waitlist starts with standard access", async () => {
+  const [owner, guest, filler] = await Promise.all([signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 1);
+  const guestRef = await addMember(event, guest);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+  assert.equal((await rsvp(event, guest, "DELETE")).status, 204);
+
+  await addMember(event, filler);
+  assert.equal((await redeem(await createInvite(event), guest)).status, 200);
+  await expectResponse(await rsvp(event, guest), 200, { rsvpStatus: "waitlisted" });
+  assertNoGrants((await guestRef.get()).data());
+
+  assert.equal((await rsvp(event, filler, "DELETE")).status, 204);
+  const promoted = (await guestRef.get()).data();
+  assert.equal(promoted.rsvpStatus, "confirmed");
+  assertNoGrants(promoted);
+  for (const grant of allGrants.grants) assert.equal(await actWithGrant(event, guestRef, grant), false);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, { grants: ["editDetails"] }),
+    200, { participantId: guestRef.id, grants: ["editDetails"] });
+});
+
+test("grant saves and attendance endings in either order, repeated, never leave grants on a departed guest", async () => {
+  const owner = await signIn();
+  for (let round = 0; round < 4; round += 1) {
+    for (const ending of endings.slice(0, 2)) {
+      const [guest, other] = await Promise.all([signIn(), signIn()]);
+      const event = await createEvent(owner, 2);
+      const [guestRef] = await Promise.all([addMember(event, guest), addMember(event, other)]);
+      const grantFirst = round % 2 === 0;
+      const save = () => savePermissions(event, guestRef.id, owner, allGrants);
+      const end = () => ending.end(event, owner, guest);
+      const [a, b] = await Promise.all(grantFirst ? [save(), end()] : [end(), save()]);
+      const [saved, ended] = grantFirst ? [a, b] : [b, a];
+      assert.equal(ended.status, ending.status, `${ending.name}: ${await ended.clone().text()}`);
+      assert.ok([200, 409].includes(saved.status), `${ending.name}: ${saved.status}`);
+      assertNoGrants((await guestRef.get()).data());
+      const audit = await auditEntries(event);
+      assert.equal(audit.length, saved.status === 200 ? 1 : 0, ending.name);
+    }
+  }
+});
+
+test("publishing while leaving stores nothing, and a former guest can never publish", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+  await event.collection("announcements").doc("owner-post").create({
+    text: "Owner post", authorUid: owner.uid, publishedAt: Timestamp.now(),
+  });
+
+  const [publish, cancel] = await Promise.all([
+    guestRequest(`/api/events/${event.id}/announcements`, guest, { body: { text: "Leaving post" } }),
+    rsvp(event, guest, "DELETE"),
+  ]);
+  assert.equal(cancel.status, 204);
+  // Posting is still limited to the owner, so the grant alone never lets a guest publish.
+  assert.ok([403, 404].includes(publish.status), String(publish.status));
+  const posts = await event.collection("announcements").get();
+  assert.deepEqual(posts.docs.map((doc) => doc.id), ["owner-post"]);
+  await expectResponse(await guestRequest(`/api/events/${event.id}/announcements`, guest, { body: { text: "Later" } }), 404,
+    { code: "event_unavailable" });
+  assertNoGrants((await guestRef.get()).data());
+});
