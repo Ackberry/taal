@@ -114,12 +114,13 @@ test("owner posts persist, stay on their event, and list newest first with allow
 
   for (const viewer of [owner, guest]) {
     const board = await readBoard(event.id, viewer, 200);
-    assert.deepEqual(Object.keys(board).sort(), ["announcements", "canPublish"]);
+    assert.deepEqual(Object.keys(board).sort(), ["announcements", "canPublish", "truncated"]);
+    assert.equal(board.truncated, false);
     assert.deepEqual(board.announcements, [latest, first]);
     assert.equal(board.canPublish, viewer === owner);
   }
-  assert.deepEqual(await readBoard(otherEvent.id, guest, 200), { announcements: [other], canPublish: false });
-  assert.deepEqual(await readBoard(anotherOwnEvent.id, owner, 200), { announcements: [], canPublish: true });
+  assert.deepEqual(await readBoard(otherEvent.id, guest, 200), { announcements: [other], truncated: false, canPublish: false });
+  assert.deepEqual(await readBoard(anotherOwnEvent.id, owner, 200), { announcements: [], truncated: false, canPublish: true });
   assert.equal((await readBoard(otherEvent.id, owner, 404)).code, "event_unavailable");
 
   for (const account of [null, { cookie: "taal_session=invalid" }]) {
@@ -148,7 +149,7 @@ test("a waitlisted guest reads the earlier history only after promotion", async 
   assert.equal(cancel.status, 204);
   assert.equal((await waitingRef.get()).get("rsvpStatus"), "confirmed");
 
-  assert.deepEqual(await readBoard(event.id, waiting, 200), { announcements: [earlier], canPublish: false });
+  assert.deepEqual(await readBoard(event.id, waiting, 200), { announcements: [earlier], truncated: false, canPublish: false });
   assert.equal((await readBoard(event.id, confirmed, 404)).code, "event_unavailable");
 });
 
@@ -224,4 +225,44 @@ test("the event page shows the board to members only and no listing or preview i
     assert.doesNotMatch(await response.text(), /private board news/, leakPath);
   }
   assert.equal((await readBoard(event.id, visitor, 404)).code, "event_unavailable");
+});
+
+test("a board read returns the newest 100 posts and flags older ones", async (t) => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid, { listed: true });
+  await addMember(event, guest);
+  const posts = event.collection("announcements");
+  const base = Date.now() - 24 * 60 * 60 * 1_000;
+  const batch = db.batch();
+  for (let index = 0; index < 100; index += 1) {
+    batch.create(posts.doc(`seeded-${String(index).padStart(3, "0")}`), {
+      text: `Seeded post ${index}`,
+      authorUid: owner.uid,
+      publishedAt: Timestamp.fromMillis(base + index * 60_000),
+    });
+  }
+  await batch.commit();
+
+  const full = await readBoard(event.id, guest, 200);
+  assert.equal(full.announcements.length, 100);
+  assert.equal(full.truncated, false);
+  const fullPage = await (await open(`/events/${event.id}`, guest)).text();
+  assert.doesNotMatch(fullPage, /Showing the latest 100 announcements/);
+
+  const latest = await publish(event.id, owner, { text: "Newest post over the cap" }, 201);
+  for (const viewer of [owner, guest]) {
+    const board = await readBoard(event.id, viewer, 200);
+    assert.equal(board.truncated, true);
+    assert.equal(board.announcements.length, 100);
+    assert.deepEqual(board.announcements[0], latest);
+    assert.equal(board.announcements.at(-1).text, "Seeded post 1");
+    assert.ok(!board.announcements.some(({ text }) => text === "Seeded post 0"));
+    const timestamps = board.announcements.map(({ publishedAt }) => publishedAt);
+    assert.deepEqual(timestamps, timestamps.toSorted().reverse());
+  }
+
+  const page = await (await open(`/events/${event.id}`, guest)).text();
+  assert.match(page, /Showing the latest 100 announcements/);
+  assert.match(page, /Newest post over the cap/);
+  assert.doesNotMatch(page, /Seeded post 0</);
 });

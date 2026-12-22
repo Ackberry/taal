@@ -26,7 +26,11 @@ export async function GET(_request: Request, { params }: Context) {
     const result = await new EventAnnouncements().read(eventId, session.uid);
     switch (result.status) {
       case "allowed":
-        return NextResponse.json({ announcements: result.announcements, canPublish: result.canPublish }, { headers });
+        return NextResponse.json({
+          announcements: result.announcements,
+          truncated: result.truncated,
+          canPublish: result.canPublish,
+        }, { headers });
       case "event_unavailable":
         return eventUnavailable();
       case "confirmed_rsvp_required":

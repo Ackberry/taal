@@ -6,7 +6,7 @@ import ListedEventHost from "@/app/listed-event-host";
 import { GuestContacts } from "@/lib/auth/guest-contacts";
 import { getCurrentSession } from "@/lib/auth/session";
 import { readEventView } from "@/lib/events/event-access";
-import { EventAnnouncements, type EventBoardReadResult } from "@/lib/events/event-announcements";
+import { EventAnnouncements, eventBoardReadLimit, type EventBoardReadResult } from "@/lib/events/event-announcements";
 import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
 import { isEventId } from "@/lib/events/event-record";
 import PublishEventAnnouncementForm from "./publish-event-announcement-form";
@@ -50,6 +50,7 @@ function AnnouncementBoard({ eventId, board }: { eventId: string; board: EventBo
               ))}
             </ol>
           ) : <p>No announcements yet.</p>}
+          {board.truncated && <p className="announcement-note">{`Showing the latest ${eventBoardReadLimit} announcements.`}</p>}
         </>
       )}
     </section>

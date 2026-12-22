@@ -6,6 +6,9 @@ import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transacti
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 
+/** The most posts one board read returns, newest first. */
+export const eventBoardReadLimit = 100;
+
 /** The fields of an event announcement that board readers receive. */
 export type EventAnnouncement = { id: string; text: string; publishedAt: string };
 
@@ -40,6 +43,8 @@ type BoardDenied = { status: "event_unavailable" } | { status: "confirmed_rsvp_r
 export type EventBoardReadResult = BoardDenied | {
   status: "allowed";
   announcements: EventAnnouncement[];
+  /** True when older posts exist beyond the newest `eventBoardReadLimit`. */
+  truncated: boolean;
   canPublish: boolean;
 };
 
@@ -66,11 +71,11 @@ export class EventAnnouncements {
       const viewer = await this.readViewer(transaction, eventId, uid);
       if ("status" in viewer) return viewer;
 
-      const [announcements, canPublish] = await Promise.all([
+      const [{ announcements, truncated }, canPublish] = await Promise.all([
         this.listAnnouncements(transaction, viewer.eventRef),
         this.postingPolicy.canPost(viewer),
       ]);
-      return { status: "allowed", announcements, canPublish };
+      return { status: "allowed", announcements, truncated, canPublish };
     }, { readOnly: true });
   }
 
@@ -104,16 +109,18 @@ export class EventAnnouncements {
     return { transaction, eventRef, event, uid, role: "confirmed_guest", guest };
   }
 
-  private async listAnnouncements(transaction: Transaction, eventRef: DocumentReference): Promise<EventAnnouncement[]> {
-    const posts = await transaction.get(eventRef.collection("announcements").orderBy("publishedAt", "desc"));
+  private async listAnnouncements(transaction: Transaction, eventRef: DocumentReference) {
+    // Read one extra post to learn whether older posts exist without counting the whole board.
+    const query = eventRef.collection("announcements").orderBy("publishedAt", "desc").limit(eventBoardReadLimit + 1);
+    const posts = await transaction.get(query);
     const announcements: EventAnnouncement[] = [];
-    for (const post of posts.docs) {
+    for (const post of posts.docs.slice(0, eventBoardReadLimit)) {
       const text: unknown = post.get("text");
       const publishedAt: unknown = post.get("publishedAt");
       if (typeof text === "string" && publishedAt instanceof Timestamp) {
         announcements.push({ id: post.id, text, publishedAt: publishedAt.toDate().toISOString() });
       }
     }
-    return announcements;
+    return { announcements, truncated: posts.size > eventBoardReadLimit };
   }
 }
