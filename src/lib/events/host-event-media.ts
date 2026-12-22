@@ -83,8 +83,9 @@ export class HostEventMedia {
     const auditRef = eventRef.collection("auditEntries").doc();
     const removed = await runFirestoreWriteTransaction(this.db, async (transaction) => {
       const editor = await readEventEditor(transaction, eventRef, uid);
+      if (!editor) return null;
       const image = (await transaction.get(imageRef)).data() as EventImageRecord | undefined;
-      if (!editor || image?.kind !== "reference") return null;
+      if (image?.kind !== "reference") return null;
       const { event } = editor;
 
       const count = event.mediaCount ?? (await transaction.get(media)).size;

@@ -182,43 +182,6 @@ test("revoking the grant, canceling, or removal blocks writes from an editor alr
   assert.ok((await event.collection("media").doc(reference.id).get()).exists);
 });
 
-test("the editing grant opens no owner controls", async (t) => {
-  const [owner, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
-  const event = await createEvent(t, owner);
-  await addGuest(event, guest, editor());
-  const otherRef = await addGuest(event, other);
-  const before = (await event.get()).data();
-  const otherBefore = (await otherRef.get()).data();
-  const base = `/api/host/events/${event.id}`;
-
-  const writes = [
-    ["PATCH", `${base}/capacity`, { capacity: 1, removeParticipantIds: [] }],
-    ["PATCH", `${base}/listing`, { listed: true, featuredArtists: [] }],
-    ["POST", `${base}/invites`, { slug: "guest-made", expiresAt: futureStart() }],
-    ["POST", `${base}/guests`, { signIn: other.email }],
-    ["DELETE", `${base}/guests/${otherRef.id}`],
-    ["PUT", `${base}/guests/${otherRef.id}/permissions`, { grants: ["editDetails"] }],
-    ["PUT", `${base}/song-requests/availability`, { open: false }],
-    ["PUT", `${base}/tracklist-sharing`, { shareWith: "all" }],
-    ["DELETE", `${base}/blocks/${otherRef.id}`],
-    ["PATCH", `${base}/spotify-playlist`, {}],
-  ];
-  for (const [method, path, body] of writes) {
-    const status = (await request(path, guest, { method, body })).status;
-    assert.ok([400, 403, 404].includes(status), `${method} ${path} returned ${status}`);
-  }
-  for (const path of [`${base}/guests/${otherRef.id}/permissions`, `${base}/song-requests`, `${base}/tracklist-sharing`, `${base}/blocks`]) {
-    const status = (await request(path, guest)).status;
-    assert.ok([403, 404].includes(status), `GET ${path} returned ${status}`);
-  }
-  for (const page of ["capacity", "invites", "song-requests", "blocks", "tracklist-sharing", "spotify-playlist"]) {
-    assert.equal((await request(`/host/events/${event.id}/${page}`, guest)).status, 404, page);
-  }
-  assert.deepEqual((await event.get()).data(), before);
-  assert.deepEqual((await otherRef.get()).data(), otherBefore);
-  assert.equal((await db.collection("eventInvites").where("eventId", "==", event.id).get()).size, 0);
-});
-
 test("the event page links editors to the editors, which show no owner navigation", async (t) => {
   const [owner, guest, plain] = await Promise.all([signIn(), signIn(), signIn()]);
   const closesAt = futureStart();
@@ -424,12 +387,13 @@ test("editors get the owner routes' exact 404 with valid bodies, and nothing cha
   const event = await createEvent(t, owner);
   await addGuest(event, guest, editor());
   const otherRef = await addGuest(event, other);
+  const otherBefore = (await otherRef.get()).data();
   const blockedAt = Timestamp.now();
   const blockedRef = await addGuest(event, blocked, { membershipStatus: "removed", rsvpStatus: "none", blockedAt });
   const before = (await event.get()).data();
   const base = `/api/host/events/${event.id}`;
 
-  const writes = [
+  const routes = [
     ["PATCH", `${base}/capacity`, { capacity: 1, removeParticipantIds: [otherRef.id] }, "event_unavailable"],
     ["PATCH", `${base}/listing`, { listed: true }, "event_unavailable"],
     ["PATCH", `${base}/listing`, { featuredArtists: ["Guest pick"] }, "event_unavailable"],
@@ -447,14 +411,16 @@ test("editors get the owner routes' exact 404 with valid bodies, and nothing cha
     ["GET", `${base}/spotify-playlist`, undefined, "event_unavailable"],
     ["PATCH", `${base}/spotify-playlist`, { playlistId: "abc" }, "event_unavailable"],
   ];
-  const results = [];
-  for (const [method, path, body, code] of writes) {
+  for (const [method, path, body, code] of routes) {
     const response = await request(path, guest, { method, body });
-    const text = await response.text();
-    results.push(`${method} ${path.replace(base, "")} ${response.status} ${response.status === 404 && JSON.parse(text).code === code ? "ok" : text}`);
+    assert.equal(response.status, 404, `${method} ${path}`);
+    assert.equal((await response.json()).code, code, `${method} ${path}`);
   }
-  assert.deepEqual(results.filter((line) => !line.endsWith(" 404 ok")), []);
+  for (const page of ["capacity", "invites", "song-requests", "blocks", "tracklist-sharing", "spotify-playlist"]) {
+    assert.equal((await request(`/host/events/${event.id}/${page}`, guest)).status, 404, page);
+  }
   assert.deepEqual((await event.get()).data(), before);
+  assert.deepEqual((await otherRef.get()).data(), otherBefore);
   assert.deepEqual((await blockedRef.get()).get("blockedAt").toMillis(), blockedAt.toMillis());
   assert.equal((await db.collection("eventInvites").where("eventId", "==", event.id).get()).size, 0);
 });
