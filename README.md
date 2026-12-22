@@ -345,7 +345,7 @@ From **Your events**, open **Manage guests and capacity** and choose **Edit perm
 | `GET` | None. | `200` and `{ participantId, grants }`. |
 | `PUT` | The app’s origin and JSON `{ grants }`, the complete set the guest should hold. Send unique grant names, or `[]` to remove all grants. | `200` and the saved `{ participantId, grants }`. |
 
-Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change.
+Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change. A guest who rejoins after their membership ended, through an invite or the owner’s confirmation, starts with no grants.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `415 invalid_content_type`, and `503 events_unavailable`. `GET` returns `404 guest_unavailable` when the participant has no confirmed RSVP. `PUT` returns `409 stale_selection` when the guest has lost confirmation. Reload the guest list before retrying. Responses use `Cache-Control: no-store`.
 

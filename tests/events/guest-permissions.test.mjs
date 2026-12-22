@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { hasEventGrant } from "../../src/lib/events/event-grants.ts";
 import { appOrigin, signIn } from "./emulator-session.mjs";
 
 process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
@@ -11,10 +12,50 @@ process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 const app = initializeApp({ projectId: "demo-taal" });
 const db = getFirestore(app);
 
-async function createEvent(owner) {
+async function createEvent(owner, capacity = null) {
   const event = db.collection("events").doc("test-" + randomUUID());
-  await event.create({ ownerUid: owner.uid, capacity: null, name: "Private event", startAt: null });
+  await event.create({ ownerUid: owner.uid, capacity, name: "Private event", startAt: null });
   return event;
+}
+
+async function createInvite(event) {
+  const token = randomBytes(32).toString("base64url");
+  await db.collection("eventInvites").doc(token).create({
+    eventId: event.id,
+    slug: "guest-link",
+    createdAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+    expirationMode: "manual",
+    disabledAt: null,
+  });
+  return "guest-link-" + token;
+}
+
+function guestRequest(path, account, { method = "POST", body } = {}) {
+  return fetch(appOrigin + path, {
+    method,
+    headers: { origin: appOrigin, cookie: account.cookie, ...(body && { "content-type": "application/json" }) },
+    body: body && JSON.stringify(body),
+  });
+}
+
+function redeem(invite, account) {
+  return guestRequest("/api/invites/redeem", account, { body: { invite } });
+}
+
+function rsvp(event, account, method = "POST") {
+  return guestRequest(`/api/events/${event.id}/rsvp`, account, { method });
+}
+
+function confirmGuest(event, owner, guest) {
+  return guestRequest(`/api/host/events/${event.id}/guests`, owner, { body: { signIn: guest.email } });
+}
+
+const allGrants = { grants: ["postAnnouncements", "editDetails"] };
+
+function assertNoGrants(participant) {
+  assert.equal(participant.grants, undefined);
+  for (const grant of allGrants.grants) assert.equal(hasEventGrant(participant, grant), false);
 }
 
 async function addMember(event, { uid }, fields = {}) {
@@ -173,4 +214,60 @@ test("a grant save ordered after the guest cancels is rejected", async () => {
   await expectResponse(await savePermissions(event, guestRef.id, owner, { grants: ["postAnnouncements"] }), 409,
     { code: "stale_selection" });
   assert.deepEqual((await guestRef.get()).get("grants") ?? [], saved ? ["editDetails"] : []);
+});
+
+test("a guest who rejoins through an invite starts with standard access", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  const invite = await createInvite(event);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+
+  assert.equal((await rsvp(event, guest, "DELETE")).status, 204);
+  assert.equal((await redeem(invite, guest)).status, 200);
+  assertNoGrants((await guestRef.get()).data());
+  await expectResponse(await rsvp(event, guest), 200, { rsvpStatus: "confirmed" });
+
+  const participant = (await guestRef.get()).data();
+  assert.equal(participant.rsvpStatus, "confirmed");
+  assertNoGrants(participant);
+  await expectResponse(await readPermissions(event, guestRef.id, owner), 200, { participantId: guestRef.id, grants: [] });
+});
+
+test("a guest the owner confirms again after canceling starts with standard access", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(owner);
+  const guestRef = await addMember(event, guest);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+
+  assert.equal((await rsvp(event, guest, "DELETE")).status, 204);
+  await expectResponse(await confirmGuest(event, owner, guest), 200, { rsvpStatus: "confirmed" });
+  assertNoGrants((await guestRef.get()).data());
+  await expectResponse(await readPermissions(event, guestRef.id, owner), 200, { participantId: guestRef.id, grants: [] });
+});
+
+test("membership and RSVP changes that are not a rejoin keep grants", async () => {
+  const [owner, guest, leaving, waiting] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const event = await createEvent(owner, 2);
+  const guestRef = await addMember(event, guest);
+  await addMember(event, leaving);
+  // Grants are saved only for confirmed guests. Seed a waitlisted record directly to check that promotion writes
+  // only RSVP fields.
+  const waitingRef = await addMember(event, waiting, { rsvpStatus: "waitlisted", waitlistPosition: 1, grants: ["editDetails"] });
+  const invite = await createInvite(event);
+  await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+
+  assert.equal((await redeem(invite, guest)).status, 200);
+  await expectResponse(await confirmGuest(event, owner, guest), 200, { rsvpStatus: "confirmed" });
+  await expectResponse(await rsvp(event, guest), 200, { rsvpStatus: "confirmed" });
+  const participant = (await guestRef.get()).data();
+  assert.deepEqual(participant.grants, allGrants.grants);
+  for (const grant of allGrants.grants) assert.equal(hasEventGrant(participant, grant), true);
+
+  assert.equal((await rsvp(event, leaving, "DELETE")).status, 204);
+  const promoted = (await waitingRef.get()).data();
+  assert.equal(promoted.rsvpStatus, "confirmed");
+  assert.deepEqual(promoted.grants, ["editDetails"]);
+  assert.equal(hasEventGrant(promoted, "editDetails"), true);
+  assert.equal(hasEventGrant({ ...promoted, rsvpStatus: "waitlisted" }, "editDetails"), false);
 });
