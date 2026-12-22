@@ -102,6 +102,7 @@ textarea {
 
 button:disabled,
 .spotify-playlist-picker button[aria-disabled="true"],
+.host-events-page .button[aria-disabled="true"],
 .tracklist-sharing-form button[aria-disabled="true"],
 .song-request-form button[aria-disabled="true"] {
   opacity: 0.65;
