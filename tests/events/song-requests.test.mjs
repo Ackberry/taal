@@ -167,7 +167,7 @@ test("a track Spotify cannot supply is refused without storing a request", async
   for (const lookup of [
     () => globalThis.Response.json({ error: { status: 404 } }, { status: 404 }),
     () => globalThis.Response.json(catalogTrack(trackId, { is_playable: false })),
-    () => globalThis.Response.json(catalogTrack("0000000000000000000000")),
+    () => globalThis.Response.json(catalogTrack("0000000000000000000000", { linked_from: { id: "2222222222222222222222" } })),
   ]) {
     const { requests } = spotify({ lookup });
     assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Sam" })), { status: "track_unavailable" });

@@ -10,8 +10,9 @@ import { isSpotifyTrackId, readSpotifyTrack, type SpotifyTrack } from "./track.t
 const trackMarket = "US";
 
 /**
- * Reads one catalog track by ID with the app's client-credentials token. Returns `null` when Spotify has
- * no such track or reports it as unplayable in the U.S. market, or when the result is not a catalog track with that ID.
+ * Reads one catalog track by ID with the app's client-credentials token. With a market, Spotify can answer
+ * with a playable copy under another ID; that copy is returned. Returns `null` when Spotify has no such
+ * track or reports it as unplayable in the U.S. market, or when the result is not a valid catalog track.
  * Throws `SpotifyCatalogError` when Spotify cannot answer.
  */
 export async function getSpotifyTrack(
@@ -30,6 +31,10 @@ export async function getSpotifyTrack(
   const body = await response.json().catch(() => { throw new SpotifyCatalogError(); });
   const track = readSpotifyTrack(body);
   if (!track || body.is_playable === false) return null;
-  // With a market Spotify may relink to a playable copy; accept it when it replaces the requested ID.
-  return track.id === id || body.linked_from?.id === id ? track : null;
+  if (track.id === id) return track;
+  // With a market Spotify may relink to a playable copy with another ID. Spotify's February 2026 changes
+  // list `linked_from` as removed, so the copy is accepted without it. A `linked_from` that names a
+  // different ID contradicts this exact-ID lookup, so that answer is refused.
+  const linkedFrom: unknown = body.linked_from?.id;
+  return typeof linkedFrom === "string" && linkedFrom !== id ? null : track;
 }
