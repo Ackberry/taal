@@ -1,19 +1,37 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import type { ConfirmedGuestEvent } from "@/lib/events/event-access";
+import type { GuestSongRequest } from "@/lib/events/guest-song-requests";
 import {
   maxRequesterNameLength, requesterNameProblemMessages, validateRequesterName,
 } from "@/lib/events/requester-name";
 import type { SpotifyTrack } from "@/lib/spotify/track";
+import EventDetailsList from "./event-details-list";
 
 type RequestState =
   | { status: "idle" }
   | { status: "sending" }
-  | { status: "sent"; repeated: boolean }
+  | { status: "sent"; repeated: boolean; saved: GuestSongRequest; event: ConfirmedGuestEvent | null }
   | { status: "failed"; message: string; field: "name" | null; canRetry: boolean };
 
 const unavailableMessage = "Couldn’t send your request. Try again.";
+
+/** Success is shown only for a response that carries the saved request. */
+function readSavedRequest(body: unknown): { saved: GuestSongRequest; event: ConfirmedGuestEvent | null } | null {
+  if (!body || typeof body !== "object" || !("request" in body)) return null;
+  const { request, event } = body as { request: unknown; event?: unknown };
+  if (!request || typeof request !== "object") return null;
+  const { track, name } = request as Partial<GuestSongRequest>;
+  if (typeof name !== "string" || typeof track?.name !== "string" || !Array.isArray(track.artists)) return null;
+  const details = event && typeof event === "object" && "details" in event ? event as ConfirmedGuestEvent : null;
+  return { saved: request as GuestSongRequest, event: details };
+}
+
+function describeSavedTrack({ name, artists }: SpotifyTrack) {
+  return artists.length ? `${name} by ${artists.join(", ")}` : name;
+}
 
 type SongRequestFormProps = {
   eventId: string;
@@ -32,8 +50,16 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
   const nameId = useId();
   const hintId = useId();
   const errorId = useId();
+  const successHeadingId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
+  const successRef = useRef<HTMLElement>(null);
   const [request, setRequest] = useState<RequestState>({ status: "idle" });
+  const sent = request.status === "sent";
+
+  useEffect(() => {
+    // Move keyboard and screen reader focus to the confirmation once the server has saved the request.
+    if (sent) successRef.current?.focus();
+  }, [sent]);
 
   async function send() {
     const checked = validateRequesterName(name);
@@ -53,8 +79,13 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
         cache: "no-store",
       });
       const body = await response.json().catch(() => null);
-      if (response.ok) {
-        next = { status: "sent", repeated: response.status === 200 };
+      const result = response.ok ? readSavedRequest(body) : null;
+      if (result) {
+        next = { status: "sent", repeated: response.status === 200, ...result };
+        // No details means the guest no longer has confirmed access, so show the current event view.
+        if (!result.event) router.refresh();
+      } else if (response.ok) {
+        next = { status: "failed", message: unavailableMessage, field: null, canRetry: true };
       } else {
         const message = typeof body?.message === "string" ? body.message : unavailableMessage;
         if (response.status === 401 || response.status === 403 ||
@@ -113,6 +144,24 @@ export default function SongRequestForm({ eventId, track, trackLabel, name, onNa
         </button>
       </div>
       <p className="track-search-status" role="status">{statusText}</p>
+      {request.status === "sent" && (
+        <section ref={successRef} className="song-request-success stack" tabIndex={-1}
+          aria-labelledby={successHeadingId}>
+          <h3 id={successHeadingId}>{request.repeated ? "Already requested" : "Request sent to the host"}</h3>
+          <dl>
+            <dt>Song</dt>
+            <dd>{describeSavedTrack(request.saved.track)}</dd>
+            <dt>Requested as</dt>
+            <dd>{request.saved.name}</dd>
+          </dl>
+          {request.event ? (
+            <>
+              <h4>Event details</h4>
+              <EventDetailsList details={request.event.details} />
+            </>
+          ) : <p>Event details aren’t available right now.</p>}
+        </section>
+      )}
       {request.status === "failed" && (
         <p id={errorId} className="error" role="alert">{request.message}</p>
       )}
