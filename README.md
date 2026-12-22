@@ -413,6 +413,18 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions and cancellations, waitlist order, and re-entry.
 
+## Event announcement board
+
+Each event has a private announcement board, separate from host profile announcements. The event owner and guests with a current confirmed RSVP see an **Announcements** section on `/events/{eventId}`, newest first. The owner publishes from the labeled composer in that section. Waitlisted guests, guests without an RSVP, and preview viewers see no board. A waitlisted guest who is promoted can read every earlier post. Board content never appears in the event view API, previews, discovery listings, or host profiles.
+
+`GET /api/events/{eventId}/announcements` requires a verified session. The server checks the account’s current membership and RSVP in the same transaction as the read. It returns `200 { announcements, truncated, canPublish }` with at most the newest 100 posts, ordered newest first, including an empty array for a board with no posts. `truncated` is `true` when older posts exist beyond those 100, and the event page then notes that it shows the latest 100. `canPublish` is `true` only for the event owner.
+
+`POST /api/events/{eventId}/announcements` requires the event owner’s verified session and the app’s origin. Send a JSON body containing only `{ text }`. Text can span multiple lines and must be nonblank and at most 2,000 characters after trimming. Success returns `201` with the saved post. Each post contains only `{ id, text, publishedAt }`, with `publishedAt` in ISO 8601 UTC format. Posts are scoped to the event. In the same transaction, each publication saves an `event_announcement_published` audit entry in `events/{eventId}/auditEntries` with the acting account, the announcement ID, and a server timestamp. The entry does not copy the post text and remains if the author later loses access.
+
+Errors contain `{ code, message }`. Both methods return `401 sign_in_required` for a missing or invalid session, `403 confirmed_rsvp_required` for an active guest without a confirmed RSVP, `404 event_unavailable` for a missing event or an account that never joined, canceled, was removed, or is blocked, and `503 announcements_unavailable` when the service is unavailable. Publishing can also return `403 posting_not_allowed` for a confirmed guest, `403 invalid_origin` for the wrong origin, `415 invalid_content_type` for a non-JSON request, or `400 invalid_input` for invalid JSON or text. Responses use `Cache-Control: no-store`.
+
+With Next.js and both emulators running, run `npm run test:event-announcements` to check publishing, audit entries, per-event isolation, waitlist promotion, loss of access, and the 100-post read cap.
+
 ## Host guest confirmation
 
 From **Your events**, open **Manage guests and capacity** for the event. Enter the guest’s sign-in email or U.S. phone number under **Add a guest**. If the event is full, save a higher capacity on the same page and submit the guest again.
