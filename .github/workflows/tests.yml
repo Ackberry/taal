@@ -163,6 +163,9 @@ jobs:
       - name: Host event media
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:host-event-media
+      - name: Guest event editing
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:guest-event-editing
       - name: Invites
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:invites
