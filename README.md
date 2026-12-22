@@ -46,6 +46,18 @@ An SMS guest without a saved contact email can also add one on the event page af
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for malformed JSON or an invalid address, `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for the wrong origin, `403 sms_sign_in_required` for a session from another provider, `415 invalid_content_type` for a non-JSON request, and `503 contact_email_unavailable` if the service is unavailable. Responses use `Cache-Control: no-store`. Run `npm run test:contact-email` with Next.js and the Auth and Firestore emulators running.
 
+## Continuous integration
+
+GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on pushes to `main`. A clean Ubuntu runner installs dependencies with `npm ci` on Node.js 24 and runs each check as its own job, so a failure names the check that failed.
+
+| Job | Command |
+| --- | --- |
+| Lint | `npm run lint` |
+| Type check | `npm run typecheck` |
+| Production build | `npm run build` |
+
+The checks use no secrets or live service credentials, so pull requests from forks run them too. The workflow can only read the repository, and a newer push to the same pull request cancels the older run.
+
 ## Event image storage
 
 For local event image work, add `storage` to the emulator startup command and set `FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199` when starting Next.js. The app uses the demo project’s local bucket. Run `npm run test:event-images` for image validation and `npm run test:event-image-storage` against the Storage emulator for upload, retrieval, and deletion.
