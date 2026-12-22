@@ -10,6 +10,7 @@ import { getSpotifyTrack } from "../spotify/track-lookup.ts";
 import { eventAccountKey, type EventParticipant } from "./event-participant.ts";
 import type { EventRecord } from "./event-record.ts";
 import { checkConfirmedGuest, GuestTrackAccess, type GuestTrackAccessDenied } from "./guest-track-access.ts";
+import { checkSongRequestBurst, songRequestBurstKey, type SongRequestBurst } from "./song-request-burst.ts";
 import type { SongRequestInput } from "./song-request-input.ts";
 import { songRequestId, songRequestsOpen, type SongRequestRecord } from "./song-request-record.ts";
 
@@ -20,9 +21,17 @@ export type GuestSongRequestResult =
   | { status: "created" | "existing"; request: GuestSongRequest }
   | { status: "track_unavailable" }
   | { status: "song_requests_closed" }
+  | { status: "burst_limited"; retryAfter: number }
   | GuestTrackAccessDenied;
 
 type NewSongRequest = Omit<SongRequestRecord, "createdAt">;
+
+type RecordTarget = {
+  eventRef: DocumentReference;
+  uid: string;
+  requestRef: DocumentReference;
+  burstRef: DocumentReference;
+};
 
 function toGuestRequest({ track, name, createdAt }: SongRequestRecord): GuestSongRequest {
   return { track, name, createdAt: createdAt.toDate().toISOString() };
@@ -32,6 +41,7 @@ function toGuestRequest({ track, name, createdAt }: SongRequestRecord): GuestSon
  * Records a confirmed guest's song request. Access and the shared lookup budget are checked before
  * Taal looks up the track on Spotify, and access and request availability are checked again in the
  * transaction that stores it, so a page opened before a cancellation, removal, or close cannot submit.
+ * The same transaction counts each new request against the sending browser's burst limit.
  */
 export class GuestSongRequests {
   private readonly db;
@@ -53,7 +63,12 @@ export class GuestSongRequests {
     this.send = send;
   }
 
-  async submit(eventId: string, uid: string, { trackId, name }: SongRequestInput): Promise<GuestSongRequestResult> {
+  /** `sessionKey` identifies the sending browser's Taal session for the per-browser burst limit. */
+  async submit(
+    eventId: string,
+    { uid, sessionKey }: { uid: string; sessionKey: string },
+    { trackId, name }: SongRequestInput,
+  ): Promise<GuestSongRequestResult> {
     // Validates the event ID, checks membership, and counts this lookup against the shared budget.
     const access = await this.access.authorize(eventId, uid);
     if (access.status !== "allowed") return access;
@@ -61,9 +76,12 @@ export class GuestSongRequests {
     const eventRef = this.db.collection("events").doc(eventId);
     const participantId = eventAccountKey(uid);
     const requests = eventRef.collection("songRequests");
+    const burstRef = eventRef.collection("songRequestBursts").doc(songRequestBurstKey(sessionKey));
+    const target = { eventRef, uid, burstRef };
 
-    // A repeated request is answered from Firestore without another Spotify lookup.
-    const existing = await this.record(eventRef, uid, requests.doc(songRequestId(participantId, trackId)));
+    // A repeated request is answered from Firestore without another Spotify lookup, and a browser
+    // over its burst limit is refused before one.
+    const existing = await this.record({ ...target, requestRef: requests.doc(songRequestId(participantId, trackId)) });
     if (existing.status !== "missing") return existing;
 
     if (!this.credentials) throw new SpotifyCatalogError();
@@ -72,27 +90,24 @@ export class GuestSongRequests {
 
     // Spotify can relink a track to a playable copy, so key the request by the ID it returned.
     const requestRef = requests.doc(songRequestId(participantId, track.id));
-    return this.record(eventRef, uid, requestRef, { uid, participantId, trackId: track.id, track, name });
+    return this.record({ ...target, requestRef }, { uid, participantId, trackId: track.id, track, name });
   }
 
   /**
    * Rechecks access and availability, then returns the account's existing request for the track or,
-   * given `request`, creates it. Without `request`, a missing record returns `missing`.
+   * given `request`, creates it and counts it against the browser's burst limit. Without `request`,
+   * a missing record returns `missing` unless the browser is already at its limit.
    */
-  private record(eventRef: DocumentReference, uid: string, requestRef: DocumentReference):
-    Promise<GuestSongRequestResult | { status: "missing" }>;
+  private record(target: RecordTarget): Promise<GuestSongRequestResult | { status: "missing" }>;
+  private record(target: RecordTarget, request: NewSongRequest): Promise<GuestSongRequestResult>;
   private record(
-    eventRef: DocumentReference, uid: string, requestRef: DocumentReference, request: NewSongRequest,
-  ): Promise<GuestSongRequestResult>;
-  private record(
-    eventRef: DocumentReference,
-    uid: string,
-    requestRef: DocumentReference,
+    { eventRef, uid, requestRef, burstRef }: RecordTarget,
     request?: NewSongRequest,
   ): Promise<GuestSongRequestResult | { status: "missing" }> {
     const guestRef = eventRef.collection("participants").doc(eventAccountKey(uid));
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const [eventSnapshot, guestSnapshot, requestSnapshot] = await transaction.getAll(eventRef, guestRef, requestRef);
+      const [eventSnapshot, guestSnapshot, requestSnapshot, burstSnapshot] =
+        await transaction.getAll(eventRef, guestRef, requestRef, burstRef);
       const event = eventSnapshot.data() as EventRecord | undefined;
       const denied = checkConfirmedGuest(event, guestSnapshot.data() as EventParticipant | undefined, uid);
       if (denied || !event) return denied ?? { status: "event_unavailable" as const };
@@ -101,10 +116,13 @@ export class GuestSongRequests {
       // A request accepted earlier stays accepted, so repeating it succeeds even after requests close.
       if (saved) return { status: "existing" as const, request: toGuestRequest(saved) };
       if (!songRequestsOpen(event)) return { status: "song_requests_closed" as const };
+      const burst = checkSongRequestBurst(burstSnapshot.data() as SongRequestBurst | undefined, Date.now());
+      if (burst.status === "limited") return { status: "burst_limited" as const, retryAfter: burst.retryAfter };
       if (!request) return { status: "missing" as const };
 
       const record: SongRequestRecord = { ...request, createdAt: Timestamp.now() };
       transaction.create(requestRef, record);
+      transaction.set(burstRef, burst.next);
       return { status: "created" as const, request: toGuestRequest(record) };
     });
   }

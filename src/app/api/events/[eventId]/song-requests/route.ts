@@ -4,6 +4,7 @@ import { readConfirmedGuestEvent } from "@/lib/events/event-access";
 import { GuestSongRequests } from "@/lib/events/guest-song-requests";
 import { trackLookupRateLimitMessage } from "@/lib/events/guest-track-access";
 import { requesterNameProblemMessages } from "@/lib/events/requester-name";
+import { songRequestBurstMessage } from "@/lib/events/song-request-burst";
 import { parseSongRequestInput, type SongRequestInputErrors } from "@/lib/events/song-request-input";
 import { checkSameOrigin } from "@/lib/http/same-origin";
 import { SpotifyCatalogError } from "@/lib/spotify/app-token";
@@ -58,7 +59,7 @@ export async function POST(request: Request, { params }: RouteContext<"/api/even
     }
 
     const { eventId } = await params;
-    const result = await new GuestSongRequests(getSpotifyAppCredentials()).submit(eventId, session.uid, input);
+    const result = await new GuestSongRequests(getSpotifyAppCredentials()).submit(eventId, session, input);
     switch (result.status) {
       case "created":
       case "existing": {
@@ -76,6 +77,10 @@ export async function POST(request: Request, { params }: RouteContext<"/api/even
         return requestError(404, result.status, "This event is unavailable.");
       case "confirmed_rsvp_required":
         return requestError(403, result.status, "Only guests with a confirmed RSVP can request songs.");
+      case "burst_limited":
+        return requestError(429, "rate_limited", songRequestBurstMessage(result.retryAfter), {
+          headers: { "Retry-After": String(result.retryAfter) },
+        });
       case "rate_limited":
         return requestError(429, result.status, trackLookupRateLimitMessage(result.retryAfter), {
           headers: { "Retry-After": String(result.retryAfter) },
