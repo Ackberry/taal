@@ -1,0 +1,32 @@
+import type { Timestamp } from "firebase-admin/firestore";
+import type { SpotifyTrack } from "../spotify/track.ts";
+import type { EventRecord } from "./event-record.ts";
+
+/**
+ * A guest's request for one track, stored at `events/{eventId}/songRequests/{participantId}_{trackId}`.
+ * The ID admits one request per verified account and track. Counting documents per `trackId` gives the
+ * number of distinct accounts that requested a track, and `participantId` finds a guest's requests.
+ */
+export type SongRequestRecord = {
+  uid: string;
+  /** The requester's event participant ID (`eventAccountKey(uid)`). */
+  participantId: string;
+  trackId: string;
+  /** Display details from Taal's own Spotify lookup at submission. */
+  track: SpotifyTrack;
+  /** The guest's first name or nickname. Only the event owner can read it. */
+  name: string;
+  createdAt: Timestamp;
+};
+
+export function songRequestId(participantId: string, trackId: string): string {
+  return `${participantId}_${trackId}`;
+}
+
+/**
+ * Whether the event currently accepts new song requests. Requests are open by default; this is the
+ * single check that manual closing (#78) and scheduled closing (#79) extend.
+ */
+export function songRequestsOpen(event: EventRecord): boolean {
+  return !event.songRequestsClosedAt;
+}
