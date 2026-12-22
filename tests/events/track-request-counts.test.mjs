@@ -7,7 +7,7 @@ import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { encodeTracklist } from "../../src/lib/events/event-tracklist.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
-import { TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
+import { countTrackRequests, splitByTracklist, TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
 import { appOrigin, signIn } from "./emulator-session.mjs";
@@ -234,4 +234,142 @@ test("the count route answers only the signed-in owner and never includes names"
   assert.deepEqual(Object.keys(body).sort(), ["onPlaylist", "review", "totalRequests", "tracklistSynced"]);
   assert.equal(body.review[0].requestCount, 1);
   assert.doesNotMatch(JSON.stringify(body), /Earlier guest|uid-|participantId/);
+});
+
+/** Fake Spotify that relinks `from` to `to`, as a market lookup does for a replaced copy. */
+function relinkingSpotify(from, to) {
+  const send = async (url) => {
+    if (url.origin === "https://accounts.spotify.com") {
+      return globalThis.Response.json({ access_token: "app-token", token_type: "Bearer", expires_in: 3600 });
+    }
+    const id = url.pathname.split("/").at(-1);
+    return globalThis.Response.json(id === from ? { ...catalogTrack(to), linked_from: { id: from } } : catalogTrack(id));
+  };
+  const service = new GuestSongRequests(credentials, db, new SpotifyAppTokens(send), send);
+  return (eventId, uid, id) => service.submit(eventId, { uid, sessionKey: `session-${uid}` }, parseSongRequestInput({ trackId: id, name: "Sam" }));
+}
+
+const rows = (list) => list.map(({ trackId: id, requestCount }) => [id, requestCount]);
+
+test("many accounts retrying in parallel across two tracks give exact counts", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const guests = Array.from({ length: 8 }, () => `guest-${randomUUID()}`);
+  await Promise.all(guests.map((uid) => addMember(event, uid)));
+  const { submit } = spotify();
+
+  const results = await Promise.all(guests.flatMap((uid, index) => {
+    const tracks = index < 5 ? [trackId] : [trackId, otherTrackId];
+    return tracks.flatMap((id) => [submit(event.id, uid, id), submit(event.id, uid, id, `again-${uid}`)]);
+  }));
+  for (const { status } of results) assert.ok(["created", "existing"].includes(status), status);
+  assert.equal(results.filter(({ status }) => status === "created").length, 11);
+
+  const result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(rows(result.review), [[trackId, 8], [otherTrackId, 3]]);
+  assert.equal(result.totalRequests, 11);
+});
+
+test("the same track at two events of one owner keeps separate counts and playlist splits", async (t) => {
+  const ownerUid = `host-${randomUUID()}`;
+  const { event: first } = await createEvent(t, ownerUid);
+  const { event: second } = await createEvent(t, ownerUid);
+  const guests = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  for (const uid of guests) await Promise.all([addMember(first, uid), addMember(second, uid)]);
+  await syncTracklist(first, [trackId]);
+  const { submit } = spotify();
+
+  await Promise.all([...guests.map((uid) => submit(first.id, uid, trackId)), submit(second.id, guests[0], trackId)]);
+  const atFirst = await counts.read(first.id, ownerUid);
+  const atSecond = await counts.read(second.id, ownerUid);
+  assert.deepEqual(atFirst.onPlaylist, [{ trackId, requestCount: 2 }]);
+  assert.deepEqual(atFirst.review, []);
+  assert.deepEqual(rows(atSecond.review), [[trackId, 1]]);
+  assert.deepEqual(atSecond.onPlaylist, []);
+  assert.equal(atSecond.tracklistSynced, false);
+});
+
+test("an empty synced tracklist, duplicate copies, and local files split as expected", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  await legacyRequest(event, "a".repeat(64), trackId, Timestamp.fromMillis(Date.now() - 1_000));
+  await legacyRequest(event, "b".repeat(64), trackId, Timestamp.now());
+
+  await syncTracklist(event, []);
+  let result = await counts.read(event.id, ownerUid);
+  assert.equal(result.tracklistSynced, true);
+  assert.deepEqual(rows(result.review), [[trackId, 2]]);
+
+  // Older tracklists can hold the same track twice; it still gets one row and no review entry.
+  await syncTracklist(event, [trackId, "spotify:local:Artist:Album:Song:180", trackId]);
+  result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 2 }]);
+  assert.deepEqual(result.review, []);
+});
+
+test("a deleted request drops its count on the next read", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  await legacyRequest(event, "a".repeat(64), trackId, Timestamp.fromMillis(Date.now() - 1_000));
+  await legacyRequest(event, "b".repeat(64), trackId, Timestamp.now());
+  await event.collection("songRequests").doc(`${"a".repeat(64)}_${trackId}`).delete();
+  const result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(rows(result.review), [[trackId, 1]]);
+  assert.equal(result.review[0].firstRequestedAt.length, 24);
+  assert.equal(result.totalRequests, 1);
+});
+
+test("review ties order by count, then first request time, then track ID", () => {
+  const at = (ms) => Timestamp.fromMillis(ms);
+  const request = (participantId, id, ms) => ({ participantId, trackId: id, track: { id }, createdAt: at(ms) });
+  const counted = countTrackRequests([
+    request("p1", "cTrack", 2_000), request("p2", "cTrack", 1_000),
+    request("p1", "bTrack", 1_000), request("p2", "bTrack", 1_000),
+    request("p1", "aTrack", 1_000), request("p3", "aTrack", 3_000),
+    request("p1", "dTrack", 500),
+    request("p1", "eTrack", 500),
+  ]);
+  const { review } = splitByTracklist(counted, null);
+  assert.deepEqual(review.map(({ trackId: id }) => id), ["aTrack", "bTrack", "cTrack", "dTrack", "eTrack"]);
+  assert.equal(review.find(({ trackId: id }) => id === "cTrack").firstRequestedAt, new Date(1_000).toISOString());
+});
+
+test("the count route refuses other hosts, invalid sessions, and other methods, and leaks no account IDs", async (t) => {
+  const [host, otherHost, guest] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid);
+  await createEvent(t, otherHost.uid);
+  await addMember(event, guest.uid);
+  await spotify().submit(event.id, guest.uid, trackId);
+  const url = `${appOrigin}/api/host/events/${event.id}/track-requests`;
+
+  for (const cookie of ["taal_session=invalid", otherHost.cookie, guest.cookie]) {
+    const response = await fetch(url, { headers: { cookie } });
+    assert.ok([401, 404].includes(response.status), String(response.status));
+    assert.doesNotMatch(await response.text(), new RegExp(trackId));
+  }
+  const missing = await fetch(`${appOrigin}/api/host/events/test-${randomUUID()}/track-requests`, { headers: { cookie: host.cookie } });
+  assert.equal(missing.status, 404);
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    const response = await fetch(url, { method, headers: { cookie: host.cookie, origin: appOrigin } });
+    assert.equal(response.status, 405, method);
+  }
+
+  const text = await (await fetch(url, { headers: { cookie: host.cookie } })).text();
+  assert.ok(!text.includes(guest.uid), "guest uid leaked");
+  assert.ok(!text.includes(eventAccountKey(guest.uid)), "participant ID leaked");
+  assert.doesNotMatch(text, /"Sam"|"uid"|participantId|"name":"Sam"/);
+  const body = JSON.parse(text);
+  assert.deepEqual(Object.keys(body.review[0].track).sort(), ["album", "artists", "durationMs", "id", "imageUrl", "name", "url"]);
+});
+
+// Open question: Spotify can relink a requested track to a playable copy. The request is stored under the
+// copy's ID, while a playlist read without a market keeps the original ID, so the two don't match.
+test("a relinked request counts toward the original track on the playlist", { todo: "requests keep only the relinked ID" }, async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const relinked = "1111111111111111111111";
+  const guest = `guest-${randomUUID()}`;
+  await addMember(event, guest);
+  await syncTracklist(event, [trackId]);
+  assert.equal((await relinkingSpotify(trackId, relinked)(event.id, guest, trackId)).status, "created");
+
+  const result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 1 }]);
+  assert.deepEqual(result.review, []);
 });
