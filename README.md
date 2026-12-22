@@ -329,6 +329,7 @@ The server-side `readEventListings` function takes a verified session (or `null`
 
 With Next.js and the Auth, Firestore, and Storage emulators running, use `npm run test:host-event-media` to verify homepage eligibility, event navigation, and direct banner access.
 
+The same services run `npm run test:event-access-scenarios`, which takes one synthetic event through the pre-pilot discovery and invite checks. The results are recorded in [docs/event-access-verification.md](docs/event-access-verification.md).
 
 ## Host event details interface
 
