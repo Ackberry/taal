@@ -22,11 +22,19 @@ export function isActiveEventGuest(guest: EventParticipant | undefined): guest i
   return guest?.membershipStatus === "active" && !guest.blockedAt;
 }
 
+// Every way a guest's attendance ends goes through this write, so the RSVP always ends with the membership.
+function endEventMembership(
+  transaction: Transaction,
+  ref: DocumentReference,
+  ending: { membershipStatus: "canceled" } | { membershipStatus: "removed"; blockedAt: Timestamp },
+) {
+  transaction.update(ref, { ...ending, rsvpStatus: "none", waitlistPosition: null });
+}
+
+export function cancelEventGuest(transaction: Transaction, ref: DocumentReference) {
+  endEventMembership(transaction, ref, { membershipStatus: "canceled" });
+}
+
 export function blockEventGuest(transaction: Transaction, ref: DocumentReference, blockedAt: Timestamp) {
-  transaction.update(ref, {
-    membershipStatus: "removed",
-    blockedAt,
-    rsvpStatus: "none",
-    waitlistPosition: null,
-  });
+  endEventMembership(transaction, ref, { membershipStatus: "removed", blockedAt });
 }
