@@ -16,6 +16,7 @@
     "approve:test-host": "node scripts/approve-test-host.mjs",
     "test:spotify": "node --conditions=react-server --test tests/spotify/*.test.mjs",
     "test:host-guests": "node --test tests/events/host-event-guests.test.mjs",
+    "test:guest-permissions": "node --test tests/events/guest-permissions.test.mjs",
     "test:host-events": "node --test tests/events/host-events.test.mjs",
     "test:host-profile": "node --test tests/events/host-profile.test.mjs",
     "test:profile-announcements": "node --test tests/events/profile-announcements.test.mjs",
