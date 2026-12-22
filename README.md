@@ -64,7 +64,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 | --- | --- |
 | Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
-| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:rsvp`, `test:guest-permissions`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:song-request-closure`. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:rsvp`, `test:guest-permissions`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:song-request-closure`. |
 
 The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
 
@@ -328,6 +328,7 @@ The server-side `readEventListings` function takes a verified session (or `null`
 `GET /` shows the sign-in form to signed-out visitors and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
 
 With Next.js and the Auth, Firestore, and Storage emulators running, use `npm run test:host-event-media` to verify homepage eligibility, event navigation, and direct banner access.
+
 
 ## Host event details interface
 

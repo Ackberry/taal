@@ -172,6 +172,9 @@ jobs:
       - name: Invite redemption
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:redemption
+      - name: Event access scenarios
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-access-scenarios
       - name: RSVP
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:rsvp
