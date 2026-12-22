@@ -50,7 +50,7 @@ export class HostSongRequests {
         const { name, track, createdAt } = doc.data() as SongRequestRecord;
         return { id: doc.id, name, track, createdAt: createdAt.toDate().toISOString() };
       });
-      return { requests, truncated: snapshot.size > limit, availability: songRequestAvailability(event) };
+      return { requests, truncated: snapshot.size > limit, availability: songRequestAvailability(event, Date.now()) };
     }, { readOnly: true });
   }
 }

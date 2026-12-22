@@ -438,7 +438,7 @@ test("only the signed-in owner can read the request list", async (t) => {
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await response.json(), { requests: [{
     id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z",
-  }], truncated: false, availability: { open: true, closedAt: null } });
+  }], truncated: false, availability: { open: true, closedAt: null, closesAt: null } });
 
   for (const account of [otherHost, guest, outsider]) {
     const refused = await list(account);

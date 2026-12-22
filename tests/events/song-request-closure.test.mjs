@@ -23,7 +23,7 @@ const db = getFirestore(getFirebaseAdminApp());
 const credentials = { clientId: "test-client", clientSecret: "test-secret" };
 const trackId = "4uLU6hMCjMI75M1A2tKUQC";
 const otherTrackId = "7ouMYWpwJ422jRcDASZB7P";
-const open = { open: true, closedAt: null };
+const open = { open: true, closedAt: null, closesAt: null };
 
 async function createEvent(t, ownerUid = `host-${randomUUID()}`, fields = {}) {
   const event = db.collection("events").doc(`test-${randomUUID()}`);
@@ -95,15 +95,15 @@ test("requests start open, and only the owner can close and reopen them", async 
   assert.deepEqual((await hosts.list(event.id, ownerUid)).availability, open);
 
   for (const uid of [guest, `host-${randomUUID()}`]) {
-    assert.equal(await availability.update(event.id, uid, false), null);
+    assert.equal(await availability.update(event.id, uid, { open: false }), null);
   }
   for (const eventId of ["Bad_ID", "../events", `test-${randomUUID()}`]) {
-    assert.equal(await availability.update(eventId, ownerUid, false), null, eventId);
+    assert.equal(await availability.update(eventId, ownerUid, { open: false }), null, eventId);
   }
   assert.equal(await closedAt(event), null);
   assert.deepEqual(await auditActions(event), []);
 
-  const closed = await availability.update(event.id, ownerUid, false);
+  const closed = await availability.update(event.id, ownerUid, { open: false });
   assert.equal(closed.open, false);
   const saved = await closedAt(event);
   assert.ok(saved instanceof Timestamp);
@@ -111,16 +111,16 @@ test("requests start open, and only the owner can close and reopen them", async 
   assert.deepEqual((await hosts.list(event.id, ownerUid)).availability, closed);
 
   // Closing again keeps the first close time and adds no audit entry.
-  assert.deepEqual(await availability.update(event.id, ownerUid, false), closed);
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: false }), closed);
   assert.equal((await closedAt(event)).toMillis(), saved.toMillis());
 
   // Another account still cannot reopen.
-  assert.equal(await availability.update(event.id, guest, true), null);
+  assert.equal(await availability.update(event.id, guest, { open: true }), null);
   assert.ok(await closedAt(event));
 
-  assert.deepEqual(await availability.update(event.id, ownerUid, true), open);
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }), open);
   assert.equal(await closedAt(event), null);
-  assert.deepEqual(await availability.update(event.id, ownerUid, true), open);
+  assert.deepEqual(await availability.update(event.id, ownerUid, { open: true }), open);
   assert.deepEqual(await auditActions(event), ["event_song_requests_closed", "event_song_requests_reopened"]);
   const entry = (await event.collection("auditEntries").limit(1).get()).docs[0].data();
   assert.deepEqual(Object.keys(entry).sort(), ["action", "actorUid", "createdAt"]);
@@ -138,7 +138,7 @@ test("a submission after closure fails without a lookup or a stored request, and
 
   const first = await requests.submit(event.id, browser, input({ trackId, name: "Sam" }));
   assert.equal(first.status, "created");
-  await availability.update(event.id, ownerUid, false);
+  await availability.update(event.id, ownerUid, { open: false });
 
   assert.deepEqual(await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" })),
     { status: "song_requests_closed" });
@@ -150,7 +150,7 @@ test("a submission after closure fails without a lookup or a stored request, and
   assert.equal(list.availability.open, false);
   assert.deepEqual(list.requests.map(({ name, track }) => [name, track.id]), [["Sam", trackId]]);
 
-  await availability.update(event.id, ownerUid, true);
+  await availability.update(event.id, ownerUid, { open: true });
   assert.equal((await requests.submit(event.id, browser, input({ trackId: otherTrackId, name: "Sam" }))).status,
     "created");
   assert.equal(await requestCount(event), 2);
@@ -194,7 +194,7 @@ test("the availability route lets only the signed-in owner close and reopen requ
   assert.equal(await closedAt(event), null, "refused requests leave requests open");
 
   const closed = await expectJson(await put(event.id, host, { open: false }), 200);
-  assert.deepEqual(Object.keys(closed).sort(), ["closedAt", "open"]);
+  assert.deepEqual(Object.keys(closed).sort(), ["closedAt", "closesAt", "open"]);
   assert.equal(closed.open, false);
   assert.equal(closed.closedAt, (await closedAt(event)).toDate().toISOString());
 
