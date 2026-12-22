@@ -101,7 +101,7 @@ test("a new request is created and the follow-up read returns only the confirmed
     })
     .commit();
 
-  const result = await songRequests().submit(event.id, uid, { trackId, name: "Sam" });
+  const result = await songRequests().submit(event.id, { uid, sessionKey: `session-${uid}` }, { trackId, name: "Sam" });
   assert.equal(result.status, "created");
   const details = await readConfirmedGuestEvent(event.id, uid);
 
@@ -130,7 +130,7 @@ test("unannounced details are left out rather than sent as placeholders", async 
   });
   const uid = `guest-${randomUUID()}`;
   await addGuest(event, uid);
-  assert.equal((await songRequests().submit(event.id, uid, { trackId, name: "Sam" })).status, "created");
+  assert.equal((await songRequests().submit(event.id, { uid, sessionKey: `session-${uid}` }, { trackId, name: "Sam" })).status, "created");
   assert.deepEqual(await readConfirmedGuestEvent(event.id, uid), {
     name: "Service details event", details: { startAt: null, contact: "Ask at the door" },
   });
@@ -149,7 +149,7 @@ test("losing confirmed access after the save stops the detail read but keeps the
     const event = await createEvent(t, { privateDetails: { location: "Hidden venue" } });
     const uid = `guest-${randomUUID()}`;
     const member = await addGuest(event, uid);
-    assert.equal((await songRequests().submit(event.id, uid, { trackId, name: "Sam" })).status, "created", label);
+    assert.equal((await songRequests().submit(event.id, { uid, sessionKey: `session-${uid}` }, { trackId, name: "Sam" })).status, "created", label);
     const saved = event.collection("songRequests").doc(`${eventAccountKey(uid)}_${trackId}`);
 
     await change(event, member);
