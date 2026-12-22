@@ -5,7 +5,8 @@ import { registerHooks } from "node:module";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
-import { appOrigin, signIn } from "./emulator-session.mjs";
+import { runEmailQueue } from "../../functions/email-worker.js";
+import { appOrigin, signIn, signInByPhone } from "./emulator-session.mjs";
 
 // The announcement modules use the app's `@/` alias and extensionless imports, which plain Node can't resolve.
 const srcRoot = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -333,4 +334,112 @@ test("a caller who can't post never reaches Auth", async (t) => {
   assert.equal((await board(fake).publish(event.id, `stranger-${randomUUID()}`, "Not allowed")).status, "event_unavailable");
   assert.deepEqual(fake.lookups, []);
   assert.equal((await batches.where("eventId", "==", event.id).count().get()).data().count, 0);
+});
+
+const deliveries = db.collection("emailDeliveries");
+const emailOrigin = "https://taal.example.test";
+// The worker sends only within the day a batch was written, so pick a zone whose midnight is far away.
+const timeZone = new Date().getUTCHours() === 23 ? "Asia/Tokyo" : "UTC";
+
+/** Runs the real email worker on the app's data until this event has nothing left to send. */
+async function drain(t, event, sendEmail = async () => "sent") {
+  const sent = [];
+  t.after(async () => {
+    for (const doc of (await deliveries.where("eventId", "==", event.id).get()).docs) await doc.ref.delete();
+    await db.collection("emailDeliveryControl").doc("brevo").delete();
+  });
+  let offset = 0;
+  for (let run = 0; run < 40; run += 1) {
+    await runEmailQueue({
+      db, auth, appOrigin: emailOrigin, timeZone, limit: 10_000, clock: () => new Date(Date.now() + offset),
+      sendEmail: async (message) => {
+        const outcome = await sendEmail(message);
+        if (outcome === "sent" && message.textContent.includes(event.id)) sent.push(message);
+        return outcome;
+      },
+    });
+    const [pending, queued] = await Promise.all([
+      batches.where("eventId", "==", event.id).where("state", "==", "pending").count().get(),
+      deliveries.where("eventId", "==", event.id).where("state", "==", "queued").count().get(),
+    ]);
+    if (pending.data().count + queued.data().count === 0) return sent;
+    offset += 61_000; // Step past the pause that follows a provider retry.
+  }
+  assert.fail("The worker did not finish this event's email.");
+}
+
+const announcedTo = (sent) => sent.filter(({ subject }) => /announcement/.test(subject)).map(({ email }) => email).sort();
+
+test("the worker emails only the guests fixed at publication, whatever changed before it ran", async (t) => {
+  const [owner, author, canceled, blocked, rejoined, promoted] = await Promise.all(Array.from({ length: 6 }, () => signIn()));
+  // Phone sign-ins read their code from a shared emulator list, so they run one at a time with fixed numbers.
+  const [silent, late, changed] = [
+    await signInByPhone({ line: "0191" }), await signInByPhone({ line: "0192" }), await signInByPhone({ line: "0193" }),
+  ];
+  t.after(() => Promise.all([silent, late, changed].map(({ uid }) => contacts.doc(uid).delete())));
+  await Promise.all([silent, late].map(({ uid }) => contacts.doc(uid).delete()));
+  await contacts.doc(changed.uid).set({ contactEmail: "old-address@example.test" });
+  const [disabledBefore, disabledAfter] = await Promise.all([withEmail(t, { disabled: true }), withEmail(t)]);
+  const event = await createEvent(t, owner.uid, { capacity: 9 });
+  await addMember(event, author, { grants: ["postAnnouncements"] });
+  for (const guest of [canceled, blocked, rejoined, silent, late, changed, disabledBefore, disabledAfter]) await addMember(event, guest);
+  await addMember(event, promoted, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+
+  const response = await publish(event, author, "Private gate code 4471");
+  assert.deepEqual(Object.keys(response).sort(), ["id", "publishedAt", "text"]);
+
+  // Everything below happens after publication and before the worker first runs.
+  const ok = async (request) => { const result = await request; assert.ok(result.ok, await result.clone().text()); };
+  await ok(call(`events/${event.id}/rsvp`, canceled, "DELETE"));
+  await ok(call(`host/events/${event.id}/guests/${eventAccountKey(blocked.uid)}`, owner, "DELETE"));
+  await ok(call(`events/${event.id}/rsvp`, rejoined, "DELETE"));
+  await ok(call(`host/events/${event.id}/guests`, owner, "POST", { signIn: rejoined.email }));
+  await ok(call("account/contact-email", late, "PATCH", { contactEmail: "first-address@example.test" }));
+  await ok(call("account/contact-email", changed, "PATCH", { contactEmail: "new-address@example.test" }));
+  await auth.updateUser(disabledAfter.uid, { disabled: true });
+  const promotedRef = event.collection("participants").doc(eventAccountKey(promoted.uid));
+  assert.equal((await promotedRef.get()).get("rsvpStatus"), "confirmed");
+
+  const sent = await drain(t, event);
+  assert.deepEqual(announcedTo(sent), [author.email, "new-address@example.test"].sort());
+  assert.deepEqual(sent.filter(({ subject }) => /RSVP confirmed/.test(subject)).map(({ email }) => email).sort(),
+    [promoted.email, rejoined.email].sort());
+  for (const message of sent.filter(({ subject }) => /announcement/.test(subject))) {
+    assert.deepEqual(message, {
+      email: message.email,
+      subject: "Taal · New event announcement",
+      textContent: `Announcement email event\n\nA new announcement is available.\n\nOpen the event in Taal: ${emailOrigin}/events/${event.id}`,
+    });
+  }
+
+  const [batchDocs, deliveryDocs] = await Promise.all([batches, deliveries].map((ref) => ref.where("eventId", "==", event.id).get()));
+  const stored = JSON.stringify([...batchDocs.docs, ...deliveryDocs.docs].map((doc) => doc.data()));
+  assert.doesNotMatch(stored, /4471|Private gate|@example\.test|author|token|invite/i);
+
+  // The next post reaches the guests who qualified since, and nobody gets the first one again.
+  await publish(event, author, "Second post");
+  assert.deepEqual(announcedTo(await drain(t, event)),
+    [author.email, promoted.email, rejoined.email, "first-address@example.test", "new-address@example.test"].sort());
+});
+
+test("simultaneous posts wait for a confirmation and an update, and a retry never repeats a sent email", async (t) => {
+  const [owner, added] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(t, owner.uid);
+  const emails = Array.from({ length: 4 }, () => `${randomUUID()}@example.test`);
+  for (const email of emails) await addMember(event, await createAccount(t, { email }));
+
+  await Promise.all([publish(event, owner, "First of two"), publish(event, owner, "Second of two")]);
+  const update = await call(`host/events/${event.id}/details`, owner, "PATCH", { location: "Private venue" });
+  assert.equal(update.status, 200, await update.clone().text());
+  const confirm = await call(`host/events/${event.id}/guests`, owner, "POST", { signIn: added.email });
+  assert.equal(confirm.status, 200, await confirm.clone().text());
+
+  let refusals = 0;
+  const sent = await drain(t, event, async ({ subject, email }) => (
+    /announcement/.test(subject) && email === emails[2] && refusals++ === 0 ? "retry" : "sent"
+  ));
+  assert.equal(refusals, 3, "refused once, then sent once for each post");
+  const kinds = sent.map(({ subject }) => (/announcement/.test(subject) ? "announcement" : "first"));
+  assert.deepEqual(kinds, [...Array(5).fill("first"), ...Array(8).fill("announcement")]);
+  assert.deepEqual(announcedTo(sent), [...emails, ...emails].sort(), "each guest gets each post once; the added guest gets neither");
 });
