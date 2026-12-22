@@ -574,3 +574,28 @@ for (const { name, status, end } of endings) {
     assert.equal((await event.collection("delegatedActions").get()).size, acted ? 1 : 0);
   });
 }
+
+test("grants left on an ended membership before attendance changes cleared them never return", async () => {
+  const [owner, guest] = await Promise.all([signIn(), signIn()]);
+  for (const membershipStatus of ["canceled", "removed"]) {
+    for (const rejoin of ["invite", "owner"]) {
+      const event = await createEvent(owner);
+      const guestRef = await addMember(event, guest, { membershipStatus, rsvpStatus: "none", ...allGrants });
+      for (const grant of allGrants.grants) assert.equal(await actWithGrant(event, guestRef, grant), false);
+      await expectResponse(await readPermissions(event, guestRef.id, owner), 404, { code: "guest_unavailable" });
+
+      if (rejoin === "invite") {
+        assert.equal((await redeem(await createInvite(event), guest)).status, 200);
+        assertNoGrants((await guestRef.get()).data());
+        await expectResponse(await rsvp(event, guest), 200, { rsvpStatus: "confirmed" });
+      } else {
+        await expectResponse(await confirmGuest(event, owner, guest), 200, { rsvpStatus: "confirmed" });
+      }
+      assertNoGrants((await guestRef.get()).data());
+
+      // The owner can grant permission again once the new RSVP is confirmed.
+      await expectResponse(await savePermissions(event, guestRef.id, owner, allGrants), 200, { participantId: guestRef.id, ...allGrants });
+      assert.equal(await actWithGrant(event, guestRef, "editDetails"), true);
+    }
+  }
+});
