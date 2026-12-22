@@ -14,7 +14,14 @@ const loadFailure = { code: "events_unavailable", message: "Couldn’t load Spot
 const saveFailure = { code: "events_unavailable", message: "Couldn’t save the playlist. Try again." };
 const refreshFailure = { code: "events_unavailable", message: "Couldn’t refresh the tracklist. Try again." };
 
-export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: string; initial: PlaylistState }) {
+type PickerProps = {
+  eventId: string;
+  initial: PlaylistState;
+  /** Guest request counts for tracks on the playlist when the page loaded, keyed by track ID. */
+  requestCounts: Record<string, number>;
+};
+
+export default function SpotifyPlaylistPicker({ eventId, initial, requestCounts }: PickerProps) {
   const [savedPlaylist, setSavedPlaylist] = useState(initial.savedPlaylist);
   const [tracklist, setTracklist] = useState(initial.tracklist);
   const [choices, setChoices] = useState(initial.choices);
@@ -203,12 +210,18 @@ export default function SpotifyPlaylistPicker({ eventId, initial }: { eventId: s
             <p className="invite-meta">No tracks on this playlist.</p>
           ) : (
             <ol className="spotify-tracklist">
-              {tracklist.map(({ id, name, artists }) => (
-                <li key={id}>
-                  <div>{name || "Untitled track"}</div>
-                  {artists.length > 0 && <div className="invite-meta">{artists.join(", ")}</div>}
-                </li>
-              ))}
+              {tracklist.map(({ id, name, artists }) => {
+                const requests = requestCounts[id] ?? 0;
+                return (
+                  <li key={id}>
+                    <div>{name || "Untitled track"}</div>
+                    {artists.length > 0 && <div className="invite-meta">{artists.join(", ")}</div>}
+                    {requests > 0 && (
+                      <div className="invite-meta">{`${requests} ${requests === 1 ? "guest request" : "guest requests"}`}</div>
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           )}
         </div>
