@@ -7,7 +7,7 @@ import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { encodeTracklist } from "../../src/lib/events/event-tracklist.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
-import { countTrackRequests, splitByTracklist, TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
+import { groupRequestsBySong, splitByTracklist, TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
 import { appOrigin, signIn } from "./emulator-session.mjs";
@@ -319,7 +319,7 @@ test("a deleted request drops its count on the next read", async (t) => {
 test("review ties order by count, then first request time, then track ID", () => {
   const at = (ms) => Timestamp.fromMillis(ms);
   const request = (participantId, id, ms) => ({ participantId, trackId: id, track: { id }, createdAt: at(ms) });
-  const counted = countTrackRequests([
+  const counted = groupRequestsBySong([
     request("p1", "cTrack", 2_000), request("p2", "cTrack", 1_000),
     request("p1", "bTrack", 1_000), request("p2", "bTrack", 1_000),
     request("p1", "aTrack", 1_000), request("p3", "aTrack", 3_000),
@@ -406,7 +406,7 @@ test("guests asking for a track and its relinked copy share the original's playl
   assert.equal(result.totalRequests, 2);
 });
 
-test("with both copies on the playlist, a relinked group counts once, on its own track", async (t) => {
+test("with both copies on the playlist, the song counts once, on the earlier copy", async (t) => {
   const { event, ownerUid } = await createEvent(t);
   const [viaOriginal, viaCopy] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
   await Promise.all([addMember(event, viaOriginal), addMember(event, viaCopy)]);
@@ -415,9 +415,14 @@ test("with both copies on the playlist, a relinked group counts once, on its own
   await submit(event.id, viaOriginal, trackId);
   await submit(event.id, viaCopy, relinkedId);
 
-  const result = await counts.read(event.id, ownerUid);
-  assert.deepEqual(result.onPlaylist, [{ trackId: relinkedId, requestCount: 2 }]);
+  let result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 2 }]);
   assert.deepEqual(result.review, []);
+
+  // Playlist order decides the row, not which ID was stored.
+  await syncTracklist(event, [relinkedId, trackId]);
+  result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.onPlaylist, [{ trackId: relinkedId, requestCount: 2 }]);
 });
 
 test("groups relinked to different copies combine on one playlist row by distinct account", async (t) => {
@@ -440,10 +445,10 @@ test("groups relinked to different copies combine on one playlist row by distinc
   assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 2 }]);
   assert.deepEqual(result.review, []);
 
-  // Off the playlist, each copy is its own review row again.
+  // Off the playlist, the song is one review row, from its earliest request.
   await syncTracklist(event, [otherTrackId]);
   const offList = await counts.read(event.id, ownerUid);
-  assert.deepEqual(rows(offList.review), [[laterCopyId, 2], [relinkedId, 1]]);
+  assert.deepEqual(rows(offList.review), [[relinkedId, 2]]);
   assert.deepEqual(offList.onPlaylist, []);
 });
 
@@ -494,8 +499,8 @@ test("one account's requests for two linked copies on the playlist count once", 
 
   const result = await counts.read(event.id, ownerUid);
   assert.equal(result.totalRequests, 3);
-  // The guest's two copies are one song: they count on the earlier playlist row only.
-  assert.deepEqual(result.onPlaylist, [{ trackId: laterCopyId, requestCount: 1 }, { trackId: relinkedId, requestCount: 1 }]);
+  // Every copy is one song, so both accounts count once, on the earliest copy in playlist order.
+  assert.deepEqual(result.onPlaylist, [{ trackId: laterCopyId, requestCount: 2 }]);
   assert.deepEqual(result.review, []);
 });
 
@@ -530,4 +535,64 @@ test("requestedTrackId never reaches the owner APIs or a guest's repeat answer",
   const text = await repeat.text();
   assert.doesNotMatch(text, /requestedTrackId/);
   assert.ok(!text.includes(askedFor));
+});
+
+test("a relink chain joins into one song on the playlist row of its original", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const [first, second] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all([addMember(event, first), addMember(event, second)]);
+  await syncTracklist(event, [otherTrackId, trackId]);
+  // Spotify relinks X to Y, and later a guest's request for Y is relinked to Z.
+  const submit = changingSpotify(new Map([[trackId, relinkedId], [relinkedId, laterCopyId]]));
+  assert.equal((await submit(event.id, first, trackId)).status, "created");
+  assert.equal((await submit(event.id, second, relinkedId)).status, "created");
+
+  let result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 2 }]);
+  assert.deepEqual(result.review, []);
+
+  // Off the playlist, the chain is still one song and one review row.
+  await syncTracklist(event, [otherTrackId]);
+  result = await counts.read(event.id, ownerUid);
+  assert.deepEqual(rows(result.review), [[relinkedId, 2]]);
+  assert.deepEqual(result.onPlaylist, []);
+});
+
+test("two stored copies of one song off the playlist give one review row", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const [early, late] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all([addMember(event, early), addMember(event, late)]);
+  const relinks = new Map();
+  const submit = changingSpotify(relinks);
+  // The first request is stored under the original; after Spotify relinks it, the next under the copy.
+  assert.equal((await submit(event.id, early, trackId)).status, "created");
+  relinks.set(trackId, relinkedId);
+  assert.equal((await submit(event.id, late, trackId)).status, "created");
+
+  const result = await counts.read(event.id, ownerUid);
+  assert.equal(result.totalRequests, 2);
+  assert.deepEqual(rows(result.review), [[trackId, 2]]);
+  assert.equal(result.review[0].track.id, trackId);
+  assert.deepEqual(result.onPlaylist, []);
+});
+
+test("songs group by relinking with an earliest-first, track-ID tie-break", () => {
+  const at = (ms) => Timestamp.fromMillis(ms);
+  const request = (participantId, id, ms, requested) =>
+    ({ participantId, trackId: id, ...(requested && { requestedTrackId: requested }), track: { id }, createdAt: at(ms) });
+  const songs = groupRequestsBySong([
+    request("p1", "yTrack", 1_000, "xTrack"),
+    request("p2", "zTrack", 1_000, "yTrack"),
+    request("p2", "xTrack", 2_000),
+    request("p3", "other", 500),
+  ]);
+  const chain = songs.find(({ trackIds }) => trackIds.has("xTrack"));
+  assert.deepEqual([...chain.trackIds].sort(), ["xTrack", "yTrack", "zTrack"]);
+  assert.deepEqual(chain.requests.map(({ trackId: id }) => id), ["yTrack", "zTrack", "xTrack"]);
+  assert.equal(songs.length, 2);
+
+  const { review, onPlaylist } = splitByTracklist(songs, null);
+  assert.deepEqual(review.map(({ trackId: id, requestCount }) => [id, requestCount]), [["yTrack", 2], ["other", 1]]);
+  assert.deepEqual(onPlaylist, []);
+  assert.deepEqual(splitByTracklist(songs, [{ id: "zTrack" }, { id: "xTrack" }]).onPlaylist, [{ trackId: "zTrack", requestCount: 2 }]);
 });
