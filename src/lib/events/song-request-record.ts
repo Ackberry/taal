@@ -12,6 +12,11 @@ export type SongRequestRecord = {
   /** The requester's event participant ID (`eventAccountKey(uid)`). */
   participantId: string;
   trackId: string;
+  /**
+   * The ID the guest asked for, stored only when Spotify relinked it to `trackId`. Counting uses it to
+   * match the original track on the playlist. Requests saved before this field existed don't have it.
+   */
+  requestedTrackId?: string;
   /** Display details from Taal's own Spotify lookup at submission. */
   track: SpotifyTrack;
   /** The guest's first name or nickname. Only the event owner can read it. */

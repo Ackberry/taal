@@ -90,7 +90,8 @@ export class GuestSongRequests {
 
     // Spotify can relink a track to a playable copy, so key the request by the ID it returned.
     const requestRef = requests.doc(songRequestId(participantId, track.id));
-    return this.record({ ...target, requestRef }, { uid, participantId, trackId: track.id, track, name });
+    const relinked = track.id !== trackId && { requestedTrackId: trackId };
+    return this.record({ ...target, requestRef }, { uid, participantId, trackId: track.id, ...relinked, track, name });
   }
 
   /**

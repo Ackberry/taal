@@ -373,3 +373,24 @@ test("a relinked request counts toward the original track on the playlist", { to
   assert.deepEqual(result.onPlaylist, [{ trackId, requestCount: 1 }]);
   assert.deepEqual(result.review, []);
 });
+
+test("a relinked request stores the requested ID for the owner but never returns it to the guest", async (t) => {
+  const { event } = await createEvent(t);
+  const relinked = "1111111111111111111111";
+  const [guest, direct] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all([addMember(event, guest), addMember(event, direct)]);
+  const submit = relinkingSpotify(trackId, relinked);
+
+  const created = await submit(event.id, guest, trackId);
+  assert.equal(created.status, "created");
+  assert.deepEqual(Object.keys(created.request).sort(), ["createdAt", "name", "track"]);
+  assert.doesNotMatch(JSON.stringify(created), new RegExp(trackId));
+  const saved = (await event.collection("songRequests").doc(`${eventAccountKey(guest)}_${relinked}`).get()).data();
+  assert.equal(saved.trackId, relinked);
+  assert.equal(saved.requestedTrackId, trackId);
+
+  // A request that Spotify answers with the same ID stores no requested ID.
+  assert.equal((await submit(event.id, direct, otherTrackId)).status, "created");
+  const plain = (await event.collection("songRequests").doc(`${eventAccountKey(direct)}_${otherTrackId}`).get()).data();
+  assert.equal("requestedTrackId" in plain, false);
+});
