@@ -21,7 +21,8 @@ export default async function HostSongRequestsPage({ params }: PageProps<"/host/
         <Link href={`/events/${eventId}`}>View event</Link>
       </nav>
       <h1>Song requests</h1>
-      <SongRequestAvailabilityControl eventId={eventId} initial={list.availability} />
+      {/* Remount on refresh so the control shows the saved state, for example after a scheduled close. */}
+      <SongRequestAvailabilityControl key={JSON.stringify(list.availability)} eventId={eventId} initial={list.availability} />
       <section className="stack invite-panel" aria-labelledby="song-request-list-title">
         <h2 id="song-request-list-title">Requests</h2>
         {list.requests.length ? (

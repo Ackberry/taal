@@ -11,13 +11,15 @@ export default async function HostEventMediaPage({ params }: PageProps<"/host/ev
   if (!session) redirect("/");
 
   const { eventId } = await params;
+  // The owner and guests with the editing grant manage images. The upload and removal routes check again.
   const event = await readEventView(eventId, session.uid);
-  if (event?.role !== "host") notFound();
+  const owner = event?.role === "host";
+  if (!event || !("details" in event) || !(owner || (event.role === "guest" && event.canEditDetails))) notFound();
 
   return (
     <main className="page invite-page host-events-page">
       <nav className="invite-actions" aria-label="Event navigation">
-        <Link href="/host/events">Back to host events</Link>
+        {owner && <Link href="/host/events">Back to host events</Link>}
         <Link href={`/events/${eventId}`}>View event</Link>
       </nav>
       <h1>Manage event images</h1>

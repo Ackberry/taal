@@ -10,6 +10,7 @@ import { EventAnnouncements, eventBoardReadLimit, type EventBoardReadResult } fr
 import { isEventId } from "@/lib/events/event-record";
 import EventDetailsList from "./event-details-list";
 import PublishEventAnnouncementForm from "./publish-event-announcement-form";
+import EventEditorLinks from "./event-editor-links";
 import RsvpSection from "./rsvp-section";
 import SharedTracklistSection from "./shared-tracklist-section";
 import TrackSearchSection from "./track-search-section";
@@ -113,6 +114,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
           <EventDetailsList details={event.details} />
         </section>
       )}
+      {event.role === "guest" && event.rsvpStatus === "confirmed" && event.canEditDetails && <EventEditorLinks eventId={eventId} />}
       {references && references.length > 0 && (
         <section aria-labelledby="event-reference-images">
           <h2 id="event-reference-images">Reference images</h2>
@@ -131,7 +133,7 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
       {board !== undefined && <AnnouncementBoard eventId={eventId} board={board} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && <SharedTracklistSection eventId={eventId} uid={session.uid} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && (event.songRequestsOpen ? (
-        <TrackSearchSection eventId={eventId} />
+        <TrackSearchSection eventId={eventId} closesAt={event.songRequestsClosesAt ?? null} />
       ) : (
         <section aria-labelledby="event-song-requests-closed">
           <h2 id="event-song-requests-closed">Request a song</h2>

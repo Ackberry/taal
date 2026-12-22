@@ -595,6 +595,12 @@ button:disabled {
   font-size: 0.875rem;
 }
 
+.song-request-schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .guest-roster .guest-permissions-editor {
   flex-basis: 100%;
 }

@@ -4,7 +4,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
-import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
+import { cancelEventGuest, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
@@ -74,11 +74,7 @@ export class GuestRsvp {
         queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       }
 
-      transaction.update(guestRef, {
-        membershipStatus: "canceled",
-        rsvpStatus: "none",
-        waitlistPosition: null,
-      });
+      cancelEventGuest(transaction, guestRef);
       return true;
     });
   }

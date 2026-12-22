@@ -17,8 +17,13 @@ export default async function EditEventSchedulePage({ params }: PageProps<"/host
   return (
     <main className="page invite-page host-events-page">
       <nav className="invite-actions" aria-label="Event navigation">
-        <Link href="/host/events">Back to host events</Link>
-        <Link href={`/host/events/${eventId}/invites`}>Manage guest invites</Link>
+        {/* Guests with the editing grant see no links to owner controls. */}
+        {event.role === "owner" && (
+          <>
+            <Link href="/host/events">Back to host events</Link>
+            <Link href={`/host/events/${eventId}/invites`}>Manage guest invites</Link>
+          </>
+        )}
         <Link href={`/events/${eventId}`}>View event</Link>
       </nav>
       <h1>Edit event start</h1>
