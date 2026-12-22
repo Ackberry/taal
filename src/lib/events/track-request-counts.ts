@@ -36,47 +36,111 @@ export type EventTrackRequestCounts = {
 };
 
 /** The request fields counting reads. Names and account IDs are left out. */
-type CountedRequest = Pick<SongRequestRecord, "participantId" | "trackId" | "track" | "createdAt">;
+type CountedRequest = Pick<SongRequestRecord, "participantId" | "trackId" | "requestedTrackId" | "track" | "createdAt">;
+
+/** One track's requests with the accounts and requested IDs needed to match it to the playlist. */
+export type TrackRequestGroup = TrackRequestCount & {
+  participantIds: ReadonlySet<string>;
+  /** IDs guests asked for that Spotify relinked to `trackId`. */
+  requestedTrackIds: ReadonlySet<string>;
+};
 
 /**
  * Groups requests by Spotify track. Request IDs already allow one request per account and track, but
  * counting distinct participant IDs keeps the count right even if a record were duplicated.
  */
-export function countTrackRequests(requests: Iterable<CountedRequest>): TrackRequestCount[] {
-  const groups = new Map<string, { first: CountedRequest; accounts: Set<string> }>();
+export function countTrackRequests(requests: Iterable<CountedRequest>): TrackRequestGroup[] {
+  const groups = new Map<string, { first: CountedRequest; accounts: Set<string>; requested: Set<string> }>();
   for (const request of requests) {
-    const group = groups.get(request.trackId);
+    let group = groups.get(request.trackId);
     if (!group) {
-      groups.set(request.trackId, { first: request, accounts: new Set([request.participantId]) });
-      continue;
+      group = { first: request, accounts: new Set(), requested: new Set() };
+      groups.set(request.trackId, group);
+    } else if (request.createdAt.toMillis() < group.first.createdAt.toMillis()) {
+      group.first = request;
     }
     group.accounts.add(request.participantId);
-    if (request.createdAt.toMillis() < group.first.createdAt.toMillis()) group.first = request;
+    if (request.requestedTrackId && request.requestedTrackId !== request.trackId) {
+      group.requested.add(request.requestedTrackId);
+    }
   }
 
-  return [...groups.values()].map(({ first, accounts }) => ({
+  return [...groups.values()].map(({ first, accounts, requested }) => ({
     trackId: first.trackId,
     track: first.track,
     requestCount: accounts.size,
     firstRequestedAt: first.createdAt.toDate().toISOString(),
+    participantIds: accounts,
+    requestedTrackIds: requested,
   }));
 }
 
-/** Splits counts by the synced tracklist. With no tracklist, every requested track needs review. */
+/** Joins track IDs that requests link through relinking, so one guest's copies are seen as one song. */
+function linkedTracks(groups: TrackRequestGroup[]) {
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    const next = parent.get(id) ?? id;
+    if (next === id) return id;
+    const root = find(next);
+    parent.set(id, root);
+    return root;
+  };
+  for (const { trackId, requestedTrackIds } of groups) {
+    for (const id of requestedTrackIds) {
+      const [first, second] = [find(trackId), find(id)];
+      if (first !== second) parent.set(second, first);
+    }
+  }
+  return find;
+}
+
+/**
+ * Splits counts by the synced tracklist. A group matches the playlist by its own track ID first, then by
+ * the earliest playlist position among the IDs guests asked for before Spotify relinked them. Each group
+ * counts toward one playlist row only, and groups that share a row are combined by distinct account.
+ * Within copies linked by relinking, an account counts once, on the earliest matching row.
+ * With no tracklist, every requested track needs review.
+ */
 export function splitByTracklist(
-  counts: TrackRequestCount[],
+  groups: TrackRequestGroup[],
   tracklist: SpotifyPlaylistTrack[] | null,
 ): Pick<EventTrackRequestCounts, "review" | "onPlaylist"> {
-  const byTrack = new Map(counts.map((count) => [count.trackId, count]));
-  const onPlaylist: PlaylistTrackRequestCount[] = [];
-  for (const { id } of tracklist ?? []) {
-    const count = byTrack.get(id);
-    if (!count) continue;
-    onPlaylist.push({ trackId: id, requestCount: count.requestCount });
-    byTrack.delete(id);
+  const position = new Map<string, number>();
+  for (const { id } of tracklist ?? []) if (!position.has(id)) position.set(id, position.size);
+  const song = linkedTracks(groups);
+
+  // For each song and account, the earliest playlist row the account's requests match.
+  const accountRows = new Map<string, Map<string, string>>();
+  const review: TrackRequestCount[] = [];
+  for (const { participantIds, requestedTrackIds, ...count } of groups) {
+    let row = position.has(count.trackId) ? count.trackId : null;
+    if (row === null) {
+      for (const id of requestedTrackIds) {
+        const at = position.get(id);
+        if (at !== undefined && (row === null || at < position.get(row)!)) row = id;
+      }
+    }
+    if (row === null) {
+      review.push(count);
+      continue;
+    }
+    const key = song(count.trackId);
+    const rowsByAccount = accountRows.get(key) ?? new Map<string, string>();
+    accountRows.set(key, rowsByAccount);
+    for (const account of participantIds) {
+      const current = rowsByAccount.get(account);
+      if (current === undefined || position.get(row)! < position.get(current)!) rowsByAccount.set(account, row);
+    }
   }
 
-  const review = [...byTrack.values()].sort((first, second) =>
+  const rowCounts = new Map<string, number>();
+  for (const rowsByAccount of accountRows.values()) {
+    for (const row of rowsByAccount.values()) rowCounts.set(row, (rowCounts.get(row) ?? 0) + 1);
+  }
+  const onPlaylist = [...rowCounts]
+    .sort(([first], [second]) => position.get(first)! - position.get(second)!)
+    .map(([trackId, requestCount]) => ({ trackId, requestCount }));
+  review.sort((first, second) =>
     second.requestCount - first.requestCount || first.firstRequestedAt.localeCompare(second.firstRequestedAt) ||
     first.trackId.localeCompare(second.trackId));
   return { review, onPlaylist };
@@ -118,7 +182,8 @@ export async function readTrackRequestCounts(
   event: EventRecord,
 ): Promise<EventTrackRequestCounts> {
   const [snapshot, tracklist] = await Promise.all([
-    transaction.get(eventRef.collection("songRequests").select("participantId", "trackId", "track", "createdAt")),
+    transaction.get(eventRef.collection("songRequests")
+      .select("participantId", "trackId", "requestedTrackId", "track", "createdAt")),
     readTracklistParts(transaction, eventRef, event.spotifyTracklist),
   ]);
   const counts = countTrackRequests(snapshot.docs.map((doc) => doc.data() as CountedRequest));
