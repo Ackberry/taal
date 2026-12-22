@@ -1,0 +1,119 @@
+import "server-only";
+
+import { getFirestore, Timestamp, type DocumentReference, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
+import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
+import { isEventId, type EventRecord } from "./event-record";
+
+/** The fields of an event announcement that board readers receive. */
+export type EventAnnouncement = { id: string; text: string; publishedAt: string };
+
+/** Who is reading or posting, as established inside the board's Firestore transaction. */
+export type EventBoardViewer = {
+  transaction: Transaction;
+  eventRef: DocumentReference;
+  event: EventRecord;
+  uid: string;
+  role: "owner" | "confirmed_guest";
+  guest?: EventParticipant;
+};
+
+/**
+ * Decides whether a viewer who can already read the board may also post to it. The board only consults
+ * the policy for the event owner and guests with a current confirmed RSVP, so a policy never needs to
+ * repeat those checks. Reads must use the given transaction so the decision commits with the post.
+ */
+export interface EventAnnouncementPostingPolicy {
+  canPost(viewer: EventBoardViewer): Promise<boolean>;
+}
+
+/** The current rule: only the event owner posts. Guest posting grants can compose with this later. */
+export const eventOwnerPostingPolicy: EventAnnouncementPostingPolicy = {
+  async canPost({ role }) {
+    return role === "owner";
+  },
+};
+
+type BoardDenied = { status: "event_unavailable" } | { status: "confirmed_rsvp_required" };
+
+export type EventBoardReadResult = BoardDenied | {
+  status: "allowed";
+  announcements: EventAnnouncement[];
+  canPublish: boolean;
+};
+
+export type EventBoardPublishResult = BoardDenied | { status: "posting_not_allowed" } | {
+  status: "published";
+  announcement: EventAnnouncement;
+};
+
+/**
+ * Owns an event's private announcement board. Every read and post checks the current membership and
+ * RSVP state in the same transaction that touches the posts, so a cancellation, removal, or block takes
+ * effect on the next request. Waitlisted guests see the full history once they are confirmed.
+ */
+export class EventAnnouncements {
+  constructor(
+    private readonly db: Firestore = getFirestore(getFirebaseAdminApp()),
+    private readonly postingPolicy: EventAnnouncementPostingPolicy = eventOwnerPostingPolicy,
+  ) {}
+
+  async read(eventId: string, uid: string): Promise<EventBoardReadResult> {
+    if (!isEventId(eventId)) return { status: "event_unavailable" };
+
+    return this.db.runTransaction(async (transaction): Promise<EventBoardReadResult> => {
+      const viewer = await this.readViewer(transaction, eventId, uid);
+      if ("status" in viewer) return viewer;
+
+      const [announcements, canPublish] = await Promise.all([
+        this.listAnnouncements(transaction, viewer.eventRef),
+        this.postingPolicy.canPost(viewer),
+      ]);
+      return { status: "allowed", announcements, canPublish };
+    }, { readOnly: true });
+  }
+
+  async publish(eventId: string, uid: string, text: string): Promise<EventBoardPublishResult> {
+    if (!isEventId(eventId)) return { status: "event_unavailable" };
+
+    return runFirestoreWriteTransaction(this.db, async (transaction): Promise<EventBoardPublishResult> => {
+      const viewer = await this.readViewer(transaction, eventId, uid);
+      if ("status" in viewer) return viewer;
+      if (!(await this.postingPolicy.canPost(viewer))) return { status: "posting_not_allowed" };
+
+      const post = viewer.eventRef.collection("announcements").doc();
+      const publishedAt = Timestamp.now();
+      transaction.create(post, { text, authorUid: uid, publishedAt });
+      return { status: "published", announcement: { id: post.id, text, publishedAt: publishedAt.toDate().toISOString() } };
+    });
+  }
+
+  private async readViewer(transaction: Transaction, eventId: string, uid: string): Promise<EventBoardViewer | BoardDenied> {
+    const eventRef = this.db.collection("events").doc(eventId);
+    const guestRef = eventRef.collection("participants").doc(eventAccountKey(uid));
+    const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
+    const event = eventSnapshot.data() as EventRecord | undefined;
+    if (!event) return { status: "event_unavailable" };
+    if (event.ownerUid === uid) return { transaction, eventRef, event, uid, role: "owner" };
+
+    const guest = guestSnapshot.data() as EventParticipant | undefined;
+    // Former, removed, and blocked guests get the same answer as accounts that never joined.
+    if (!isActiveEventGuest(guest)) return { status: "event_unavailable" };
+    if (guest.rsvpStatus !== "confirmed") return { status: "confirmed_rsvp_required" };
+    return { transaction, eventRef, event, uid, role: "confirmed_guest", guest };
+  }
+
+  private async listAnnouncements(transaction: Transaction, eventRef: DocumentReference): Promise<EventAnnouncement[]> {
+    const posts = await transaction.get(eventRef.collection("announcements").orderBy("publishedAt", "desc"));
+    const announcements: EventAnnouncement[] = [];
+    for (const post of posts.docs) {
+      const text: unknown = post.get("text");
+      const publishedAt: unknown = post.get("publishedAt");
+      if (typeof text === "string" && publishedAt instanceof Timestamp) {
+        announcements.push({ id: post.id, text, publishedAt: publishedAt.toDate().toISOString() });
+      }
+    }
+    return announcements;
+  }
+}
