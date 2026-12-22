@@ -103,6 +103,8 @@ textarea {
 button:disabled,
 .spotify-playlist-picker button[aria-disabled="true"],
 .song-request-availability button[aria-disabled="true"],
+.host-events-page .button[aria-disabled="true"],
+.tracklist-sharing-form button[aria-disabled="true"],
 .song-request-form button[aria-disabled="true"] {
   opacity: 0.65;
 }
@@ -112,6 +114,7 @@ button:disabled {
 }
 
 .spotify-playlist-picker button[aria-disabled="true"],
+.tracklist-sharing-form button[aria-disabled="true"],
 .song-request-form button[aria-disabled="true"] {
   cursor: default;
 }
@@ -322,45 +325,60 @@ button:disabled {
   color: #402472;
 }
 
-.profile-announcements {
+.profile-announcements,
+.event-announcements {
   max-width: 42rem;
   margin-block-end: 2rem;
 }
 
 .profile-announcements h2,
-.profile-announcement-list {
+.event-announcements h2,
+.profile-announcement-list,
+.announcement-list {
   margin: 0;
 }
 
-.profile-announcements .button {
+.profile-announcements .button,
+.event-announcements .button {
   justify-self: start;
 }
 
-.profile-announcements .button[aria-disabled="true"] {
+.profile-announcements .button[aria-disabled="true"],
+.event-announcements .button[aria-disabled="true"] {
   cursor: wait;
 }
 
-.profile-announcement-list {
+.profile-announcement-list,
+.announcement-list {
   padding: 0;
   list-style: none;
 }
 
-.profile-announcement-list li {
+.profile-announcement-list li,
+.announcement-list li {
   padding: 1rem;
   border: 1px solid #ded8e2;
   border-radius: 0.75rem;
   background: white;
 }
 
-.profile-announcement-list time {
+.profile-announcement-list time,
+.announcement-list time {
   color: #625a66;
   font-size: 0.875rem;
 }
 
-.profile-announcement-list p {
+.profile-announcement-list p,
+.announcement-list p {
   margin-block-start: 0.375rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.announcement-note {
+  margin: 0;
+  color: #625a66;
+  font-size: 0.875rem;
 }
 
 .event-listings {
@@ -568,4 +586,19 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.guest-roster .guest-permissions-editor {
+  flex-basis: 100%;
+}
+
+.guest-permissions-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.guest-permissions-actions .button[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
 }

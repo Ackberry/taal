@@ -5,6 +5,7 @@ import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
+import { storedEventGrants } from "./event-grants";
 import { blockEventGuest, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
@@ -32,7 +33,7 @@ export class HostEventCapacity {
       const activeGuests = roster.docs.flatMap((doc) => {
         const guest = doc.data() as EventParticipant;
         if (!isActiveEventGuest(guest) || guest.uid === uid) return [];
-        return [{ participantId: doc.id, uid: guest.uid, rsvpStatus: guest.rsvpStatus }];
+        return [{ participantId: doc.id, uid: guest.uid, rsvpStatus: guest.rsvpStatus, grants: storedEventGrants(guest.grants) }];
       });
       return { name: event.name, capacity: event.capacity ?? null, activeGuests };
     }, { readOnly: true });
@@ -48,10 +49,11 @@ export class HostEventCapacity {
     }
     const users = (await Promise.all(lookups)).flatMap(({ users }) => users);
     const contacts = new Map(users.map((user) => [user.uid, user.emailVerified ? user.email : user.phoneNumber]));
-    const guests = activeGuests.map(({ participantId, uid, rsvpStatus }) => ({
+    const guests = activeGuests.map(({ participantId, uid, rsvpStatus, grants }) => ({
       participantId,
       label: contacts.get(uid) || `Guest ${participantId.slice(0, 8)}`,
       rsvpStatus,
+      grants,
     }));
     guests.sort((first, second) => first.label.localeCompare(second.label));
     return { ...event, guests };

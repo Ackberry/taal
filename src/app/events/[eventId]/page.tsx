@@ -6,9 +6,12 @@ import ListedEventHost from "@/app/listed-event-host";
 import { GuestContacts } from "@/lib/auth/guest-contacts";
 import { getCurrentSession } from "@/lib/auth/session";
 import { readEventView } from "@/lib/events/event-access";
+import { EventAnnouncements, eventBoardReadLimit, type EventBoardReadResult } from "@/lib/events/event-announcements";
 import { privateDetailFields, privateDetailKeys } from "@/lib/events/event-details-input";
 import { isEventId } from "@/lib/events/event-record";
+import PublishEventAnnouncementForm from "./publish-event-announcement-form";
 import RsvpSection from "./rsvp-section";
+import SharedTracklistSection from "./shared-tracklist-section";
 import TrackSearchSection from "./track-search-section";
 
 export const runtime = "nodejs";
@@ -17,6 +20,43 @@ export const dynamic = "force-dynamic";
 const timeFormat = new Intl.DateTimeFormat("en-US", {
   dateStyle: "long", timeStyle: "short", timeZone: "UTC",
 });
+
+const announcementDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+
+async function readAnnouncementBoard(eventId: string, uid: string): Promise<EventBoardReadResult | null> {
+  try {
+    return await new EventAnnouncements().read(eventId, uid);
+  } catch {
+    console.error("Taal could not read event announcements for the event page.");
+    return null;
+  }
+}
+
+function AnnouncementBoard({ eventId, board }: { eventId: string; board: EventBoardReadResult | null }) {
+  if (board && board.status !== "allowed") return null;
+
+  return (
+    <section className="event-announcements stack" aria-labelledby="event-announcements-heading">
+      <h2 id="event-announcements-heading">Announcements</h2>
+      {!board ? <p>Couldn’t load announcements. Try again later.</p> : (
+        <>
+          {board.canPublish && <PublishEventAnnouncementForm eventId={eventId} />}
+          {board.announcements.length ? (
+            <ol className="announcement-list stack" role="list">
+              {board.announcements.map(({ id, text, publishedAt }) => (
+                <li key={id}>
+                  <time dateTime={publishedAt}>{announcementDate.format(new Date(publishedAt))} UTC</time>
+                  <p>{text}</p>
+                </li>
+              ))}
+            </ol>
+          ) : <p>No announcements yet.</p>}
+          {board.truncated && <p className="announcement-note">{`Showing the latest ${eventBoardReadLimit} announcements.`}</p>}
+        </>
+      )}
+    </section>
+  );
+}
 
 async function needsContactEmail(uid: string): Promise<boolean> {
   try {
@@ -57,8 +97,11 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
     );
   }
   const references = "details" in event ? event.details.referenceImages : undefined;
+  const canReadBoard = event.role === "host" || event.rsvpStatus === "confirmed";
   const showContactEmailPrompt = event.role === "guest" && event.rsvpStatus === "confirmed" &&
     session.signInProvider === "phone" && await needsContactEmail(session.uid);
+  // The board checks membership and RSVP again in its own transaction.
+  const board = canReadBoard ? await readAnnouncementBoard(eventId, session.uid) : undefined;
 
   return (
     <main className="page event-page">
@@ -106,6 +149,8 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
           </ul>
         </section>
       )}
+      {board !== undefined && <AnnouncementBoard eventId={eventId} board={board} />}
+      {event.role === "guest" && event.rsvpStatus === "confirmed" && <SharedTracklistSection eventId={eventId} uid={session.uid} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && (event.songRequestsOpen ? (
         <TrackSearchSection eventId={eventId} closesAt={event.songRequestsClosesAt ?? null} />
       ) : (

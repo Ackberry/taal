@@ -169,6 +169,20 @@ A Spotify failure still returns the saved selection. When choices cannot load, `
 
 Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 host_approval_required` or `invalid_origin`, `404 event_unavailable` for a missing event or a non-owner, and `415 invalid_content_type`. Saves and refreshes can return `409 spotify_reconnect_required` or `playlist_unavailable` and `503 spotify_unavailable` for a temporary Spotify failure or a concurrent reconnect. A refresh can return `409 tracklist_changed` if the requested link is stale, the host relinks during the refresh, or another refresh publishes first. All operations can return `503 events_unavailable` during a server failure. Responses use `Cache-Control: no-store`.
 
+### Tracklist sharing API
+
+From the Spotify playlist page, open **Share the tracklist** to reach `/host/events/{eventId}/tracklist-sharing`. The owner chooses who besides them can see the synced tracklist and the playlist link: only the owner, selected confirmed guests, or all confirmed guests. Sharing is private by default. Selected sharing excludes other confirmed guests. All-confirmed sharing includes guests confirmed later, such as waitlist promotions. Confirmed guests it is shared with see a **Tracklist** section with the playlist link on the event page. Listing previews and the event view are unchanged.
+
+`GET /api/host/events/{eventId}/tracklist-sharing` requires the event owner’s verified session. Success returns `200 { name, mode, confirmedGuests }`. `mode` is `private`, `selected`, or `confirmed`. Each confirmed guest is `{ participantId, label, selected }`, where `label` is the verified sign-in email or phone number.
+
+`PUT /api/host/events/{eventId}/tracklist-sharing` requires the event owner’s verified session, the app’s origin, and JSON `{ mode, participantIds? }`. Send unique confirmed participant IDs, at least one and up to 500, only with `selected`. Other modes omit `participantIds` or send an empty list. The change replaces the previous choice in a transaction that checks each selected guest is still confirmed and records an audit entry. Success returns `200 { mode, selectedCount }`. A selected guest stays selected for their current membership only. After cancellation or removal they lose access, and if they rejoin the owner must select them again.
+
+`GET /api/events/{eventId}/tracklist` returns `200 { playlist, tracklist }` to the owner or to a confirmed guest the tracklist is shared with. `playlist` is `{ name, url }` with the `https://open.spotify.com/playlist/{id}` link, or `null` when no playlist is linked. `tracklist` lists `{ id, name, artists }` in playlist order, or is `null` until the linked playlist has synced. Responses never include who requested a track. Membership, confirmation, and sharing are checked in the same read as the tracklist, so withdrawn sharing and lost confirmation block the next request.
+
+Errors return `{ code, message }`. All three endpoints return `401 sign_in_required` without a session and `503` (`events_unavailable` or `tracklist_unavailable`) on a server failure. The owner endpoints return `404 event_unavailable` to anyone but the owner, and `PUT` can return `400 invalid_input`, `403 invalid_origin`, `409 stale_selection` when a selected guest is no longer confirmed, and `415 invalid_content_type`. The guest endpoint returns `404 event_unavailable` for accounts without active membership, `403 confirmed_rsvp_required` for members without a confirmed RSVP, and `403 tracklist_not_shared` when the owner has not shared the tracklist with the guest. Responses use `Cache-Control: private, no-store`. The sharing choice is stored at `events/{eventId}/tracklistSharing/current`.
+
+With Next.js and both Firebase emulators running, run `npm run test:tracklist-sharing` to verify owner-only changes, selected and all-confirmed sharing, promotions, revocation, and that guests receive only track IDs, names, and artists.
+
 ### Guest track search API
 
 Confirmed guests see **Request a song** at the end of the event page. They can search by title or artist or paste a Spotify track link into the same field, choose one result, and retry after a failure. The choice stays on the page until the guest requests it or picks another song. A new search or link lookup clears it, so a failed or unavailable link never leaves an earlier song selected. `GET /api/events/{eventId}/track-search?q={query}` requires a verified session. Send exactly one `q` of up to 100 characters. The server collapses whitespace and rejects control and format characters. Before contacting Spotify, it checks that the caller is an active, unblocked guest with a confirmed RSVP. Hosts searching their own events are refused. Taal searches with its own app credentials (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`) and caches the client-credentials token on the server. Browsers never receive Spotify credentials.
@@ -356,6 +370,18 @@ Errors return `{ code, message }`. Expect `400` for invalid input, `401` for a m
 
 With Next.js and both Firebase emulators running, run `npm run test:event-capacity` to verify capacity updates, removals, and concurrent RSVPs.
 
+## Host event block interface
+
+Removing a guest blocks the account for that event. From `/host/events`, use **Manage blocked accounts** to open `/host/events/{eventId}/blocks`. The owner-only page lists blocked accounts by verified sign-in email or phone number, newest block first, with a **Clear block** button for each. Clearing a block restores eligibility only. The membership stays removed with no RSVP, so the guest must redeem a live invite and submit a fresh RSVP under the usual capacity and waitlist rules. The owner can instead add the guest directly under **Add a guest** on the capacity page (`POST /api/host/events/{eventId}/guests`), which confirms them only if a spot is open and otherwise returns `409 capacity_reached`. Either way they rejoin with standard guest access. Other blocks stay in effect. A cleared account stays removed but unblocked until it rejoins, so the owner can block it again only by removing it after it rejoins.
+
+`GET /api/host/events/{eventId}/blocks` requires the event owner’s verified session. Success returns `200 { name, blockedGuests }`. Each blocked guest is `{ participantId, label, blockedAt }`, where `label` is the account’s verified sign-in email or phone number, or `Guest` followed by the start of the participant ID, and `blockedAt` is an ISO timestamp.
+
+`DELETE /api/host/events/{eventId}/blocks/{participantId}?blockedAt={blockedAt}` requires the event owner’s verified session and the app’s origin. Send no body, and pass the `blockedAt` value from the list unchanged. It clears that participant’s block in a transaction that rechecks ownership and changes only `blockedAt`. Success returns `204` with an empty body. Repeating a clear for the same account also returns `204`. If the account was removed again after the list loaded, its block has a newer time and the request returns `409 block_changed` without clearing it, so a stale list cannot undo a newer block. A missing or malformed `blockedAt` returns `400 invalid_input`.
+
+Errors return `{ code, message }`. Expect `401 sign_in_required` for a missing or invalid session, `403 invalid_origin` for a clear from the wrong origin, `404 event_unavailable` for a missing event or a caller who is not the owner, `404 block_unavailable` when the participant is not blocked or was never removed, `400 invalid_input` for a missing or malformed `blockedAt`, `409 block_changed` when the account was blocked again after the list loaded, and `503 events_unavailable` if the service is unavailable. Responses use `Cache-Control: private, no-store`.
+
+With Next.js and both Firebase emulators running, run `npm run test:event-blocks` to verify owner-only access, eligibility-only clearing, rejoining through a live invite, and concurrent clears.
+
 ## Seed an event for invite tests
 
 With the app and both emulators running, sign in as the test host. Find that account’s UID in the local [Authentication emulator](http://127.0.0.1:4000/auth). Seed a private event using the UID, a lowercase event ID, a future UTC start timestamp or `tba`, and an optional RSVP capacity.
@@ -408,6 +434,18 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions and cancellations, waitlist order, and re-entry.
 
+## Event announcement board
+
+Each event has a private announcement board, separate from host profile announcements. The event owner and guests with a current confirmed RSVP see an **Announcements** section on `/events/{eventId}`, newest first. The owner publishes from the labeled composer in that section. Waitlisted guests, guests without an RSVP, and preview viewers see no board. A waitlisted guest who is promoted can read every earlier post. Board content never appears in the event view API, previews, discovery listings, or host profiles.
+
+`GET /api/events/{eventId}/announcements` requires a verified session. The server checks the account’s current membership and RSVP in the same transaction as the read. It returns `200 { announcements, truncated, canPublish }` with at most the newest 100 posts, ordered newest first, including an empty array for a board with no posts. `truncated` is `true` when older posts exist beyond those 100, and the event page then notes that it shows the latest 100. `canPublish` is `true` only for the event owner.
+
+`POST /api/events/{eventId}/announcements` requires the event owner’s verified session and the app’s origin. Send a JSON body containing only `{ text }`. Text can span multiple lines and must be nonblank and at most 2,000 characters after trimming. Success returns `201` with the saved post. Each post contains only `{ id, text, publishedAt }`, with `publishedAt` in ISO 8601 UTC format. Posts are scoped to the event. In the same transaction, each publication saves an `event_announcement_published` audit entry in `events/{eventId}/auditEntries` with the acting account, the announcement ID, and a server timestamp. The entry does not copy the post text and remains if the author later loses access.
+
+Errors contain `{ code, message }`. Both methods return `401 sign_in_required` for a missing or invalid session, `403 confirmed_rsvp_required` for an active guest without a confirmed RSVP, `404 event_unavailable` for a missing event or an account that never joined, canceled, was removed, or is blocked, and `503 announcements_unavailable` when the service is unavailable. Publishing can also return `403 posting_not_allowed` for a confirmed guest, `403 invalid_origin` for the wrong origin, `415 invalid_content_type` for a non-JSON request, or `400 invalid_input` for invalid JSON or text. Responses use `Cache-Control: no-store`.
+
+With Next.js and both emulators running, run `npm run test:event-announcements` to check publishing, audit entries, per-event isolation, waitlist promotion, loss of access, and the 100-post read cap.
+
 ## Host guest confirmation
 
 From **Your events**, open **Manage guests and capacity** for the event. Enter the guest’s sign-in email or U.S. phone number under **Add a guest**. If the event is full, save a higher capacity on the same page and submit the guest again.
@@ -429,6 +467,23 @@ Success returns `200` with `{ removed, promotedCount }`. A newly removed guest r
 Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both Firebase emulators running, run `npm run test:host-guests` to verify event-scoped blocking and waitlist promotions.
+
+## Guest permissions
+
+In the **Guest roster** on **Guests and capacity**, choose **Edit permissions** on a confirmed guest’s row. Select **Publish announcements**, **Edit event details**, both, or neither, then save. After a conflict, the page reloads the roster.
+
+`/api/host/events/{eventId}/guests/{participantId}/permissions` reads and replaces the grants held by one confirmed guest. Both methods require the event owner’s verified session. The participant ID is the 64-character ID listed for each confirmed guest. Grants are `postAnnouncements` and `editDetails`. Using either one also requires the guest’s current confirmed RSVP.
+
+| Method | Input | Success |
+| --- | --- | --- |
+| `GET` | None. | `200` and `{ participantId, grants }`. |
+| `PUT` | The app’s origin and JSON `{ grants }`, the complete set the guest should hold. Send unique grant names, or `[]` to remove all grants. | `200` and the saved `{ participantId, grants }`. |
+
+Grants are returned in a fixed order. A `PUT` that adds one grant and removes another applies both together. It records an audit entry with the owner, the guest’s participant ID, and the added and removed grants. Saving the current grants writes nothing. Membership and RSVP status don’t change. A guest who rejoins after their membership ended, through an invite or the owner’s confirmation, starts with no grants.
+
+Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `415 invalid_content_type`, and `503 events_unavailable`. `GET` returns `404 guest_unavailable` when the participant has no confirmed RSVP. `PUT` returns `409 stale_selection` when the guest has lost confirmation. Reload the guest list before retrying. Responses use `Cache-Control: no-store`.
+
+With Next.js and both emulators running, run `npm run test:guest-permissions` to check owner access, stale selections, combined changes, and concurrent cancellations.
 
 ## Event emails
 

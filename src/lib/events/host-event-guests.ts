@@ -1,7 +1,7 @@
 import "server-only";
 
 import { getAuth, type UserRecord } from "firebase-admin/auth";
-import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
@@ -79,7 +79,9 @@ export class HostEventGuests {
           waitlistPosition: null,
           joinedAt: active ? guest.joinedAt : Timestamp.now(),
         };
-        transaction.set(guestRef, participant, { merge: true });
+        // Confirming an account whose earlier membership ended starts a new one with standard access.
+        const membership = active ? participant : { ...participant, grants: FieldValue.delete() };
+        transaction.set(guestRef, membership, { merge: true });
         confirmations.push({ ref: guestRef, participant });
       }
       queueRsvpConfirmations(transaction, eventRef, confirmations);

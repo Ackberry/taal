@@ -41,9 +41,9 @@ export default function SongRequestAvailabilityControl(
         body: JSON.stringify(body),
       });
       if (!response.ok) {
-        const issue: AvailabilityIssue = await response.json().catch(() => saveFailure);
+        const issue = await response.json().catch(() => null);
         setInvalidTime("closesAt" in body && response.status === 400);
-        setError(issue);
+        setError(typeof issue?.message === "string" && issue.message ? issue : saveFailure);
         return;
       }
       const result: SongRequestAvailability = await response.json();
@@ -111,7 +111,7 @@ export default function SongRequestAvailabilityControl(
       )}
       <div>
         {/* aria-disabled keeps keyboard focus on the button while the change saves. */}
-        <button type="button" aria-disabled={pending} onClick={toggle}>
+        <button className="button button-secondary" type="button" aria-disabled={pending} onClick={toggle}>
           {availability.open ? "Close song requests" : "Reopen song requests"}
         </button>
       </div>
@@ -134,9 +134,9 @@ export default function SongRequestAvailabilityControl(
           }} />
         <p id="song-request-zone" className="invite-meta">Time zone: {timeZone}</p>
         <div className="song-request-schedule-actions">
-          <button type="submit" aria-disabled={pending}>Save closing time</button>
+          <button className="button button-secondary" type="submit" aria-disabled={pending}>Save closing time</button>
           {availability.closesAt && (
-            <button type="button" aria-disabled={pending} onClick={clearSchedule}>Remove closing time</button>
+            <button className="button button-secondary" type="button" aria-disabled={pending} onClick={clearSchedule}>Remove closing time</button>
           )}
         </div>
       </form>
