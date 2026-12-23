@@ -6,7 +6,7 @@ import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { storedEventGrants } from "./event-grants";
-import { blockEventGuest, isActiveEventGuest, type EventParticipant } from "./event-participant";
+import { EndingAttendance, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
@@ -79,10 +79,9 @@ export class HostEventCapacity {
         throw new CapacityChangeError("insufficient_selection", requiredRemovals);
       }
 
+      const endings = await Promise.all(removals.map(({ ref }) => EndingAttendance.read(transaction, ref)));
       const blockedAt = Timestamp.now();
-      for (const { ref } of removals) {
-        blockEventGuest(transaction, ref, blockedAt);
-      }
+      for (const ending of endings) ending.block(transaction, blockedAt);
 
       const openSpots = limit - (confirmed.length - removals.length);
       const promoted = promoteWaitlistedGuests(transaction, waitlisted, openSpots);
