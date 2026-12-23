@@ -13,6 +13,7 @@ export default async function HomePage() {
     return (
       <main className="page">
         <h1>Sign in to Taal</h1>
+        <p>New here? Continue with Google or your U.S. phone number to create an account.</p>
         <SignInForm returnPath="/" />
       </main>
     );
