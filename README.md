@@ -325,7 +325,7 @@ The server-side `readEventListings` function takes a verified session (or `null`
 
 ## Signed-in discovery
 
-`GET /` shows the sign-in form to signed-out visitors and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
+`GET /` shows the sign-in form to signed-out visitors, with a note that a first sign-in with Google or a U.S. phone number creates the account, and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
 
 With Next.js and the Auth, Firestore, and Storage emulators running, use `npm run test:host-event-media` to verify homepage eligibility, event navigation, and direct banner access.
 
