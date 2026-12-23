@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
-import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
+import { EndingAttendance, eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { GuestTrackSearch } from "../../src/lib/events/guest-track-search.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
@@ -12,6 +13,7 @@ import { screenedTerms } from "../../src/lib/events/requester-name-screening.ts"
 import { songRequestBurstKey, songRequestBurstLimit, songRequestBurstWindowMs } from "../../src/lib/events/song-request-burst.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
+import { runFirestoreWriteTransaction } from "../../src/lib/firebase/firestore-transaction.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
 import { appOrigin, signIn } from "./emulator-session.mjs";
 
@@ -66,7 +68,7 @@ function catalogTrack(id, extra = {}) {
  * Fake Spotify that records track lookups. `beforeLookup` runs while the lookup is in flight,
  * between the first access check and the write transaction.
  */
-function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), beforeLookup } = {}) {
+function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), beforeLookup, firestore = db } = {}) {
   const lookups = [];
   const send = async (url) => {
     if (url.origin === "https://accounts.spotify.com") {
@@ -79,7 +81,7 @@ function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), 
     return lookup(id);
   };
   const tokens = new SpotifyAppTokens(send);
-  const service = new GuestSongRequests(credentials, db, tokens, send);
+  const service = new GuestSongRequests(credentials, firestore, tokens, send);
   return {
     lookups,
     // Each account sends from one browser unless a test names another session.
@@ -693,6 +695,31 @@ const changeCapacity = (event, host, capacity, guests) => send(`/api/host/events
 const requestIds = async (event) => (await event.collection("songRequests").get()).docs.map(({ id }) => id).sort();
 const requestIdsFor = (...pairs) => pairs.map(([{ uid }, id]) => `${eventAccountKey(uid)}_${id}`).sort();
 
+/**
+ * A Firestore client that runs `pause` once, in the `nth` song request transaction, after that transaction
+ * has read the guest. Song request transactions are the ones that read a `songRequests` document.
+ */
+function pauseAfterRead(guestRef, nth, pause) {
+  let seen = 0;
+  const wrap = (target, overrides) => new Proxy(target, {
+    get(object, key) {
+      if (key in overrides) return overrides[key];
+      const value = Reflect.get(object, key, object);
+      return typeof value === "function" ? value.bind(object) : value;
+    },
+  });
+  return wrap(db, {
+    runTransaction: (update, options) => db.runTransaction((transaction) => update(wrap(transaction, {
+      async getAll(...refs) {
+        const snapshots = await transaction.getAll(...refs);
+        const recordsRequest = refs.some(({ parent }) => parent.id === "songRequests");
+        if (recordsRequest && refs.some(({ path }) => path === guestRef.path) && (seen += 1) === nth) await pause();
+        return snapshots;
+      },
+    })), options),
+  });
+}
+
 /** The two ways to end one guest's attendance, with the membership status each leaves. */
 const endings = [
   { name: "cancellation", status: 204, membership: "canceled", end: (event, host, guest) => cancelRsvp(event, guest) },
@@ -779,7 +806,55 @@ for (const { name, status, membership, end } of endings) {
     assert.deepEqual(await requestIds(event), requestIdsFor([guest, trackId]));
     assert.equal((await burst.get()).get("count"), burstBefore.count + 1);
   });
+
+  test(`${name} while a submission waits on Spotify stops that submission`, async (t) => {
+    const [host, guest] = await Promise.all([signIn(), signIn()]);
+    const { event } = await createEvent(t, host.uid);
+    await addMember(event, guest.uid);
+    await submitAs(spotify().requests, event, guest, otherTrackId);
+    const { lookups, requests } = spotify({
+      beforeLookup: async () => assert.equal((await end(event, host, guest)).status, status),
+    });
+    assert.deepEqual(await requests.submit(event.id, guest.uid, input({ trackId, name: "Sam" })),
+      { status: "event_unavailable" });
+    assert.deepEqual(lookups, [trackId]);
+    assert.deepEqual(await requestIds(event), []);
+  });
+
+  test(`${name} during a submission's write transaction leaves no request`, async (t) => {
+    const [host, guest] = await Promise.all([signIn(), signIn()]);
+    const { event } = await createEvent(t, host.uid);
+    const guestRef = await addMember(event, guest.uid);
+    let ended;
+    // The write transaction has read the confirmed RSVP when the ending starts. The pause lets the ending
+    // run its own reads before the submission goes on to store the request.
+    const pausing = pauseAfterRead(guestRef, 2, async () => {
+      ended = end(event, host, guest);
+      await setTimeout(500);
+    });
+    await spotify({ firestore: pausing }).requests.submit(event.id, guest.uid, input({ trackId, name: "Sam" }));
+    assert.equal((await ended).status, status);
+    assert.equal((await guestRef.get()).get("membershipStatus"), membership);
+    assert.deepEqual(await requestIds(event), []);
+  });
 }
+
+test("a submission stored after an ending reads the guest's requests is still deleted or refused", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  const guestRef = await addMember(event, uid);
+  let submission;
+  await runFirestoreWriteTransaction(db, async (transaction) => {
+    await transaction.get(guestRef);
+    const ending = await EndingAttendance.read(transaction, guestRef);
+    submission ??= spotify().requests.submit(event.id, uid, input({ trackId, name: "Sam" }));
+    await setTimeout(500);
+    ending.cancel(transaction);
+  });
+  assert.match((await submission).status, /^(created|event_unavailable)$/);
+  assert.equal((await guestRef.get()).get("membershipStatus"), "canceled");
+  assert.deepEqual(await requestIds(event), []);
+});
 
 test("a capacity change deletes every removed guest's requests, and a rejected one deletes none", async (t) => {
   const [host, ...guests] = await Promise.all(Array.from({ length: 5 }, () => signIn()));
