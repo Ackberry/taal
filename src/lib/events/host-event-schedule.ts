@@ -2,7 +2,9 @@ import "server-only";
 
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
-import { isEventId, type EventRecord } from "./event-record";
+import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
+import { readEventEditor, type EventEditor } from "./event-editor-access";
+import { isEventId } from "./event-record";
 import { assertFutureEventStart } from "./event-start";
 import { queueEventUpdate } from "./event-update-queue";
 import { isLiveInvite, type InviteRecord } from "./invite-record";
@@ -10,12 +12,13 @@ import { isLiveInvite, type InviteRecord } from "./invite-record";
 export class HostEventSchedule {
   constructor(private readonly db = getFirestore(getFirebaseAdminApp())) {}
 
-  async read(eventId: string, uid: string): Promise<{ name: string; startAt: string | null } | null> {
+  async read(eventId: string, uid: string): Promise<{ role: EventEditor["role"]; name: string; startAt: string | null } | null> {
     if (!isEventId(eventId)) return null;
-    const event = (await this.db.collection("events").doc(eventId).get()).data() as EventRecord | undefined;
-    if (event?.ownerUid !== uid) return null;
+    const editor = await readEventEditor(this.db, this.db.collection("events").doc(eventId), uid);
+    if (!editor) return null;
 
-    return { name: event.name, startAt: event.startAt?.toDate().toISOString() ?? null };
+    const { event, role } = editor;
+    return { role, name: event.name, startAt: event.startAt?.toDate().toISOString() ?? null };
   }
 
   async reschedule(eventId: string, uid: string, newStart: Date): Promise<{ startAt: string } | null> {
@@ -26,10 +29,10 @@ export class HostEventSchedule {
     const startAt = Timestamp.fromDate(newStart);
     const result = { startAt: newStart.toISOString() };
 
-    return this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
-      if (event?.ownerUid !== uid) return null;
-      if (event.startAt?.isEqual(startAt)) return result;
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
+      const editor = await readEventEditor(transaction, eventRef, uid);
+      if (!editor) return null;
+      if (editor.event.startAt?.isEqual(startAt)) return result;
 
       const invites = await transaction.get(this.db.collection("eventInvites").where("eventId", "==", eventId));
       const now = Timestamp.now();

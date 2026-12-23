@@ -17,6 +17,8 @@ export type EventRecord = {
   spotifyTracklist?: { revision: string; partCount: number };
   /** Set when the host closes song requests (#78). Absent or null means requests are open. */
   songRequestsClosedAt?: Timestamp | null;
+  /** The owner's scheduled closing time (#79). Requests close at this time unless it is cleared first. */
+  songRequestsCloseAt?: Timestamp | null;
 };
 
 export function selectPrivateEventDetails(event: EventRecord): PrivateEventDetails {

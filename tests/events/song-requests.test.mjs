@@ -442,7 +442,7 @@ test("only the signed-in owner can read the request list", async (t) => {
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await response.json(), { requests: [{
     id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z",
-  }], truncated: false });
+  }], truncated: false, availability: { open: true, closedAt: null, closedBy: null, closesAt: null } });
 
   for (const account of [otherHost, guest, outsider]) {
     const refused = await list(account);
@@ -546,7 +546,10 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
 
   const [emptyPart] = encodeTracklist([]);
   await partRef.set({ data: emptyPart });
-  assert.equal((await expectReview(host, 200)).tracks.length, 2);
+  const readyReview = await expectReview(host, 200);
+  assert.equal(readyReview.tracks.length, 2);
+  await event.update({ songRequestsClosedAt: Timestamp.now() });
+  assert.deepEqual(await expectReview(host, 200), readyReview);
 
   assert.equal((await expectReview(null, 401)).code, "sign_in_required");
   assert.equal((await readPage(null)).headers.get("location"), "/");

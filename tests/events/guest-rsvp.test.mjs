@@ -100,7 +100,7 @@ test("concurrent RSVPs for the final spot save one outcome per guest", async () 
 
     const view = await fetch(appOrigin + "/api/events/" + event.id, { headers: { cookie: guest.cookie } });
     assert.equal(view.status, 200);
-    const details = outcomes[index] === "confirmed" ? { details: { startAt } } : {};
+    const details = outcomes[index] === "confirmed" ? { details: { startAt }, songRequestsOpen: true } : {};
     assert.deepEqual(await view.json(), {
       name: "Test event", role: "guest", rsvpStatus: outcomes[index], ...details,
     });

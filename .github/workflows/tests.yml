@@ -145,6 +145,9 @@ jobs:
       - name: Profile announcements
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:profile-announcements
+      - name: Event announcements
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-announcements
       - name: Event details
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:event-details
@@ -163,12 +166,18 @@ jobs:
       - name: Host event media
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:host-event-media
+      - name: Guest event editing
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:guest-event-editing
       - name: Invites
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:invites
       - name: Invite redemption
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:redemption
+      - name: Event access scenarios
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-access-scenarios
       - name: RSVP
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:rsvp
@@ -181,6 +190,12 @@ jobs:
       - name: Host invitations and activation
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs
+      - name: Guest permissions
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:guest-permissions
+      - name: Song request closure
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:song-request-closure
 
       - name: Show service logs
         if: failure()
