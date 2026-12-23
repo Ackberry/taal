@@ -71,5 +71,9 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    { "collectionGroup": "songRequests", "fieldPath": "uid", "indexes": [] },
+    { "collectionGroup": "songRequests", "fieldPath": "name", "indexes": [] },
+    { "collectionGroup": "songRequests", "fieldPath": "track", "indexes": [] }
+  ]
 }

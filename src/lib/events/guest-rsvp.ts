@@ -4,7 +4,7 @@ import { getFirestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
-import { cancelEventGuest, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
+import { EndingAttendance, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
@@ -66,6 +66,7 @@ export class GuestRsvp {
       if (guest.membershipStatus === "canceled") return true;
       if (guest.membershipStatus !== "active" || guest.rsvpStatus === "none") return false;
 
+      const ending = await EndingAttendance.read(transaction, guestRef);
       if (guest.rsvpStatus === "confirmed") {
         const { confirmed, waitlisted } = await readEventAttendance(transaction, participants);
         const openSpots = (event.capacity ?? Infinity) - (confirmed.length - 1);
@@ -74,7 +75,7 @@ export class GuestRsvp {
         queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       }
 
-      cancelEventGuest(transaction, guestRef);
+      ending.cancel(transaction);
       return true;
     });
   }

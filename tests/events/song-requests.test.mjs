@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
-import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
+import { EndingAttendance, eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { GuestTrackSearch } from "../../src/lib/events/guest-track-search.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
@@ -11,6 +13,7 @@ import { screenedTerms } from "../../src/lib/events/requester-name-screening.ts"
 import { songRequestBurstKey, songRequestBurstLimit, songRequestBurstWindowMs } from "../../src/lib/events/song-request-burst.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
+import { runFirestoreWriteTransaction } from "../../src/lib/firebase/firestore-transaction.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
 import { appOrigin, signIn } from "./emulator-session.mjs";
 
@@ -65,7 +68,7 @@ function catalogTrack(id, extra = {}) {
  * Fake Spotify that records track lookups. `beforeLookup` runs while the lookup is in flight,
  * between the first access check and the write transaction.
  */
-function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), beforeLookup } = {}) {
+function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), beforeLookup, firestore = db } = {}) {
   const lookups = [];
   const send = async (url) => {
     if (url.origin === "https://accounts.spotify.com") {
@@ -78,7 +81,7 @@ function spotify({ lookup = (id) => globalThis.Response.json(catalogTrack(id)), 
     return lookup(id);
   };
   const tokens = new SpotifyAppTokens(send);
-  const service = new GuestSongRequests(credentials, db, tokens, send);
+  const service = new GuestSongRequests(credentials, firestore, tokens, send);
   return {
     lookups,
     // Each account sends from one browser unless a test names another session.
@@ -673,4 +676,211 @@ test("the request route answers a limited browser with its own 429 message", asy
   // The other browser is not limited, so it reaches the Spotify lookup.
   await expectJson(await post(event.id, otherBrowser, { trackId, name: "Sam" }), 503, "spotify_unavailable");
   assert.equal(await requestCount(event), 0);
+});
+
+function send(path, account, method, body) {
+  return fetch(appOrigin + path, {
+    method,
+    headers: { origin: appOrigin, cookie: account.cookie, ...(body && { "content-type": "application/json" }) },
+    body: body && JSON.stringify(body),
+  });
+}
+
+const cancelRsvp = (event, guest) => send(`/api/events/${event.id}/rsvp`, guest, "DELETE");
+const removeGuest = (event, host, guest) =>
+  send(`/api/host/events/${event.id}/guests/${eventAccountKey(guest.uid)}`, host, "DELETE");
+const changeCapacity = (event, host, capacity, guests) => send(`/api/host/events/${event.id}/capacity`, host, "PATCH", {
+  capacity, removeParticipantIds: guests.map(({ uid }) => eventAccountKey(uid)),
+});
+const requestIds = async (event) => (await event.collection("songRequests").get()).docs.map(({ id }) => id).sort();
+const requestIdsFor = (...pairs) => pairs.map(([{ uid }, id]) => `${eventAccountKey(uid)}_${id}`).sort();
+
+/**
+ * A Firestore client that runs `pause` once, in the `nth` song request transaction, after that transaction
+ * has read the guest. Song request transactions are the ones that read a `songRequests` document.
+ */
+function pauseAfterRead(guestRef, nth, pause) {
+  let seen = 0;
+  const wrap = (target, overrides) => new Proxy(target, {
+    get(object, key) {
+      if (key in overrides) return overrides[key];
+      const value = Reflect.get(object, key, object);
+      return typeof value === "function" ? value.bind(object) : value;
+    },
+  });
+  return wrap(db, {
+    runTransaction: (update, options) => db.runTransaction((transaction) => update(wrap(transaction, {
+      async getAll(...refs) {
+        const snapshots = await transaction.getAll(...refs);
+        const recordsRequest = refs.some(({ parent }) => parent.id === "songRequests");
+        if (recordsRequest && refs.some(({ path }) => path === guestRef.path) && (seen += 1) === nth) await pause();
+        return snapshots;
+      },
+    })), options),
+  });
+}
+
+/** The two ways to end one guest's attendance, with the membership status each leaves. */
+const endings = [
+  { name: "cancellation", status: 204, membership: "canceled", end: (event, host, guest) => cancelRsvp(event, guest) },
+  { name: "host removal", status: 200, membership: "removed", end: removeGuest },
+];
+
+async function submitAs(requests, event, { uid }, id = trackId) {
+  const result = await requests.submit(event.id, uid, input({ trackId: id, name: "Sam" }));
+  assert.equal(result.status, "created");
+}
+
+async function rejoinByInvite(event, guest) {
+  const token = randomBytes(32).toString("base64url");
+  await db.collection("eventInvites").doc(token).create({
+    eventId: event.id,
+    slug: "guest-link",
+    createdAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+    expirationMode: "manual",
+    disabledAt: null,
+  });
+  const redeemed = await send("/api/invites/redeem", guest, "POST", { invite: `guest-link-${token}` });
+  assert.equal(redeemed.status, 200, await redeemed.clone().text());
+  const rsvp = await send(`/api/events/${event.id}/rsvp`, guest, "POST");
+  assert.deepEqual(await rsvp.json(), { rsvpStatus: "confirmed" });
+}
+
+for (const { name, status, membership, end } of endings) {
+  test(`${name} deletes only the departing guest's requests for that event`, async (t) => {
+    const [host, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+    const linked = { spotifyTracklist: { revision: randomUUID(), partCount: 1 } };
+    const [{ event }, { event: elsewhere }] = await Promise.all([
+      createEvent(t, host.uid, linked), createEvent(t, host.uid),
+    ]);
+    const tracklist = event.collection("tracklistParts").doc("0");
+    const synced = { data: gzipSync(JSON.stringify([{ id: trackId, name: "Song 4uLU", artists: ["First artist"] }])) };
+    const [guestRef] = await Promise.all([
+      addMember(event, guest.uid), addMember(event, other.uid), addMember(elsewhere, guest.uid), tracklist.create(synced),
+    ]);
+    const { requests } = spotify();
+    await submitAs(requests, event, guest);
+    await submitAs(requests, event, guest, otherTrackId);
+    await submitAs(requests, event, other);
+    await submitAs(requests, elsewhere, guest);
+    const eventBefore = (await event.get()).data();
+
+    assert.equal((await end(event, host, guest)).status, status);
+    assert.equal((await guestRef.get()).get("membershipStatus"), membership);
+    const kept = requestIdsFor([other, trackId]);
+    assert.deepEqual(await requestIds(event), kept);
+    assert.deepEqual(await requestIds(elsewhere), requestIdsFor([guest, trackId]));
+    // The track only the departing guest asked for leaves the owner's list.
+    const { requests: listed } = await new HostSongRequests(db).list(event.id, host.uid);
+    assert.deepEqual(listed.map(({ id }) => id), kept);
+    // Tracks already on the linked playlist stay, whatever their request count.
+    assert.deepEqual((await tracklist.get()).data(), synced);
+    assert.deepEqual((await event.get()).data(), eventBefore);
+
+    assert.equal((await end(event, host, guest)).status, status, "a repeat is harmless");
+    assert.deepEqual(await requestIds(event), kept);
+  });
+
+  test(`a guest who rejoins after ${name} starts with no requests and keeps the browser limit`, async (t) => {
+    const [host, guest] = await Promise.all([signIn(), signIn()]);
+    const { event } = await createEvent(t, host.uid);
+    const guestRef = await addMember(event, guest.uid);
+    const { requests } = spotify();
+    await submitAs(requests, event, guest);
+    const burst = event.collection("songRequestBursts").doc(songRequestBurstKey(`session-${guest.uid}`));
+    const burstBefore = (await burst.get()).data();
+
+    assert.equal((await end(event, host, guest)).status, status);
+    assert.deepEqual((await burst.get()).data(), burstBefore);
+    const { blockedAt } = (await guestRef.get()).data();
+    if (blockedAt) {
+      const path = `/api/host/events/${event.id}/blocks/${guestRef.id}`;
+      const cleared = await send(`${path}?blockedAt=${encodeURIComponent(blockedAt.toDate().toISOString())}`, host, "DELETE");
+      assert.equal(cleared.status, 204);
+    }
+    await rejoinByInvite(event, guest);
+    assert.deepEqual(await requestIds(event), []);
+
+    await submitAs(requests, event, guest);
+    assert.deepEqual(await requestIds(event), requestIdsFor([guest, trackId]));
+    assert.equal((await burst.get()).get("count"), burstBefore.count + 1);
+  });
+
+  test(`${name} while a submission waits on Spotify stops that submission`, async (t) => {
+    const [host, guest] = await Promise.all([signIn(), signIn()]);
+    const { event } = await createEvent(t, host.uid);
+    await addMember(event, guest.uid);
+    await submitAs(spotify().requests, event, guest, otherTrackId);
+    const { lookups, requests } = spotify({
+      beforeLookup: async () => assert.equal((await end(event, host, guest)).status, status),
+    });
+    assert.deepEqual(await requests.submit(event.id, guest.uid, input({ trackId, name: "Sam" })),
+      { status: "event_unavailable" });
+    assert.deepEqual(lookups, [trackId]);
+    assert.deepEqual(await requestIds(event), []);
+  });
+
+  test(`${name} during a submission's write transaction leaves no request`, async (t) => {
+    const [host, guest] = await Promise.all([signIn(), signIn()]);
+    const { event } = await createEvent(t, host.uid);
+    const guestRef = await addMember(event, guest.uid);
+    let ended;
+    // The write transaction has read the confirmed RSVP when the ending starts. The pause lets the ending
+    // run its own reads before the submission goes on to store the request.
+    const pausing = pauseAfterRead(guestRef, 2, async () => {
+      ended = end(event, host, guest);
+      await setTimeout(500);
+    });
+    await spotify({ firestore: pausing }).requests.submit(event.id, guest.uid, input({ trackId, name: "Sam" }));
+    assert.equal((await ended).status, status);
+    assert.equal((await guestRef.get()).get("membershipStatus"), membership);
+    assert.deepEqual(await requestIds(event), []);
+  });
+}
+
+test("a submission stored after an ending reads the guest's requests is still deleted or refused", async (t) => {
+  const { event } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  const guestRef = await addMember(event, uid);
+  let submission;
+  await runFirestoreWriteTransaction(db, async (transaction) => {
+    await transaction.get(guestRef);
+    const ending = await EndingAttendance.read(transaction, guestRef);
+    submission ??= spotify().requests.submit(event.id, uid, input({ trackId, name: "Sam" }));
+    await setTimeout(500);
+    ending.cancel(transaction);
+  });
+  assert.match((await submission).status, /^(created|event_unavailable)$/);
+  assert.equal((await guestRef.get()).get("membershipStatus"), "canceled");
+  assert.deepEqual(await requestIds(event), []);
+});
+
+test("a capacity change deletes every removed guest's requests, and a rejected one deletes none", async (t) => {
+  const [host, ...guests] = await Promise.all(Array.from({ length: 5 }, () => signIn()));
+  const [first, second, staying, waiting] = guests;
+  const { event } = await createEvent(t, host.uid, { capacity: 3 });
+  await Promise.all([first, second, staying].map(({ uid }) => addMember(event, uid)));
+  await addMember(event, waiting.uid, { rsvpStatus: "waitlisted", waitlistPosition: 1 });
+  const { requests } = spotify();
+  for (const guest of [first, second, staying]) await submitAs(requests, event, guest);
+  await submitAs(requests, event, first, otherTrackId);
+  const before = await requestIds(event);
+  assert.equal(before.length, 4);
+
+  const insufficient = await changeCapacity(event, host, 1, [first]);
+  assert.equal(insufficient.status, 409);
+  assert.equal((await insufficient.json()).code, "insufficient_selection");
+  const stale = await changeCapacity(event, host, 1, [first, waiting]);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "stale_selection");
+  assert.deepEqual(await requestIds(event), before);
+
+  const changed = await changeCapacity(event, host, 1, [first, second]);
+  assert.deepEqual(await changed.json(), { capacity: 1, promotedCount: 0, removedCount: 2 });
+  assert.deepEqual(await requestIds(event), requestIdsFor([staying, trackId]));
+
+  // A removal that also promotes a waiting guest deletes the requests in the same transaction.
+  assert.deepEqual(await (await removeGuest(event, host, staying)).json(), { removed: true, promotedCount: 1 });
+  assert.deepEqual(await requestIds(event), []);
 });
