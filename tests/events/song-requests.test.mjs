@@ -501,8 +501,18 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
     return response.json();
   }
 
+  async function readPage(account) {
+    return fetch(`${appOrigin}/host/events/${event.id}/song-requests/review`, {
+      headers: account ? { cookie: account.cookie } : {},
+      redirect: "manual",
+    });
+  }
+
   const empty = { status: "ready", eventName: "Song request event", tracks: [] };
   assert.deepEqual(await expectReview(host, 200), empty);
+  const emptyPage = await readPage(host);
+  assert.equal(emptyPage.status, 200);
+  assert.match(await emptyPage.text(), /No pending song requests/);
 
   const { requests } = spotify();
   const first = await requests.submit(event.id, guest.uid, input({ trackId, name: "Sam" }));
@@ -521,21 +531,31 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
   assert.deepEqual(await expectReview(host, 200), {
     status: "tracklist_sync_required", eventName: empty.eventName,
   });
+  assert.match(await (await readPage(host)).text(), /Sync the linked playlist to see which tracks are pending/);
 
   const [part] = encodeTracklist([first.request.track]);
   const partRef = event.collection("tracklistParts").doc("0");
   await partRef.create({ data: part });
   await event.update({ spotifyTracklist: { revision: "initial", partCount: 1 } });
   assert.deepEqual(await expectReview(host, 200), { ...empty, tracks: [pending] });
+  const ownerPage = await readPage(host);
+  assert.equal(ownerPage.status, 200);
+  const ownerHtml = await ownerPage.text();
+  assert.ok(ownerHtml.includes(second.request.track.name));
+  assert.ok(!ownerHtml.includes(first.request.track.name));
 
   const [emptyPart] = encodeTracklist([]);
   await partRef.set({ data: emptyPart });
   assert.equal((await expectReview(host, 200)).tracks.length, 2);
 
   assert.equal((await expectReview(null, 401)).code, "sign_in_required");
+  assert.equal((await readPage(null)).headers.get("location"), "/");
   for (const account of [guest, otherHost]) {
     const denied = await expectReview(account, 404);
     assert.deepEqual(denied, { code: "event_unavailable", message: "This event is unavailable." });
+    const page = await readPage(account);
+    assert.equal(page.status, 404);
+    assert.ok(!(await page.text()).includes(second.request.track.name));
   }
   assert.equal((await expectReview(host, 404, "Bad_ID")).code, "event_unavailable");
   assert.equal((await expectReview(host, 404, `test-${randomUUID()}`)).code, "event_unavailable");

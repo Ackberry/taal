@@ -259,6 +259,28 @@ button:disabled {
   color: #402472;
 }
 
+.song-request-review-list {
+  overflow-wrap: anywhere;
+}
+
+.song-request-review-list .invite-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.song-request-review-list summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.song-request-submissions {
+  margin-block-start: 0.625rem;
+  padding-inline-start: 1.25rem;
+}
+
 .event-start-field:not([hidden]) {
   display: grid;
   gap: 0.75rem;
