@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { URL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { EndingAttendance, eventAccountKey } from "../../src/lib/events/event-participant.ts";
@@ -314,7 +315,7 @@ test("only the owner can list requests, oldest first", async (t) => {
   assert.equal(truncated, false);
   assert.deepEqual(list.map(({ name, track }) => [name, track.id]),
     [["Guest 0", trackId], ["Guest 1", trackId], ["Guest 0", otherTrackId]]);
-  assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "id", "name", "track"]);
+  assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "id", "name", "track", "version"]);
   assert.equal(list[0].id, `${eventAccountKey(guests[0])}_${trackId}`);
   const capped = await hosts.list(event.id, ownerUid, 2);
   assert.deepEqual(capped.requests.map(({ name }) => name), ["Guest 0", "Guest 1"]);
@@ -442,8 +443,11 @@ test("only the signed-in owner can read the request list", async (t) => {
   const response = await list(host);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
-  assert.deepEqual(await response.json(), { requests: [{
-    id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z",
+  const body = await response.json();
+  const { version } = body.requests[0];
+  assert.match(version, /^\d+\.\d{9}$/);
+  assert.deepEqual(body, { requests: [{
+    id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z", version,
   }], truncated: false, availability: { open: true, closedAt: null, closedBy: null, closesAt: null } });
 
   for (const account of [otherHost, guest, outsider]) {
@@ -456,6 +460,69 @@ test("only the signed-in owner can read the request list", async (t) => {
   }
   assert.equal((await list(null)).status, 401);
   assert.equal((await list(host, "Bad_ID")).status, 404);
+});
+
+test("only the owner can remove one submission without changing the linked playlist", async (t) => {
+  const [host, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const linked = { spotifyTracklist: { revision: randomUUID(), partCount: 1 } };
+  const { event } = await createEvent(t, host.uid, linked);
+  const { event: elsewhere } = await createEvent(t, host.uid);
+  const tracklist = event.collection("tracklistParts").doc("0");
+  const synced = { data: gzipSync(JSON.stringify([{ id: trackId, name: "Song", artists: ["Artist"] }])) };
+  await Promise.all([
+    addMember(event, guest.uid), addMember(event, other.uid), addMember(elsewhere, guest.uid),
+    tracklist.create(synced),
+  ]);
+  const { requests } = spotify();
+  await submitAs(requests, event, guest);
+  await submitAs(requests, elsewhere, guest);
+  assert.equal((await requests.submit(event.id, other.uid, input({ trackId, name: "Alex" }))).status, "created");
+
+  const hosts = new HostSongRequests(db);
+  const list = async () => (await hosts.list(event.id, host.uid)).requests;
+  const [target, remaining] = await list();
+  const remove = (account, {
+    eventId = event.id, id = target.id, version = target.version, origin = appOrigin,
+  } = {}) => {
+    const url = new URL(`/api/host/events/${eventId}/song-requests/${encodeURIComponent(id)}`, appOrigin);
+    url.searchParams.set("version", version);
+    return fetch(url, { method: "DELETE", headers: { origin, ...(account && { cookie: account.cookie }) } });
+  };
+
+  for (const [response, status, code] of [
+    [await remove(host, { origin: "https://example.test" }), 403, "invalid_origin"],
+    [await remove(null), 401, "sign_in_required"],
+    [await remove(guest), 404, "event_unavailable"],
+    [await remove(host, { id: "bad-id" }), 400, "invalid_input"],
+    [await remove(host, { version: "" }), 400, "invalid_input"],
+    [await remove(host, { eventId: elsewhere.id }), 409, "request_changed"],
+  ]) {
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal((await response.json()).code, code);
+  }
+  assert.deepEqual(await list(), [target, remaining]);
+
+  for (const response of await Promise.all([remove(host), remove(host)])) {
+    assert.equal(response.status, 204, await response.text());
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+  }
+  assert.deepEqual((await list()).map(({ name }) => name), ["Alex"]);
+  assert.equal(await requestCount(elsewhere), 1);
+
+  await submitAs(requests, event, guest);
+  const stale = await remove(host);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "request_changed");
+  const fresh = await list();
+  assert.equal(fresh.length, 2);
+
+  for (const { id, version } of fresh) {
+    assert.equal((await remove(host, { id, version })).status, 204);
+  }
+  assert.deepEqual(await list(), []);
+  assert.deepEqual((await tracklist.get()).data(), synced);
+  assert.deepEqual((await event.get()).get("spotifyTracklist"), linked.spotifyTracklist);
 });
 
 // Screened names are built from the list so these tests never spell a term out.
