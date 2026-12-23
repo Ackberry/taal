@@ -1,8 +1,10 @@
 import "server-only";
 
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore, Timestamp, type DocumentReference, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
+import { AnnouncementRecipients } from "./announcement-email-queue";
 import { hasEventGrant } from "./event-grants";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
@@ -73,10 +75,19 @@ export type EventBoardPublishResult = BoardDenied | { status: "posting_not_allow
  * effect on the next request. Waitlisted guests see the full history once they are confirmed.
  */
 export class EventAnnouncements {
+  private readonly db: Firestore;
+  private readonly postingPolicy: EventAnnouncementPostingPolicy;
+  private readonly recipients: () => AnnouncementRecipients;
+
   constructor(
-    private readonly db: Firestore = getFirestore(getFirebaseAdminApp()),
-    private readonly postingPolicy: EventAnnouncementPostingPolicy = eventGrantPostingPolicy,
-  ) {}
+    db: Firestore = getFirestore(getFirebaseAdminApp()),
+    postingPolicy: EventAnnouncementPostingPolicy = eventGrantPostingPolicy,
+    recipients: () => AnnouncementRecipients = () => new AnnouncementRecipients(getAuth(getFirebaseAdminApp())),
+  ) {
+    this.db = db;
+    this.postingPolicy = postingPolicy;
+    this.recipients = recipients;
+  }
 
   async read(eventId: string, uid: string): Promise<EventBoardReadResult> {
     if (!isEventId(eventId)) return { status: "event_unavailable" };
@@ -96,10 +107,24 @@ export class EventAnnouncements {
   async publish(eventId: string, uid: string, text: string): Promise<EventBoardPublishResult> {
     if (!isEventId(eventId)) return { status: "event_unavailable" };
 
+    // Check permission before looking up guest accounts, so a refused caller never reaches Firebase Auth.
+    const denied = await this.db.runTransaction(async (transaction): Promise<EventBoardPublishResult | null> => {
+      const viewer = await this.readViewer(transaction, eventId, uid);
+      if ("status" in viewer) return viewer;
+      return (await this.postingPolicy.canPost(viewer)) ? null : { status: "posting_not_allowed" };
+    }, { readOnly: true });
+    if (denied) return denied;
+
+    const recipients = this.recipients();
+    await recipients.prefetch(this.db.collection("events").doc(eventId));
+
+    // The transaction checks permission again, so a revocation or cancellation since the check above still wins.
     return runFirestoreWriteTransaction(this.db, async (transaction): Promise<EventBoardPublishResult> => {
       const viewer = await this.readViewer(transaction, eventId, uid);
       if ("status" in viewer) return viewer;
       if (!(await this.postingPolicy.canPost(viewer))) return { status: "posting_not_allowed" };
+      // Recipients are fixed now: a guest confirmed or given an address later isn't emailed this post.
+      const emailTo = await recipients.read(transaction, viewer.eventRef);
 
       const post = viewer.eventRef.collection("announcements").doc();
       const publishedAt = Timestamp.now();
@@ -111,6 +136,7 @@ export class EventAnnouncements {
         announcementId: post.id,
         createdAt: FieldValue.serverTimestamp(),
       });
+      recipients.write(transaction, viewer.eventRef, emailTo);
       return { status: "published", announcement: { id: post.id, text, publishedAt: publishedAt.toDate().toISOString() } };
     });
   }
