@@ -729,7 +729,7 @@ test("grant saves and attendance endings in either order, repeated, never leave 
   }
 });
 
-test("publishing while leaving stores nothing, and a former guest can never publish", async () => {
+test("publishing while leaving saves a post only if it was accepted, and a former guest can never publish", async () => {
   const [owner, guest] = await Promise.all([signIn(), signIn()]);
   const event = await createEvent(owner);
   const guestRef = await addMember(event, guest);
@@ -743,11 +743,14 @@ test("publishing while leaving stores nothing, and a former guest can never publ
     rsvp(event, guest, "DELETE"),
   ]);
   assert.equal(cancel.status, 204);
-  // Posting is still limited to the owner, so the grant alone never lets a guest publish.
-  assert.ok([403, 404].includes(publish.status), String(publish.status));
-  const posts = await event.collection("announcements").get();
-  assert.deepEqual(posts.docs.map((doc) => doc.id), ["owner-post"]);
+  // The granted guest can publish until the cancellation commits, so either order is valid.
+  assert.ok([201, 404].includes(publish.status), String(publish.status));
+  const guestPosts = async () => (await event.collection("announcements").get()).docs
+    .filter((doc) => doc.id !== "owner-post").map((doc) => doc.data()).map(({ text, authorUid }) => ({ text, authorUid }));
+  const accepted = publish.status === 201 ? [{ text: "Leaving post", authorUid: guest.uid }] : [];
+  assert.deepEqual(await guestPosts(), accepted);
   await expectResponse(await guestRequest(`/api/events/${event.id}/announcements`, guest, { body: { text: "Later" } }), 404,
     { code: "event_unavailable" });
+  assert.deepEqual(await guestPosts(), accepted);
   assertNoGrants((await guestRef.get()).data());
 });

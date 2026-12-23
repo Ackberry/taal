@@ -71,7 +71,7 @@ export async function POST(request: Request, { params }: Context) {
       case "confirmed_rsvp_required":
         return announcementError(403, result.status, "Only guests with a confirmed RSVP can use the announcement board.");
       case "posting_not_allowed":
-        return announcementError(403, result.status, "Only the host can publish announcements for this event.");
+        return announcementError(403, result.status, "You don’t have permission to publish announcements for this event.");
     }
   } catch {
     console.error("Taal could not publish an event announcement.");

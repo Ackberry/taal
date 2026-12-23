@@ -145,6 +145,9 @@ jobs:
       - name: Profile announcements
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:profile-announcements
+      - name: Event announcements
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:event-announcements
       - name: Event details
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:event-details
