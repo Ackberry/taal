@@ -41,7 +41,8 @@
     "test:song-request-input": "node --conditions=react-server --test tests/events/song-request-input.test.mjs tests/events/requester-name-screening.test.mjs tests/events/song-request-burst.test.mjs",
     "test:song-requests": "node --conditions=react-server --test tests/events/song-requests.test.mjs",
     "test:song-request-closure": "node --conditions=react-server --test tests/events/song-request-closure.test.mjs",
-    "test:track-request-counts": "node --conditions=react-server --test tests/events/track-request-counts.test.mjs"
+    "test:track-request-counts": "node --conditions=react-server --test tests/events/track-request-counts.test.mjs",
+    "test:event-access-scenarios": "node --test tests/events/event-access-scenarios.test.mjs"
   },
   "dependencies": {
     "firebase": "^13.4.0",
