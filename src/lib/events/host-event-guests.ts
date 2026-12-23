@@ -5,7 +5,7 @@ import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
-import { blockEventGuest, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
+import { EndingAttendance, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
@@ -109,6 +109,7 @@ export class HostEventGuests {
       }
       if (!isActiveEventGuest(guest)) return "guest_unavailable";
 
+      const ending = await EndingAttendance.read(transaction, guestRef);
       let promotedCount = 0;
       if (guest.rsvpStatus === "confirmed") {
         const { confirmed, waitlisted } = await readEventAttendance(transaction, participants);
@@ -119,7 +120,7 @@ export class HostEventGuests {
         promotedCount = promoted.length;
       }
 
-      blockEventGuest(transaction, guestRef, Timestamp.now());
+      ending.block(transaction, Timestamp.now());
       return { removed: true, promotedCount };
     });
   }

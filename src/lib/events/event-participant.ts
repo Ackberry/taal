@@ -22,20 +22,43 @@ export function isActiveEventGuest(guest: EventParticipant | undefined): guest i
   return guest?.membershipStatus === "active" && !guest.blockedAt;
 }
 
-// Every way a guest's attendance ends goes through this write, so the RSVP and delegated grants always end with
-// the membership.
-function endEventMembership(
-  transaction: Transaction,
-  ref: DocumentReference,
-  ending: { membershipStatus: "canceled" } | { membershipStatus: "removed"; blockedAt: Timestamp },
-) {
-  transaction.update(ref, { ...ending, rsvpStatus: "none", waitlistPosition: null, grants: FieldValue.delete() });
-}
+/**
+ * Ends guests' attendance. Every cancellation and removal goes through here, so a guest's RSVP, delegated
+ * grants, and song requests always end with the membership. Firestore transactions read before they write,
+ * and an instance only comes from `read`, so no caller can end a membership without finding its requests.
+ */
+export class EndingAttendance {
+  private readonly guestRef: DocumentReference;
+  private readonly requestRefs: DocumentReference[];
 
-export function cancelEventGuest(transaction: Transaction, ref: DocumentReference) {
-  endEventMembership(transaction, ref, { membershipStatus: "canceled" });
-}
+  private constructor(guestRef: DocumentReference, requestRefs: DocumentReference[]) {
+    this.guestRef = guestRef;
+    this.requestRefs = requestRefs;
+  }
 
-export function blockEventGuest(transaction: Transaction, ref: DocumentReference, blockedAt: Timestamp) {
-  endEventMembership(transaction, ref, { membershipStatus: "removed", blockedAt });
+  /** Finds the guest's song requests. Call it before the transaction's first write. */
+  static async read(transaction: Transaction, guestRef: DocumentReference): Promise<EndingAttendance> {
+    const requests = guestRef.parent.parent!.collection("songRequests").where("participantId", "==", guestRef.id);
+    const snapshot = await transaction.get(requests.select());
+    return new EndingAttendance(guestRef, snapshot.docs.map(({ ref }) => ref));
+  }
+
+  cancel(transaction: Transaction) {
+    this.end(transaction, { membershipStatus: "canceled" });
+  }
+
+  /** Removes the guest and blocks their account from the event. */
+  block(transaction: Transaction, blockedAt: Timestamp) {
+    this.end(transaction, { membershipStatus: "removed", blockedAt });
+  }
+
+  private end(
+    transaction: Transaction,
+    ending: { membershipStatus: "canceled" } | { membershipStatus: "removed"; blockedAt: Timestamp },
+  ) {
+    transaction.update(this.guestRef, {
+      ...ending, rsvpStatus: "none", waitlistPosition: null, grants: FieldValue.delete(),
+    });
+    for (const ref of this.requestRefs) transaction.delete(ref);
+  }
 }
