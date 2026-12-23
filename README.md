@@ -234,7 +234,7 @@ After the request is saved or found, the server reads the event again with the s
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` with `fields` such as `{ "trackId": "invalid" }` or `{ "name": "blank" | "too_long" | "invalid" | "flagged" }` for malformed JSON or invalid input, `401 sign_in_required`, `403 invalid_origin`, `403 confirmed_rsvp_required` for an event member without a confirmed RSVP or the event's host, `404 event_unavailable`, `404 track_unavailable`, `409 song_requests_closed`, `415 invalid_content_type`, `429 rate_limited` with `Retry-After` for the lookup budget or the per-browser limit, `503 spotify_unavailable`, and `503 song_requests_unavailable`. Responses use `Cache-Control: no-store`.
 
-Requests are stored at `events/{eventId}/songRequests/{participantId}_{trackId}`, where `participantId` is the guest's event participant ID. The ID allows one request per account and track. A guest can request several different tracks. Each record holds `uid`, `participantId`, `trackId`, the server's `track` snapshot, `name`, and `createdAt`. When Spotify relinks a track to a playable copy, Taal stores the request under the returned ID. Requests are open unless the event has `songRequestsClosedAt` set.
+Requests are stored at `events/{eventId}/songRequests/{participantId}_{trackId}`, where `participantId` is the guest's event participant ID. The ID allows one request per account and track. A guest can request several different tracks. Each record holds `uid`, `participantId`, `trackId`, the server's `track` snapshot, `name`, and `createdAt`. When Spotify relinks a track to a playable copy, Taal stores the request under the returned ID. When a guest cancels or is removed, the same transaction deletes their requests for that event. Other guests’ requests and the linked Spotify playlist stay as they are. A guest who rejoins starts with no requests, and an ongoing per-browser limit still applies. Firestore caps a transaction at 10 MiB, counting the index entries it deletes, so `firestore.indexes.json` turns off indexing for the request fields no query uses. At an estimated 2.2 KB per request, one transaction can delete about 4,700 requests. A capacity change shares that room across every guest it removes. Past it, the change fails and nothing is saved. [#146](https://github.com/Ackberry/taal/issues/146) will decide on a limit per guest. Deploy the Firestore indexes before the app. Requests are open unless the event has `songRequestsClosedAt` set.
 
 `GET /api/host/events/{eventId}/song-requests` returns `200 { requests, truncated, availability }` to the event owner, with up to 500 requests oldest first. `truncated` is `true` when more requests exist past the limit. `availability` is described under closing song requests below. Each request is `{ id, name, track, createdAt }`, where `id` is `{participantId}_{trackId}`. Only the owner receives guests’ names. Other accounts and unknown events get `404 event_unavailable`. Expect `401 sign_in_required` without a session and `503 song_requests_unavailable` on a server failure. Responses use `Cache-Control: private, no-store`.
 
@@ -242,7 +242,7 @@ Requests are stored at `events/{eventId}/songRequests/{participantId}_{trackId}`
 
 Review responses use `Cache-Control: private, no-store`. Errors return `{ code, message }` with `401 sign_in_required`, `404 event_unavailable` for an invalid or missing event or a different account, or `503 song_requests_unavailable` on a server failure.
 
-Run `npm run test:song-request-input` to check name validation, screening, input parsing, and the per-browser window without emulators. With Next.js and both emulators running, run `npm run test:song-requests` to check storage, duplicates, access rechecks, closed requests, the per-browser limit, and both owner-only reads, including counts beyond the flat list limit and synced-track exclusion. Run `npm run test:song-request-details` to check the event details returned with a saved request and that losing confirmed access stops the detail read.
+Run `npm run test:song-request-input` to check name validation, screening, input parsing, and the per-browser window without emulators. With Next.js and both emulators running, run `npm run test:song-requests` to check storage, duplicates, access rechecks, closed requests, the per-browser limit, both owner-only reads, and request deletion when a guest leaves. Run `npm run test:song-request-details` to check the event details returned with a saved request and that losing confirmed access stops the detail read.
 
 ### Closing song requests
 
@@ -329,7 +329,7 @@ The server-side `readEventListings` function takes a verified session (or `null`
 
 ## Signed-in discovery
 
-`GET /` shows the sign-in form to signed-out visitors and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
+`GET /` shows the sign-in form to signed-out visitors, with a note that a first sign-in with Google or a U.S. phone number creates the account, and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
 
 With Next.js and the Auth, Firestore, and Storage emulators running, use `npm run test:host-event-media` to verify homepage eligibility, event navigation, and direct banner access.
 
@@ -386,7 +386,7 @@ From `/host/events`, use **Edit capacity** to open `/host/events/{eventId}/capac
 
 `PATCH /api/host/events/{eventId}/capacity` requires the event owner’s verified session, the app’s origin, and a JSON body with `capacity` and optional `removeParticipantIds`. Set `capacity` to a positive safe integer or `null` for unlimited. Send unique confirmed participant IDs only when the confirmed count exceeds the new limit.
 
-Success returns `200` with `{ capacity, promotedCount, removedCount }`. The limit, selected removals, event blocks, cleared permission grants, and waitlist promotions commit together. Promotions fill open spots in waitlist order, including when the limit is cleared.
+Success returns `200` with `{ capacity, promotedCount, removedCount }`. The limit, selected removals, event blocks, cleared permission grants, deleted song requests, and waitlist promotions commit together. Promotions fill open spots in waitlist order, including when the limit is cleared.
 
 Errors return `{ code, message }`. Expect `400` for invalid input, `401` for a missing or invalid session, `403` for the wrong origin, `404` for a missing event or non-owner, `415` for a non-JSON request, and `503` when editing is unavailable. A `409` with `stale_selection` or `insufficient_selection` includes `requiredRemovals` from the current confirmed count. Reload attendance before retrying a conflict. Responses use `Cache-Control: no-store`.
 
@@ -450,7 +450,7 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 `POST /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. The server uses the event ID and the signed-in account’s membership to decide the outcome. A successful response returns `200` and `{ rsvpStatus }` with `confirmed` or `waitlisted`. Repeat submissions return the guest’s current saved status. Fetch the event view for details available to that guest.
 
-`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP, ends their membership, and clears their permission grants. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
+`DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP, ends their membership, clears their permission grants, and deletes their song requests for this event. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
@@ -484,7 +484,7 @@ On **Guests and capacity**, the **Guest roster** shows active guests with their 
 
 `DELETE /api/host/events/{eventId}/guests/{participantId}` requires the event owner’s verified session and the app’s origin. Use the participant ID from the roster. The request takes no body.
 
-Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP and permission grants, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
+Success returns `200` with `{ removed, promotedCount }`. A newly removed guest returns `removed: true`. The transaction clears their RSVP and permission grants, deletes their song requests for this event, records the event block, and confirms at most one waitlisted guest. Retrying an already blocked removal returns `{ removed: false, promotedCount: 0 }`.
 
 Errors contain `{ code, message }`. Expect `400 invalid_input` for an invalid participant ID, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for a missing event or non-owner, `404 guest_unavailable` for a missing or inactive participant, and `503 events_unavailable` when removal is unavailable. Responses use `Cache-Control: no-store`.
 

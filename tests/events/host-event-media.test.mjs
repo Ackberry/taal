@@ -15,6 +15,7 @@ process.env.STORAGE_EMULATOR_HOST = "http://127.0.0.1:9199";
 const app = initializeApp({ projectId: "demo-taal", storageBucket: "demo-taal.appspot.com" });
 const db = getFirestore(app);
 const bucket = getStorage(app).bucket();
+const accountCreationText = "New here? Continue with Google or your U.S. phone number to create an account.";
 
 function mediaRequest(event, account, { method, body, query = "", origin = appOrigin }) {
   return fetch(`${appOrigin}/api/host/events/${event.id}/media${query}`, {
@@ -423,6 +424,7 @@ test("signed-in discovery renders eligible cards and links to the viewer's event
   assert.equal(signedOut.status, 200);
   const signInHtml = await signedOut.text();
   assert.ok(signInHtml.includes("<h1>Sign in to Taal</h1>"));
+  assert.ok(signInHtml.includes(accountCreationText), "Signed-out homepage omitted account creation");
   for (const listingText of [listed.id, banner.id, "Listed discovery event", "Discovery Host"]) {
     assert.ok(!signInHtml.includes(listingText), `Signed-out homepage exposed ${listingText}`);
   }
@@ -441,6 +443,7 @@ test("signed-in discovery renders eligible cards and links to the viewer's event
 
   const outsiderHome = await home(outsider);
   assert.ok(outsiderHome.includes("<h1>Discover events</h1>"));
+  assert.ok(!outsiderHome.includes(accountCreationText), "Signed-in homepage showed account creation");
   assert.ok(outsiderHome.includes('href="/account"'));
   const lockedCard = listedCard(outsiderHome);
   assert.ok(lockedCard);

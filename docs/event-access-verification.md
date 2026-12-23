@@ -8,7 +8,7 @@ Pre-pilot evidence for the discovery and invite checks in [mvp-architecture.md](
 | App commit | `ecffb4e` (application code under test; the suite was added on top of it) |
 | Suite | [`tests/events/event-access-scenarios.test.mjs`](../tests/events/event-access-scenarios.test.mjs), `npm run test:event-access-scenarios` |
 | Environment | Local Firebase Auth, Firestore, and Storage emulators (project `demo-taal`) with `npm run dev` on Node.js 25. CI runs the same suite on Node.js 24. |
-| Result | 14 of 14 checks passed in about 25 seconds. One gap against the documented rules (row 1, account creation). No access defects found. |
+| Result | 14 of 14 checks passed in about 25 seconds. It found one gap against the documented rules (row 1, account creation), fixed since in [#145](https://github.com/Ackberry/taal/issues/145). No access defects found. |
 
 ## Method
 
@@ -25,7 +25,7 @@ Accounts are fresh emulator users with generated addresses. Each "viewer" check 
 
 | # | Scenario | Expected | Result | Evidence (check in the suite) |
 | --- | --- | --- | --- | --- |
-| 1 | Account creation for signed-out visitors | [rules.md](../rules.md) and the first acceptance check say the signed-out homepage offers sign-in and account creation. | Gap | Works: the signed-out homepage shows "Sign in to Taal" with **Continue with Google** and **Get a code by text** (`access while listed`), and the first sign-in is the whole account setup: every account in the suite is a new Auth emulator user that reaches the app after signing in, with no separate sign-up step. Missing: nothing on the page says that signing in creates an account, and there is no account creation option or wording ([`src/app/page.tsx`](../src/app/page.tsx)). Tracked in [#145](https://github.com/Ackberry/taal/issues/145). |
+| 1 | Account creation for signed-out visitors | [rules.md](../rules.md) and the first acceptance check say the signed-out homepage offers sign-in and account creation. | Pass after [#145](https://github.com/Ackberry/taal/issues/145) | The signed-out homepage shows "Sign in to Taal" with **Continue with Google** and **Get a code by text** (`access while listed`), and the first sign-in is the whole account setup: every account in the suite is a new Auth emulator user that reaches the app after signing in, with no separate sign-up step. The page said nothing about creating an account until #145 added a sentence, which `test:host-event-media` checks ([`src/app/page.tsx`](../src/app/page.tsx)). |
 | 2 | Signed-out visitor, event listed | Homepage, host profile, and event page show sign-in only. Event API and both images return 401. No event name, location, or image IDs appear in any response. | Pass | `access while listed` |
 | 3 | Verified non-member, event listed | Card on homepage and host profile, each marked "Locked · Invitation required". Event page shows the locked preview. API role `preview` with the banner. Banner 200, reference image 404. No private location or reference image IDs on the event page, API, homepage, or host profile. | Pass | `access while listed` |
 | 4 | Member with a confirmed RSVP | Cards on homepage and host profile without the locked marker. Event page shows the private location. API role `guest`, RSVP `confirmed`, private location. Banner and reference image 200. | Pass | `access while listed` |
