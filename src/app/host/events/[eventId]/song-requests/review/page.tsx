@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostSongRequests } from "@/lib/events/host-song-requests";
-import PendingTrackList from "./pending-track-list";
+import SongRequestReview from "./pending-track-list";
 
 export const runtime = "nodejs";
 
@@ -24,10 +24,8 @@ export default async function SongRequestReviewPage({ params }: PageProps<"/host
       <p className="invite-event-name">{review.eventName}</p>
       {review.status === "tracklist_sync_required" ? (
         <p>Sync the linked playlist to see which tracks are pending.</p>
-      ) : review.tracks.length === 0 ? (
-        <p>No pending song requests.</p>
       ) : (
-        <PendingTrackList key={eventId} tracks={review.tracks} />
+        <SongRequestReview key={eventId} eventId={eventId} pending={review.tracks} linked={review.linked} />
       )}
     </main>
   );

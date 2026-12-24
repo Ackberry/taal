@@ -19,6 +19,7 @@ export default async function HostSongRequestsPage({ params }: PageProps<"/host/
       <nav className="invite-actions" aria-label="Event navigation">
         <Link href="/host/events">Back to host events</Link>
         <Link href={`/events/${eventId}`}>View event</Link>
+        <Link href={`/host/events/${eventId}/song-requests/review`}>Review song requests</Link>
       </nav>
       <h1>Song requests</h1>
       {/* Remount on refresh so the control shows the saved state, for example after a scheduled close. */}
