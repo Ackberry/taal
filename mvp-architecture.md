@@ -103,6 +103,8 @@ When a guest who signed up by SMS is promoted from the waitlist, record the appr
 
 ## Spotify pilot
 
+The pilot [allows public playlists](rules.md#host-approval-and-playlist-creation) because Spotify blocked private playlist creation in our live test. A direct `POST /v1/me/playlists` returned `201` with `public: false`, but subsequent reads returned `public: true` and an app-only token could read the playlist. A follow-up `PUT` changed the description while the playlist stayed public. Do not promise hosts a private playlist based on the creation response.
+
 Allowlist the pilot hosts in the Spotify Developer Dashboard. Each host connects their own Spotify account through Spotify authorization so Taal can manage that host’s event playlists. Use the app’s server-side credentials for catalog search and check the guest’s Taal membership and confirmed RSVP before calling Spotify. Test both playlist writes and guest search against the pilot app. [Spotify authorization](https://developer.spotify.com/documentation/web-api/concepts/authorization)
 
 ## First acceptance checks

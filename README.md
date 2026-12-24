@@ -139,6 +139,8 @@ Open **Your account**, then **Manage your events**, and select **Connect Spotify
 
 Taal requests permission to find owned playlists, including private and collaborative playlists, and to manage public and private playlists for later track approvals. If you connected before Taal requested those permissions, use **Reconnect Spotify** to grant them.
 
+**Public Spotify playlists are allowed.** A playlist named after a private event can reveal the event name and tracks on Spotify. If you need a private playlist, create it in Spotify, verify its visibility there, and link it to the event before approving requests.
+
 Under **Your events**, open **Manage Spotify playlist**, choose a playlist you own, and select **Save playlist**. Open the same page again to see the linked playlist or replace it. If Spotify needs to be reconnected, use **Manage Spotify connection** to return to the account controls.
 
 Saving a playlist also attempts to load its tracks. Use **Refresh tracklist** after editing the playlist in Spotify or to retry a failed sync. The page shows the last successful result for the linked playlist, even if Spotify is temporarily unavailable.
@@ -173,7 +175,7 @@ Error responses contain `{ code, message }`. Expect `400 invalid_input`, `401 si
 
 ### Tracklist sharing API
 
-From the Spotify playlist page, open **Share the tracklist** to reach `/host/events/{eventId}/tracklist-sharing`. The owner chooses who besides them can see the synced tracklist and the playlist link: only the owner, selected confirmed guests, or all confirmed guests. Sharing is private by default. Selected sharing excludes other confirmed guests. All-confirmed sharing includes guests confirmed later, such as waitlist promotions. Confirmed guests it is shared with see a **Tracklist** section with the playlist link on the event page. Listing previews and the event view are unchanged.
+From the Spotify playlist page, open **Share the tracklist** to reach `/host/events/{eventId}/tracklist-sharing`. The owner chooses who besides them can see the synced tracklist and the playlist link: only the owner, selected confirmed guests, or all confirmed guests. By default, only the owner sees these in Taal. This setting does not change playlist visibility on Spotify. Selected sharing excludes other confirmed guests. All-confirmed sharing includes guests confirmed later, such as waitlist promotions. Confirmed guests it is shared with see a **Tracklist** section with the playlist link on the event page. Listing previews and the event view are unchanged.
 
 `GET /api/host/events/{eventId}/tracklist-sharing` requires the event owner’s verified session. Success returns `200 { name, mode, confirmedGuests }`. `mode` is `private`, `selected`, or `confirmed`. Each confirmed guest is `{ participantId, label, selected }`, where `label` is the verified sign-in email or phone number.
 

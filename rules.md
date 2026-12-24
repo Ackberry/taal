@@ -75,6 +75,7 @@
 
 - Guest submissions appear in a list for the host to review. The host selects one or more tracks and clicks **Add** to approve them and send them to Spotify.
 - The host can select an existing Spotify playlist as the event’s default playlist. Tracks already on that playlist appear in Taal as part of the event tracklist. If the host selects no playlist, Taal creates a Spotify playlist named after the event when the host approves the first batch. Later approvals add tracks to the event’s linked playlist.
+- Public Spotify playlists are allowed, including playlists Taal creates on first approval. A public playlist can expose the event name and tracks outside Taal. Taal’s sharing settings control who can see the tracklist and playlist link inside Taal.
 - The host can edit the linked playlist in Spotify. Sync those edits back to Taal so the event tracklist reflects the linked playlist.
 - Once Spotify confirms a track was added, it leaves the host’s review list and appears in the event tracklist. Tracks that fail to sync stay in the review list for retry.
 - Show each track once in the relevant Taal list with its request count. Requests from distinct verified guest accounts increase the count for that track, including when the track is already on the linked playlist. A request for a track already on the playlist increases its count without adding another copy to Spotify.
