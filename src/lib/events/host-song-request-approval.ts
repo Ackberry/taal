@@ -21,10 +21,14 @@ import { EventPlaylistUnavailable } from "./host-event-playlist.ts";
 /** The most tracks one approval can select. Spotify adds at most 100 items per request. */
 export const approvalTrackLimit = 100;
 
-/** How long one approval may hold the creation reservation before another approval can take over. */
-export const playlistCreationReservationMs = 60_000;
+/**
+ * How long one approval may hold the creation reservation before another approval can take over. While it is
+ * held, an attempt makes at most five Spotify requests with 10-second timeouts, so 50 seconds plus the save.
+ * The rest is margin: a takeover during a running attempt could create a second playlist.
+ */
+export const playlistCreationReservationMs = 120_000;
 
-/** Unresolved attempts kept for recovery. Older ones are dropped. */
+/** Unresolved attempts kept for recovery. Older ones are dropped, so a retry can no longer find their playlists. */
 const unresolvedAttemptLimit = 5;
 
 /** A linked playlist exists, but its tracklist was never synced, so Taal can't tell which tracks are pending. */

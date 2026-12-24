@@ -206,7 +206,8 @@ test("concurrent approvals make one Spotify create call and share the playlist",
   await creating;
   await assert.rejects(approvals.approve(event.id, session, [secondId]), (error) => {
     assert.ok(error instanceof PlaylistCreationInProgress);
-    assert.ok(error.retryAfter >= 1 && error.retryAfter <= 60);
+    // The reservation must outlast five Spotify requests that each run into their 10-second timeout.
+    assert.ok(error.retryAfter > 60 && error.retryAfter <= 120);
     return true;
   });
   release();
