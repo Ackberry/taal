@@ -17,16 +17,19 @@ type LookupSource = "search" | "link";
 type SearchState =
   | { status: "idle" }
   | { status: "loading"; query: string; source: LookupSource }
-  | { status: "results"; query: string; source: LookupSource; tracks: SpotifyTrack[] }
+  // `linkTrackId` is the ID in a pasted link. Spotify can answer it with a copy under another ID.
+  | { status: "results"; query: string; source: LookupSource; tracks: SpotifyTrack[]; linkTrackId?: string }
   | { status: "failed"; query: string; message: string; canRetry: boolean };
 
-function lookupRequest(eventId: string, text: string): { source: LookupSource; path: string } | { error: string } {
+type LookupRequest = { source: LookupSource; path: string; linkTrackId?: string };
+
+function lookupRequest(eventId: string, text: string): LookupRequest | { error: string } {
   const base = `/api/events/${encodeURIComponent(eventId)}`;
   if (looksLikeTrackLink(text)) {
     // Check the link locally first; the server parses it again and never fetches it.
     const link = parseSpotifyTrackLink(text);
     if (link.status !== "track") return { error: trackLinkProblemMessages[link.status] };
-    return { source: "link", path: `${base}/track-link?${new URLSearchParams({ url: text })}` };
+    return { source: "link", path: `${base}/track-link?${new URLSearchParams({ url: text })}`, linkTrackId: link.id };
   }
   // The server collapses whitespace before checking the length, so do the same here.
   if (text.replace(/\s+/g, " ").length > maxQueryLength) {
@@ -73,7 +76,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
       setSearch({ status: "failed", query: trimmed, message: request.error, canRetry: false });
       return;
     }
-    const { source } = request;
+    const { source, linkTrackId } = request;
     const controller = new AbortController();
     latestRequest.current = controller;
     setSearch({ status: "loading", query: trimmed, source });
@@ -87,7 +90,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
         if (source === "link") {
           linkedTrack = body?.track ?? null;
           next = linkedTrack
-            ? { status: "results", query: trimmed, source, tracks: [linkedTrack] }
+            ? { status: "results", query: trimmed, source, tracks: [linkedTrack], linkTrackId }
             : { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true };
         } else {
           next = { status: "results", query: trimmed, source, tracks: Array.isArray(body?.tracks) ? body.tracks : [] };
@@ -207,7 +210,9 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
             <strong>Selected:</strong> {describeTrack(selected)}{" "}
             <a href={selected.url} target="_blank" rel="noopener noreferrer">Open in Spotify (new tab)</a>
           </p>
-          <SongRequestForm key={selected.id} eventId={eventId} track={selected} trackLabel={describeTrack(selected)}
+          {/* Request the pasted ID, so the server can link a relinked copy to the song the guest asked for. */}
+          <SongRequestForm key={selected.id} eventId={eventId} trackLabel={describeTrack(selected)}
+            trackId={search.status === "results" && search.linkTrackId ? search.linkTrackId : selected.id}
             name={requesterName} onNameChange={setRequesterName} />
         </>
       )}
