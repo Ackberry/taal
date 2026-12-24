@@ -89,6 +89,19 @@ These need real services or the pilot deployment and are verified by hand, never
 - Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
 - Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
 
+### Firebase pilot configuration
+
+Use the pilot project ID explicitly in each CLI command. Set `TAAL_APP_ORIGIN` to `https://taal.wtf` on the deployed server and `FIREBASE_STORAGE_BUCKET` to the default bucket name without `gs://`. Keep emulator variables unset on the deployment.
+
+On 2026-12-24, the following settings were verified in the pilot project for [#94](https://github.com/Ackberry/taal/issues/94).
+
+- Firebase Authentication lists `taal.wtf` as an authorized domain.
+- The default Firestore Native database and default Firebase Storage bucket are in `us-central1`. The bucket enforces public access prevention and uniform bucket-level access.
+- The active Firestore and Storage rules matched [firestore.rules](firestore.rules) and [storage.rules](storage.rules). Both deny all direct client reads and writes. Check the deployed server's credentials separately because server access depends on IAM.
+- Firestore reports the TTL policy on `authSessions.expiresAt` as `ACTIVE`. The [session verifier](src/lib/auth/session.ts) rejects expired sessions even while their records await deletion.
+
+Recheck session cleanup with `gcloud firestore fields ttls list --project="$PROJECT_ID" --database='(default)'`.
+
 ## Event image storage
 
 For local event image work, add `storage` to the emulator startup command and set `FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199` when starting Next.js. The app uses the demo project’s local bucket. Run `npm run test:event-images` for image validation and `npm run test:event-image-storage` against the Storage emulator for upload, retrieval, and deletion.
