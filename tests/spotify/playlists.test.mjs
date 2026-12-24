@@ -4,6 +4,7 @@ import {
   getOwnedSpotifyPlaylist,
   listOwnedSpotifyPlaylists,
   readOwnedSpotifyPlaylistTracks,
+  reconcileSpotifyApproval,
 } from "../../src/lib/spotify/playlists.ts";
 
 const access = { accountId: "stable-account", connectionId: "connection", accessToken: "token" };
@@ -135,6 +136,53 @@ test("playlist item reads collect every page, preserving track order and all art
 test("an empty playlist reads successfully", async () => {
   const send = withPlaylistItems(() => globalThis.Response.json({ items: [], next: null }));
   assert.deepEqual(await readOwnedSpotifyPlaylistTracks(access, "chosen", send), []);
+});
+
+test("partial approval keeps the whole playlist and retries only missing selections in order", async () => {
+  const added = track("added", "Added", ["Artist"]);
+  const existing = track("existing", "Existing", ["Artist"]);
+  const send = withPlaylistItems((offset) => globalThis.Response.json(offset === 0
+    ? { items: [existing], next: nextItemPage }
+    : { items: [added, added], next: null }));
+
+  const selected = ["second", "added", "first", "added", "second"];
+  assert.deepEqual(await reconcileSpotifyApproval(access, "chosen", selected, send), {
+    tracks: [
+      { id: "existing", name: "Existing", artists: ["Artist"] },
+      { id: "added", name: "Added", artists: ["Artist"] },
+    ],
+    confirmedTrackIds: ["added"],
+    remainingTrackIds: ["second", "first"],
+  });
+});
+
+test("a fresh read after a lost response skips every track Spotify accepted", async () => {
+  const items = [];
+  const send = withPlaylistItems(() => globalThis.Response.json({ items, next: null }));
+  const selected = ["first", "second"];
+  const before = await reconcileSpotifyApproval(access, "chosen", selected, send);
+  assert.deepEqual(before.remainingTrackIds, selected);
+
+  items.push(track("second", "Second", ["Artist"]), track("first", "First", ["Artist"]));
+  const after = await reconcileSpotifyApproval(access, "chosen", selected, send);
+  assert.deepEqual(after.confirmedTrackIds, selected);
+  assert.deepEqual(after.remainingTrackIds, []);
+});
+
+test("reconciliation refuses to infer missing tracks from a failed or changing playlist read", async () => {
+  const failed = withPlaylistItems((offset) => offset === 0
+    ? globalThis.Response.json({ items: [track("first", "First", ["Artist"])], next: nextItemPage })
+    : new globalThis.Response(null, { status: 503 }));
+  let snapshot = 0;
+  const changed = withPlaylistItems(
+    () => globalThis.Response.json({ items: [], next: null }),
+    () => String(++snapshot),
+  );
+  for (const send of [failed, changed]) {
+    await assert.rejects(reconcileSpotifyApproval(access, "chosen", ["first", "second"], send), {
+      code: "spotify_unavailable",
+    });
+  }
 });
 
 test("playlist item reads reject the entire read when a later page fails or is malformed", async () => {
