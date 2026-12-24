@@ -48,14 +48,13 @@ test("a track link resolves to the shared track shape with the link built from t
   assert.deepEqual(calls, { token: 1, track: 1 });
 });
 
-test("unknown, unplayable, mismatched, and non-track results are unavailable", async () => {
+test("unknown, unplayable, and non-track results are unavailable", async () => {
   for (const lookup of [
     () => globalThis.Response.json({ error: { status: 404 } }, { status: 404 }),
     () => globalThis.Response.json({ error: { status: 400 } }, { status: 400 }),
     () => globalThis.Response.json(catalogTrack({ is_playable: false })),
     () => globalThis.Response.json(catalogTrack({ type: "episode" })),
     () => globalThis.Response.json(catalogTrack({ is_local: true })),
-    () => globalThis.Response.json(catalogTrack({ id: "0000000000000000000000" })),
     () => globalThis.Response.json(null),
   ]) {
     const { send } = spotify(lookup);
@@ -100,19 +99,56 @@ test("Spotify failures throw, and a rejected token is retried once", async () =>
   assert.deepEqual(alwaysRejected.calls, { token: 2, track: 2 });
 });
 
-test("a relinked track is accepted only when Spotify links it from the requested ID", async () => {
+test("a relinked playable copy is accepted with or without linked_from", async () => {
   const relinkedId = "1111111111111111111111";
-  const relinked = spotify(() => globalThis.Response.json(catalogTrack({ id: relinkedId, linked_from: { id } })));
-  assert.equal((await getSpotifyTrack(credentials, id, new SpotifyAppTokens(relinked.send), relinked.send))?.id, relinkedId);
+  // Spotify's February 2026 changes list linked_from as removed, so a copy may arrive without it.
+  for (const extra of [{}, { linked_from: { id } }, { linked_from: null }, { linked_from: {} }, { is_playable: true }]) {
+    const relinked = spotify(() => globalThis.Response.json(catalogTrack({ id: relinkedId, ...extra })));
+    const track = await getSpotifyTrack(credentials, id, new SpotifyAppTokens(relinked.send), relinked.send);
+    assert.equal(track?.id, relinkedId, JSON.stringify(extra));
+    assert.equal(track.url, `https://open.spotify.com/track/${relinkedId}`);
+  }
 
-  for (const linkedFrom of [{ id: "2222222222222222222222" }, null, "4uLU6hMCjMI75M1A2tKUQC", {}]) {
+  // A link that names another requested ID contradicts this lookup, so the copy is refused.
+  for (const linkedFrom of [{ id: "2222222222222222222222" }, { id: id.toLowerCase() }]) {
     const other = spotify(() => globalThis.Response.json(catalogTrack({ id: relinkedId, linked_from: linkedFrom })));
     assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(other.send), other.send), null,
       JSON.stringify(linkedFrom));
   }
+
+  // Relinking never rescues an unplayable, non-track, local, or malformed answer.
+  for (const extra of [{ is_playable: false }, { type: "episode" }, { is_local: true }, { id: "short" }, { name: 7 }]) {
+    const refused = spotify(() => globalThis.Response.json(catalogTrack({ id: relinkedId, ...extra })));
+    assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(refused.send), refused.send), null,
+      JSON.stringify(extra));
+  }
   // A playable flag of true or missing keeps the track.
   const playable = spotify(() => globalThis.Response.json(catalogTrack({ is_playable: true })));
   assert.equal((await getSpotifyTrack(credentials, id, new SpotifyAppTokens(playable.send), playable.send))?.id, id);
+});
+
+test("rate limits and server errors throw after one lookup, even with a playable copy in the body", async () => {
+  const copy = catalogTrack({ id: "1111111111111111111111" });
+  for (const status of [403, 429, 500, 502, 503, 504]) {
+    const { send, calls } = spotify(() => globalThis.Response.json(copy, { status, headers: { "retry-after": "1" } }));
+    await assert.rejects(getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send), SpotifyCatalogError, String(status));
+    assert.deepEqual(calls, { token: 1, track: 1 }, String(status));
+  }
+  const missing = spotify(() => globalThis.Response.json(copy, { status: 404 }));
+  assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(missing.send), missing.send), null);
+});
+
+test("malformed answers never become a track", async () => {
+  const relinkedId = "1111111111111111111111";
+  for (const body of [{}, [], "track", 7, true, [catalogTrack({ id: relinkedId })], { track: catalogTrack({ id: relinkedId }) },
+    ...[{ id: null }, { id: `${relinkedId}1` }, { name: " " }, { artists: null }, { artists: [null] }, { type: undefined }]
+      .map((extra) => catalogTrack({ id: relinkedId, ...extra }))]) {
+    const { send } = spotify(() => globalThis.Response.json(body));
+    assert.equal(await getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send), null, JSON.stringify(body));
+  }
+  const cutOff = JSON.stringify(catalogTrack({ id: relinkedId })).slice(0, -5);
+  const { send } = spotify(() => new globalThis.Response(cutOff, { status: 200 }));
+  await assert.rejects(getSpotifyTrack(credentials, id, new SpotifyAppTokens(send), send), SpotifyCatalogError);
 });
 
 test("track lookups send only the app token to the Spotify API and never leak it in errors", async () => {

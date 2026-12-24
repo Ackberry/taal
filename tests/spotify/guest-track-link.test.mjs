@@ -98,7 +98,8 @@ test("unavailable tracks produce no track, but still use the guest's budget", as
     () => globalThis.Response.json({ error: { status: 404 } }, { status: 404 }),
     () => globalThis.Response.json({ error: { status: 400 } }, { status: 400 }),
     () => globalThis.Response.json({ ...catalogTrack, is_playable: false }),
-    () => globalThis.Response.json({ ...catalogTrack, id: "0000000000000000000000" }),
+    // A copy whose linked_from names another track contradicts the lookup.
+    () => globalThis.Response.json({ ...catalogTrack, id: "0000000000000000000000", linked_from: { id: "2222222222222222222222" } }),
   ]) {
     const { links } = spotify(lookup);
     assert.deepEqual(await links.resolve(event.id, uid, trackId), { status: "track_unavailable" });
