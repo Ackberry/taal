@@ -3,7 +3,6 @@ import "server-only";
 import { getFirestore, type Firestore, type QueryDocumentSnapshot, type Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
-import type { SpotifyPlaylistTrack } from "../spotify/playlists.ts";
 import { isSpotifyTrackId, type SpotifyTrack } from "../spotify/track.ts";
 import { isEventId, type EventRecord } from "./event-record.ts";
 import { readTracklistParts } from "./event-tracklist.ts";
@@ -25,18 +24,17 @@ export type HostSongRequestList = {
 
 export type HostSongSubmission = Omit<HostSongRequest, "track">;
 
-export type HostSongRequestGroup = {
-  track: SpotifyPlaylistTrack;
+export type SongRequestReviewTrack = {
+  track: Pick<SpotifyTrack, "id" | "name" | "artists">;
+  requestCount: number;
   submissions: HostSongSubmission[];
 };
 
-type HostSongRequestReview = {
-  pending: HostSongRequestGroup[];
-  linked: HostSongRequestGroup[];
-  availability: SongRequestAvailability;
-};
+export type HostSongRequestReview =
+  | { status: "ready"; eventName: string; tracks: SongRequestReviewTrack[]; linked: SongRequestReviewTrack[] }
+  | { status: "tracklist_sync_required"; eventName: string };
 
-/** The most individual requests returned by the owner list API. */
+/** The most requests returned by the flat list and the batch size for review reads. */
 export const hostSongRequestLimit = 500;
 
 export type RemoveSongRequestResult = "removed" | "event_unavailable" | "request_changed" | "invalid_input";
@@ -84,6 +82,7 @@ export class HostSongRequests {
     }, { readOnly: true });
   }
 
+  /** Reads the owner's review queue from the same snapshot as the synced playlist. */
   async review(eventId: string, uid: string): Promise<HostSongRequestReview | null> {
     if (!isEventId(eventId)) return null;
 
@@ -92,30 +91,39 @@ export class HostSongRequests {
       const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
       if (event?.ownerUid !== uid) return null;
 
-      const tracks = await readTracklistParts(transaction, eventRef, event.spotifyTracklist);
-      // The flat API is capped. Read every submission here so the grouped counts are exact.
-      const requests = await transaction.get(eventRef.collection("songRequests").orderBy("createdAt"));
-      const linked = new Map<string, HostSongRequestGroup>();
-      for (const track of tracks ?? []) {
-        if (!linked.has(track.id)) linked.set(track.id, { track, submissions: [] });
+      const eventName = event.name;
+      if (event.spotifyPlaylist && !event.spotifyTracklist) {
+        return { status: "tracklist_sync_required", eventName };
       }
-
-      const pending = new Map<string, HostSongRequestGroup>();
-      for (const doc of requests.docs) {
-        const { track, ...submission } = toHostSongRequest(doc);
-        let group = linked.get(track.id) ?? pending.get(track.id);
-        if (!group) {
-          const { id, name, artists } = track;
-          group = { track: { id, name, artists }, submissions: [] };
-          pending.set(id, group);
+      const tracklist = event.spotifyPlaylist
+        ? await readTracklistParts(transaction, eventRef, event.spotifyTracklist)
+        : null;
+      const linked = new Map<string, SongRequestReviewTrack>();
+      for (const { id, name, artists } of tracklist ?? []) {
+        if (!linked.has(id)) linked.set(id, { track: { id, name, artists }, requestCount: 0, submissions: [] });
+      }
+      const pending = new Map<string, SongRequestReviewTrack>();
+      const query = eventRef.collection("songRequests").orderBy("createdAt").limit(hostSongRequestLimit);
+      let page = await transaction.get(query);
+      for (;;) {
+        for (const doc of page.docs) {
+          const id = doc.get("trackId") as SongRequestRecord["trackId"];
+          const { track: { name, artists }, ...submission } = toHostSongRequest(doc);
+          let row = linked.get(id) ?? pending.get(id);
+          if (!row) {
+            row = { track: { id, name, artists }, requestCount: 0, submissions: [] };
+            pending.set(id, row);
+          }
+          row.submissions.push(submission);
+          // Each stored request represents one verified account for this event and track.
+          row.requestCount++;
         }
-        group.submissions.push(submission);
+        const last = page.docs.at(-1);
+        if (page.size < hostSongRequestLimit || !last) break;
+        // Use the document cursor so equal submission times do not skip requests.
+        page = await transaction.get(query.startAfter(last));
       }
-      return {
-        pending: [...pending.values()],
-        linked: [...linked.values()],
-        availability: songRequestAvailability(event, Date.now()),
-      };
+      return { status: "ready", eventName, tracks: [...pending.values()], linked: [...linked.values()] };
     }, { readOnly: true });
   }
 

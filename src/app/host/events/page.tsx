@@ -95,6 +95,10 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
                   <Link href={`/host/events/${eventId}/blocks`} aria-label={`Manage blocked accounts for ${name}`}>
                     Manage blocked accounts
                   </Link>
+                  <Link href={`/host/events/${eventId}/song-requests/review`}
+                    aria-label={`Review song requests for ${name}`} prefetch={false}>
+                    Review song requests
+                  </Link>
                   <Link href={`/host/events/${eventId}/media`} aria-label={`Manage images for ${name}`}>
                     Manage images
                   </Link>
