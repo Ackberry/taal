@@ -15,10 +15,24 @@ export type EventRecord = {
   spotifyPlaylist?: { id: string; name: string; accountId: string };
   spotifyPlaylistLinkId?: string;
   spotifyTracklist?: { revision: string; partCount: number };
+  /** Reserves Spotify playlist creation for one approval at a time (#83). See `HostSongRequestApproval`. */
+  spotifyPlaylistCreation?: SpotifyPlaylistCreation;
   /** Set when the host closes song requests (#78). Absent or null means requests are open. */
   songRequestsClosedAt?: Timestamp | null;
   /** The owner's scheduled closing time (#79). Requests close at this time unless it is cleared first. */
   songRequestsCloseAt?: Timestamp | null;
+};
+
+export type SpotifyPlaylistCreation = {
+  /** The attempt that holds the reservation, or that held it last. */
+  attemptId: string;
+  /** The Spotify account the attempt creates in. Unresolved attempts only apply to this account. */
+  accountId: string;
+  /** True while an approval holds the reservation and may be calling Spotify. */
+  active: boolean;
+  expiresAt: Timestamp;
+  /** Earlier attempts that may have created a playlist Taal never saved. Each has a description marker. */
+  unresolvedAttemptIds: string[];
 };
 
 export function selectPrivateEventDetails(event: EventRecord): PrivateEventDetails {
