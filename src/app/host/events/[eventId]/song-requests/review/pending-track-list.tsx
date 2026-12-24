@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type RefObject } from "react";
+import { useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
 import type { SongRequestReviewTrack, HostSongSubmission } from "@/lib/events/host-song-requests";
 import { spotifyTrackUrl } from "@/lib/spotify/track";
+import ApproveSelected from "./approve-selected";
 
 const failureMessage = "Couldn’t remove the song request. Try again.";
 
@@ -14,7 +15,7 @@ type Removal = {
 };
 
 function RequestTrackList({
-  id, title, emptyMessage, tracks, headingRef, removal, selection,
+  id, title, emptyMessage, tracks, headingRef, removal, selection, children,
 }: {
   id: string;
   title: string;
@@ -23,6 +24,7 @@ function RequestTrackList({
   headingRef: RefObject<HTMLHeadingElement | null>;
   removal: Removal;
   selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void };
+  children?: ReactNode;
 }) {
   return (
     <section className="stack invite-panel" aria-labelledby={id}>
@@ -83,6 +85,7 @@ function RequestTrackList({
           ))}
         </ul>
       )}
+      {tracks.length > 0 && children}
     </section>
   );
 }
@@ -147,7 +150,12 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
         tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
-      />
+      >
+        <ApproveSelected
+          eventId={eventId} disabled={busy}
+          trackIds={pending.filter(({ track }) => selected.has(track.id)).map(({ track }) => track.id)}
+        />
+      </RequestTrackList>
       <RequestTrackList
         id="linked-tracks" title="Linked tracklist" emptyMessage="No synced tracks."
         tracks={linked} headingRef={linkedHeading}

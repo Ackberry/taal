@@ -49,11 +49,14 @@ export class SpotifyAuthorizationError extends Error {
 }
 
 export class SpotifyPlaylistError extends Error {
-  readonly code: "spotify_reconnect_required" | "playlist_unavailable" | "spotify_unavailable";
+  readonly code: "spotify_reconnect_required" | "playlist_unavailable" | "spotify_unavailable" | "spotify_rate_limited";
+  /** Seconds Spotify asked callers to wait, from `Retry-After`. Set only for `spotify_rate_limited`. */
+  readonly retryAfter?: number;
 
-  constructor(code: SpotifyPlaylistError["code"]) {
+  constructor(code: SpotifyPlaylistError["code"], retryAfter?: number) {
     super(code);
     this.code = code;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
   }
 }
 

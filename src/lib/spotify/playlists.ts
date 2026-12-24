@@ -181,3 +181,87 @@ export async function readOwnedSpotifyPlaylistTracks(
   }
   return [...tracks.values()];
 }
+
+/**
+ * Spotify may have created the playlist, but Taal could not confirm it: the request timed out, the connection
+ * failed, Spotify answered with a server error, or the success response was unreadable.
+ */
+export class SpotifyPlaylistCreationUncertain extends SpotifyPlaylistError {
+  constructor() {
+    super("spotify_unavailable");
+  }
+}
+
+const maxRetryAfterSeconds = 3_600;
+
+function readRetryAfter(response: Response): number {
+  const value = response.headers.get("retry-after");
+  const seconds = value && /^\d+$/.test(value) ? Number(value) : 1;
+  return Math.min(Math.max(seconds, 1), maxRetryAfterSeconds);
+}
+
+/**
+ * Requests private visibility, but Spotify can return a public playlist on subsequent reads.
+ * Spotify offers no idempotency key for this endpoint. After `SpotifyPlaylistCreationUncertain`,
+ * check the description marker before creating another playlist, regardless of visibility.
+ */
+export async function createOwnedSpotifyPlaylist(
+  access: SpotifyPlaylistAccess,
+  { name, description }: { name: string; description: string },
+  send: typeof fetch = fetch,
+): Promise<PlaylistSummary> {
+  const userId = await getCurrentSpotifyUserId(access, send);
+  let response: Response;
+  try {
+    response = await send(new URL("/v1/me/playlists", apiOrigin), {
+      method: "POST",
+      headers: { authorization: `Bearer ${access.accessToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, description, public: false }),
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new SpotifyPlaylistCreationUncertain();
+  }
+  // Spotify rejected these requests before creating anything.
+  if (response.status === 401 || response.status === 403) throw new SpotifyPlaylistError("spotify_reconnect_required");
+  if (response.status === 429) throw new SpotifyPlaylistError("spotify_rate_limited", readRetryAfter(response));
+  if (response.status >= 500) throw new SpotifyPlaylistCreationUncertain();
+  if (!response.ok) throw new SpotifyPlaylistError("spotify_unavailable");
+
+  const playlist = summarizeOwnedPlaylist(await response.json().catch(() => null), userId);
+  if (!playlist) throw new SpotifyPlaylistCreationUncertain();
+  return playlist;
+}
+
+/**
+ * Looks through the first `maxPages` pages of the account's playlists for one it owns whose description
+ * contains one of `markers`. Spotify documents `description` as possibly `null`, so a miss is not proof that
+ * no such playlist exists.
+ */
+export async function findOwnedSpotifyPlaylistByMarker(
+  access: SpotifyPlaylistAccess,
+  markers: string[],
+  send: typeof fetch = fetch,
+  maxPages = 2,
+): Promise<PlaylistSummary | null> {
+  if (!markers.length) return null;
+  const userId = await getCurrentSpotifyUserId(access, send);
+  const url = new URL(playlistListPath, apiOrigin);
+  let offset: number | null = 0;
+  for (let page = 0; page < maxPages && offset !== null; page++) {
+    url.search = new URLSearchParams({ limit: "50", offset: String(offset) }).toString();
+    const result = await readSpotifyResource(url, access.accessToken, send);
+    if (!Array.isArray(result?.items)) throw new SpotifyPlaylistError("spotify_unavailable");
+    for (const item of result.items) {
+      const description = (item as { description?: unknown } | null)?.description;
+      const playlist = summarizeOwnedPlaylist(item, userId);
+      if (playlist && typeof description === "string" && markers.some((marker) => description.includes(marker))) {
+        return playlist;
+      }
+    }
+    offset = readNextOffset(result.next, offset, playlistListPath);
+  }
+  return null;
+}
