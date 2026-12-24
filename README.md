@@ -89,6 +89,31 @@ These need real services or the pilot deployment and are verified by hand, never
 - Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
 - Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
 
+### Firebase pilot configuration
+
+Use the pilot project ID explicitly in each CLI command. Set `TAAL_APP_ORIGIN` to `https://taal.wtf` on the deployed server and `FIREBASE_STORAGE_BUCKET` to the default bucket name without `gs://`. Keep emulator variables unset on the deployment.
+
+On 2026-12-24, the following settings were verified in the pilot project for [#94](https://github.com/Ackberry/taal/issues/94).
+
+- Firebase Authentication lists `taal.wtf` as an authorized domain.
+- The default Firestore Native database and default Firebase Storage bucket are in `us-central1`. The bucket enforces public access prevention and uniform bucket-level access.
+- The active Firestore and Storage rules matched [firestore.rules](firestore.rules) and [storage.rules](storage.rules). Both deny all direct client reads and writes. Check the deployed server's credentials separately because server access depends on IAM.
+- Firestore reports the TTL policy on `authSessions.expiresAt` as `ACTIVE`. The [session verifier](src/lib/auth/session.ts) rejects expired sessions even while their records await deletion.
+
+Recheck session cleanup with `gcloud firestore fields ttls list --project="$PROJECT_ID" --database='(default)'`.
+
+#### Verify pilot access
+
+Use fresh random IDs and synthetic data only. Keep the event unlisted and skip invitations and notifications.
+
+1. With the deployed server identity, create an event at `events/{eventId}` and a private WebP at `events/{eventId}/{imageId}.webp`. Require both paths to be unused. Read back the fields and image bytes and compare them with the originals.
+2. Against those same paths, try a Firestore read and update and a Firebase Storage download and upload. Use the Firebase client endpoints first without credentials and then with a disposable signed-in user's Firebase ID token. Expect permission denied for every operation. A missing resource or invalid token does not demonstrate rule enforcement.
+3. Read both resources again as the server to confirm they are unchanged. Even if a check fails, delete the synthetic resources and temporary user and verify cleanup.
+
+On 2026-12-24, the pilot Firebase Admin service account created and read back the event and WebP using short-lived credentials. All eight direct client requests returned HTTP 403, four anonymous and four with a verified synthetic user's ID token. The event fields and image bytes still matched the originals. After cleanup, both resources returned 404, the test account lookup failed, and the temporary impersonation grant was removed.
+
+The Railway service was not deployed during this check. After deployment under [#95](https://github.com/Ackberry/taal/issues/95), repeat the check from Railway to verify its runtime credentials and bucket configuration.
+
 ## Event image storage
 
 For local event image work, add `storage` to the emulator startup command and set `FIREBASE_STORAGE_EMULATOR_HOST=127.0.0.1:9199` when starting Next.js. The app uses the demo project’s local bucket. Run `npm run test:event-images` for image validation and `npm run test:event-image-storage` against the Storage emulator for upload, retrieval, and deletion.
