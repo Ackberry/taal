@@ -525,6 +525,71 @@ test("only the owner can remove one submission without changing the linked playl
   assert.deepEqual((await event.get()).get("spotifyTracklist"), linked.spotifyTracklist);
 });
 
+test("the host review groups requests and keeps a linked track with zero requests", async (t) => {
+  const [host, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid, { spotifyTracklist: { revision: randomUUID(), partCount: 1 } });
+  const linked = { id: otherTrackId, name: "Linked song", artists: ["Artist"] };
+  await Promise.all([
+    addMember(event, guest.uid),
+    addMember(event, other.uid),
+    event.collection("tracklistParts").doc("0").create({ data: gzipSync(JSON.stringify([linked, linked])) }),
+  ]);
+  const { requests } = spotify();
+  for (const [account, id, name] of [[guest, trackId, "Sam"], [other, trackId, "Alex"], [guest, otherTrackId, "Jo"]]) {
+    assert.equal((await requests.submit(event.id, account.uid, input({ trackId: id, name }))).status, "created");
+  }
+
+  const getPage = (account) => fetch(`${appOrigin}/host/events/${event.id}/song-requests`, {
+    headers: { cookie: account.cookie },
+  });
+  const getSections = async () => {
+    const response = await getPage(host);
+    assert.equal(response.status, 200);
+    const page = await response.text();
+    const section = (id) => {
+      const html = page.match(new RegExp(`<section[^>]+aria-labelledby="${id}"[^>]*>([\\s\\S]*?)</section>`))?.[1];
+      assert.ok(html, id);
+      return html;
+    };
+    return { pending: section("pending-requests"), linked: section("linked-tracks") };
+  };
+  const ownerRequests = (await new HostSongRequests(db).list(event.id, host.uid)).requests;
+  const remove = async (name) => {
+    const { id, version } = ownerRequests.find((request) => request.name === name);
+    const response = await fetch(`${appOrigin}/api/host/events/${event.id}/song-requests/${id}?version=${version}`, {
+      method: "DELETE", headers: { cookie: host.cookie, origin: appOrigin },
+    });
+    assert.equal(response.status, 204, await response.text());
+  };
+
+  const before = await getSections();
+  assert.match(before.pending, />2 requests</);
+  assert.match(before.pending, /aria-label="Remove request from Sam for Song 4uLU"/);
+  assert.match(before.pending, /aria-label="Remove request from Alex for Song 4uLU"/);
+  assert.doesNotMatch(before.pending, /Linked song/);
+  assert.match(before.linked, />1 request</);
+  assert.match(before.linked, /aria-label="Remove request from Jo for Linked song"/);
+  assert.equal(before.linked.split(`href="https://open.spotify.com/track/${otherTrackId}"`).length - 1, 1);
+
+  await remove("Sam");
+  const afterOne = await getSections();
+  assert.match(afterOne.pending, />1 request</);
+  assert.match(afterOne.pending, /aria-label="Remove request from Alex for Song 4uLU"/);
+  assert.doesNotMatch(afterOne.pending, /Sam/);
+
+  await remove("Alex");
+  await remove("Jo");
+  const afterLast = await getSections();
+  assert.match(afterLast.pending, /No pending song requests/);
+  assert.doesNotMatch(afterLast.pending, /Song 4uLU/);
+  assert.match(afterLast.linked, /Linked song/);
+  assert.match(afterLast.linked, />0 requests</);
+  assert.doesNotMatch(afterLast.linked, /Remove request/);
+  const refused = await getPage(guest);
+  assert.equal(refused.status, 404);
+  assert.doesNotMatch(await refused.text(), /Linked song/);
+});
+
 // Screened names are built from the list so these tests never spell a term out.
 const screenedName = screenedTerms[0].term;
 const disguisedNames = [
