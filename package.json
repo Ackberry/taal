@@ -21,6 +21,7 @@
     "test:host-profile": "node --test tests/events/host-profile.test.mjs",
     "test:profile-announcements": "node --test tests/events/profile-announcements.test.mjs",
     "test:event-announcements": "node --test tests/events/event-announcements.test.mjs",
+    "test:announcement-emails": "node --conditions=react-server --test tests/events/announcement-emails.test.mjs",
     "test:event-details": "node --test tests/events/host-event-details.test.mjs",
     "test:event-schedule": "node --test tests/events/host-event-schedule.test.mjs",
     "test:event-capacity": "node --test tests/events/host-event-capacity.test.mjs",

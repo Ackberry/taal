@@ -148,6 +148,9 @@ jobs:
       - name: Event announcements
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:event-announcements
+      - name: Announcement emails
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:announcement-emails
       - name: Event details
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:event-details
