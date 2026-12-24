@@ -150,13 +150,14 @@ export class HostSongRequestApproval {
     if ("linked" in reserved) return { playlist: reserved.linked, created: false };
 
     let playlist: PlaylistSummary;
+    let recovered: PlaylistSummary | null;
     try {
       const markers = reserved.unresolvedAttemptIds.map(playlistAttemptMarker);
-      playlist = await findOwnedSpotifyPlaylistByMarker(access, markers, this.send) ??
-        await createOwnedSpotifyPlaylist(access, {
-          name: reserved.eventName,
-          description: `Song requests from Taal. ${playlistAttemptMarker(attemptId)}`,
-        }, this.send);
+      recovered = await findOwnedSpotifyPlaylistByMarker(access, markers, this.send);
+      playlist = recovered ?? await createOwnedSpotifyPlaylist(access, {
+        name: reserved.eventName,
+        description: `Song requests from Taal. ${playlistAttemptMarker(attemptId)}`,
+      }, this.send);
     } catch (error) {
       await this.release(ref, attemptId, error instanceof SpotifyPlaylistCreationUncertain);
       throw error;
@@ -165,8 +166,9 @@ export class HostSongRequestApproval {
     try {
       return await this.saveCreated(ref, session, access, attemptId, playlist);
     } catch (error) {
-      // The playlist exists in Spotify. Keep its attempt so a retry in the same account links it.
-      await this.release(ref, attemptId, true);
+      // The playlist exists in Spotify. Keep the attempt that created it so a retry in the same account links it.
+      // A recovered playlist carries an earlier marker, which is already kept.
+      await this.release(ref, attemptId, !recovered);
       throw error;
     }
   }

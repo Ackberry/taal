@@ -350,6 +350,37 @@ test("a retry after an ambiguous failure links the playlist Spotify did create",
   assert.equal((await event.get()).get("spotifyPlaylistCreation"), undefined);
 });
 
+test("failed saves of a recovered playlist keep the marker that finds it", async (t) => {
+  const { event, session, connection } = await fixture(t);
+  const { state, send } = spotify({
+    onCreate: (playlist, current) => {
+      current.playlists.push(playlist);
+      return new globalThis.Response("{}", { status: 502 });
+    },
+  });
+  let reconnect = true;
+  const approvals = new HostSongRequestApproval(config, db, async (url, options) => {
+    // The owner reconnects the same account during the lookup, so saving the recovered playlist fails.
+    if (reconnect && url.pathname === "/v1/me/playlists" && !options.method) {
+      await connection.update({ connectionId: randomUUID() });
+    }
+    return send(url, options);
+  });
+
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), errorCode("spotify_unavailable"));
+  const unresolved = (await event.get()).get("spotifyPlaylistCreation").unresolvedAttemptIds;
+  // More failures than the number of attempts Taal remembers.
+  for (let retry = 0; retry < 6; retry++) {
+    await assert.rejects(approvals.approve(event.id, session, [firstId]), errorCode("spotify_unavailable"));
+  }
+  assert.deepEqual((await event.get()).get("spotifyPlaylistCreation").unresolvedAttemptIds, unresolved);
+
+  reconnect = false;
+  assert.deepEqual(await approvals.approve(event.id, session, [firstId]),
+    { playlist: { id: "created1", name: eventName }, created: true });
+  assert.equal(state.creates.length, 1, "no duplicate playlist");
+});
+
 test("Spotify must be connected to the same account for the whole approval", async (t) => {
   const { event, session, connection } = await fixture(t);
   await connection.delete();
