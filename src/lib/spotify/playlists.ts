@@ -201,9 +201,9 @@ function readRetryAfter(response: Response): number {
 }
 
 /**
- * Creates a private playlist in the connected account with `POST /v1/me/playlists`. Spotify documents no
- * idempotency key for this endpoint, so a caller that sees `SpotifyPlaylistCreationUncertain` should look for
- * the `description` marker before creating again.
+ * Requests private visibility, but Spotify can return a public playlist on subsequent reads.
+ * Spotify offers no idempotency key for this endpoint. After `SpotifyPlaylistCreationUncertain`,
+ * check the description marker before creating another playlist, regardless of visibility.
  */
 export async function createOwnedSpotifyPlaylist(
   access: SpotifyPlaylistAccess,

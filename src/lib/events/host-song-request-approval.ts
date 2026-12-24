@@ -75,7 +75,7 @@ function retryAfterSeconds(creation: SpotifyPlaylistCreation) {
  * The owner's approval of selected pending song requests.
  *
  * For now an approval only makes sure the event has a linked Spotify playlist: when none is linked, it creates
- * a private playlist named after the event in the owner's connected account and links it with an empty synced
+ * a playlist named after the event in the owner's connected account and links it with an empty synced
  * tracklist. It does not add tracks to Spotify or change the requests, which stay pending (#84 adds them).
  *
  * Spotify calls can't run inside Firestore transactions, so creation uses a reservation on the event:

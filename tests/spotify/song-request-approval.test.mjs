@@ -152,7 +152,9 @@ test("submitting a request and viewing the queue create no playlist", async (t) 
   assert.equal((await review.json()).tracks.length, 3);
   const page = await fetch(`${appOrigin}/host/events/${event.id}/song-requests/review`, { headers: { cookie: owner.cookie } });
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Add selected/);
+  const html = await page.text();
+  assert.match(html, /Add selected/);
+  assert.match(html, /playlist may be public on Spotify/);
   assert.ok((await new HostSongRequests(db).review(event.id, session.uid)).tracks.length === 3);
 
   assert.ok(urls.every((url) => !url.endsWith("/v1/me/playlists")), urls.join(", "));
@@ -161,7 +163,7 @@ test("submitting a request and viewing the queue create no playlist", async (t) 
   assert.equal(saved.spotifyPlaylistCreation, undefined);
 });
 
-test("the first approval creates a private playlist named after the event and links it with an empty tracklist", async (t) => {
+test("the first approval requests private visibility and links the event playlist with an empty tracklist", async (t) => {
   const { event, session } = await fixture(t);
   const { state, approvals } = spotify();
 
@@ -191,6 +193,19 @@ test("the first approval creates a private playlist named after the event and li
     { playlist: { id: "created1", name: eventName }, created: false });
   assert.equal(state.calls, calls);
   assert.equal(state.creates.length, 1);
+});
+
+test("approval accepts a public playlist and reuses it on retry", async (t) => {
+  const { event, session } = await fixture(t);
+  const { state, approvals } = spotify({
+    onCreate: (playlist) => { playlist.public = true; },
+  });
+  const first = await approvals.approve(event.id, session, [firstId]);
+  assert.equal(first.created, true);
+  const retry = await approvals.approve(event.id, session, [firstId]);
+  assert.deepEqual(retry, { playlist: first.playlist, created: false });
+  assert.equal(state.creates.length, 1);
+  await expectPending(event, session.uid);
 });
 
 // Without the reservation, the second approval would wait on the held create call, so fail instead of hanging.
@@ -332,8 +347,8 @@ test("a retry after an ambiguous failure links the playlist Spotify did create",
   const { state, approvals } = spotify({
     onCreate: (playlist, current) => {
       if (!fail) return undefined;
-      // Spotify created the playlist, but the response was lost.
-      current.playlists.push(playlist);
+      // Spotify can list a playlist as public even when creation requested private visibility.
+      current.playlists.push({ ...playlist, public: true });
       return new globalThis.Response("{}", { status: 502 });
     },
   });

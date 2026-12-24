@@ -37,7 +37,7 @@ export default function ApproveSelected({ eventId, trackIds, disabled }: {
       // Adding songs to Spotify comes later (#84). Say plainly that nothing was added yet.
       const name = result.playlist.name;
       setStatus(result.created
-        ? `Created the private Spotify playlist “${name}”. The selected songs weren’t added yet and are still pending.`
+        ? `Created the Spotify playlist “${name}”. The selected songs weren’t added yet and are still pending.`
         : `This event uses the Spotify playlist “${name}”. The selected songs weren’t added yet and are still pending.`);
     } catch {
       setIssue(approvalFailure);
@@ -49,8 +49,8 @@ export default function ApproveSelected({ eventId, trackIds, disabled }: {
   return (
     <form className="stack" aria-label="Add selected songs" onSubmit={approve}>
       <p className="invite-meta">
-        Add creates a private Spotify playlist named after the event if none is linked. Taal doesn’t send songs to
-        Spotify yet, so selected songs stay pending.
+        If no playlist is linked, Taal creates one named after the event. The playlist may be public on Spotify,
+        revealing the event name. Selected songs stay pending because Taal doesn’t add them to Spotify yet.
       </p>
       {issue && (
         <p className="error" role="alert">
