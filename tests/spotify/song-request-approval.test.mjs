@@ -152,6 +152,7 @@ test("submitting a request and viewing the queue create no playlist", async (t) 
   assert.equal((await review.json()).tracks.length, 3);
   const page = await fetch(`${appOrigin}/host/events/${event.id}/song-requests/review`, { headers: { cookie: owner.cookie } });
   assert.equal(page.status, 200);
+  assert.match(await page.text(), /Add selected/);
   assert.ok((await new HostSongRequests(db).review(event.id, session.uid)).tracks.length === 3);
 
   assert.ok(urls.every((url) => !url.endsWith("/v1/me/playlists")), urls.join(", "));

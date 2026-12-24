@@ -27,7 +27,7 @@ export default async function SongRequestReviewPage({ params }: PageProps<"/host
       ) : review.tracks.length === 0 ? (
         <p>No pending song requests.</p>
       ) : (
-        <PendingTrackList key={eventId} tracks={review.tracks} />
+        <PendingTrackList key={eventId} eventId={eventId} tracks={review.tracks} />
       )}
     </main>
   );

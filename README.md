@@ -246,7 +246,7 @@ Run `npm run test:song-request-input` to check name validation, screening, input
 
 ### Approving song requests
 
-When the owner approves pending tracks and the event has no linked playlist, Taal creates a private Spotify playlist named after the event in the owner's connected account and links it. Taal doesn't send songs to Spotify yet, and every request stays pending in the review list.
+On `/host/events/{eventId}/song-requests/review`, the owner selects pending tracks and chooses **Add selected**. When the event has no linked playlist, Taal creates a private Spotify playlist named after the event in the owner's connected account and links it. Taal doesn't send songs to Spotify yet. Every request stays pending in the review list, and the page says so after each approval.
 
 `POST /api/host/events/{eventId}/song-requests/approve` requires the event owner's verified session, current host approval, the app's origin, and a JSON body containing only `{ trackIds }`: 1 to 100 distinct Spotify track IDs, each with a request for this event and not in the synced playlist. Success returns `200 { playlist: { id, name }, created }`. `created` is `true` when this approval created the playlist and `false` when the event already had one. An existing link, including one the owner saves while creation is in progress, is kept. The new link is saved with an empty synced tracklist, so the review list stays available. Submitting requests and reading the review list never create a playlist.
 
