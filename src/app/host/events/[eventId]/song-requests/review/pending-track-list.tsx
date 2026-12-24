@@ -1,48 +1,108 @@
 "use client";
 
-import Link from "next/link";
-import { useState, type FormEvent } from "react";
-import type { PendingSongRequestTrack } from "@/lib/events/host-song-requests";
+import { useRouter } from "next/navigation";
+import { useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
+import type { SongRequestReviewTrack, HostSongSubmission } from "@/lib/events/host-song-requests";
+import { spotifyTrackUrl } from "@/lib/spotify/track";
+import ApproveSelected from "./approve-selected";
 
-type ApprovalIssue = { code: string; message: string };
-const approvalFailure = { code: "events_unavailable", message: "Couldn’t reach Taal. Your songs are still pending. Try again." };
+const failureMessage = "Couldn’t remove the song request. Try again.";
 
-export default function PendingTrackList({ eventId, tracks }: { eventId: string; tracks: PendingSongRequestTrack[] }) {
+type Removal = {
+  busy: boolean;
+  requestId: string | null;
+  submit: (submission: HostSongSubmission) => void;
+};
+
+function RequestTrackList({
+  id, title, emptyMessage, tracks, headingRef, removal, selection, children,
+}: {
+  id: string;
+  title: string;
+  emptyMessage: string;
+  tracks: SongRequestReviewTrack[];
+  headingRef: RefObject<HTMLHeadingElement | null>;
+  removal: Removal;
+  selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void };
+  children?: ReactNode;
+}) {
+  return (
+    <section className="stack invite-panel" aria-labelledby={id}>
+      <h2 id={id} ref={headingRef} tabIndex={-1}>{title}</h2>
+      {selection && tracks.length > 0 &&
+        <p role="status">{tracks.filter(({ track }) => selection.selected.has(track.id)).length} selected</p>}
+      {tracks.length === 0 ? (
+        <p className="invite-meta">{emptyMessage}</p>
+      ) : (
+        <ul className="stack invite-list song-request-review-list">
+          {tracks.map(({ track, requestCount, submissions }) => (
+            <li key={track.id} className="stack">
+              {selection ? (
+                <label className="invite-choice">
+                  <input
+                    type="checkbox"
+                    checked={selection.selected.has(track.id)}
+                    onChange={(event) => selection.toggle(track.id, event.target.checked)}
+                  />
+                  <span>
+                    {track.name}
+                    {track.artists.length > 0 && <span className="invite-meta"> · {track.artists.join(", ")}</span>}
+                  </span>
+                </label>
+              ) : (
+                <h3>
+                  <a href={spotifyTrackUrl(track.id)} target="_blank" rel="noopener noreferrer">{track.name} (new tab)</a>
+                  {track.artists.length > 0 && <span className="invite-meta"> · {track.artists.join(", ")}</span>}
+                </h3>
+              )}
+              {submissions.length === 0 ? (
+                <p className="invite-meta">0 requests</p>
+              ) : (
+                <details>
+                  <summary>{requestCount === 1 ? "1 request" : `${requestCount} requests`}</summary>
+                  <ul className="stack song-request-submissions">
+                    {submissions.map((submission) => (
+                      <li key={`${submission.id}:${submission.version}`}>
+                        <p className="invite-meta">
+                          Requested by {submission.name} ·{" "}
+                          <time dateTime={submission.createdAt}>{new Date(submission.createdAt).toUTCString()}</time>
+                        </p>
+                        <button
+                          className="button button-secondary"
+                          type="button"
+                          aria-disabled={removal.busy || undefined}
+                          aria-label={`Remove request from ${submission.name} for ${track.name}`}
+                          onClick={() => removal.submit(submission)}
+                        >
+                          {removal.requestId === submission.id ? "Removing…" : "Remove request"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {tracks.length > 0 && children}
+    </section>
+  );
+}
+
+export default function SongRequestReview({ eventId, pending, linked }: {
+  eventId: string;
+  pending: SongRequestReviewTrack[];
+  linked: SongRequestReviewTrack[];
+}) {
+  const router = useRouter();
+  const pendingHeading = useRef<HTMLHeadingElement>(null);
+  const linkedHeading = useRef<HTMLHeadingElement>(null);
   const [selected, setSelected] = useState(() => new Set<string>());
-  const [pending, setPending] = useState(false);
-  const [issue, setIssue] = useState<ApprovalIssue | null>(null);
-  const [status, setStatus] = useState("");
-  const selectedIds = tracks.filter(({ track }) => selected.has(track.id)).map(({ track }) => track.id);
-  const selectedCount = selectedIds.length;
-
-  async function approve(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending || selectedCount === 0) return;
-    setPending(true);
-    setIssue(null);
-    setStatus("");
-    try {
-      const response = await fetch(`/api/host/events/${eventId}/song-requests/approve`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ trackIds: selectedIds }),
-      });
-      const result = await response.json().catch(() => null);
-      if (!response.ok) {
-        setIssue(typeof result?.message === "string" ? result : approvalFailure);
-        return;
-      }
-      // Adding songs to Spotify comes later (#84). Say plainly that nothing was added yet.
-      const name = result.playlist.name;
-      setStatus(result.created
-        ? `Created the private Spotify playlist “${name}”. The selected songs weren’t added yet and are still pending.`
-        : `This event uses the Spotify playlist “${name}”. The selected songs weren’t added yet and are still pending.`);
-    } catch {
-      setIssue(approvalFailure);
-    } finally {
-      setPending(false);
-    }
-  }
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: "status" | "error"; message: string } | null>(null);
+  const [refreshing, startRefresh] = useTransition();
+  const busy = removing !== null || refreshing;
 
   function toggleTrack(id: string, checked: boolean) {
     setSelected((current) => {
@@ -53,51 +113,54 @@ export default function PendingTrackList({ eventId, tracks }: { eventId: string;
     });
   }
 
+  async function remove({ id, version }: HostSongSubmission, heading: HTMLHeadingElement | null) {
+    if (busy) return;
+
+    setFeedback(null);
+    setRemoving(id);
+    try {
+      const response = await fetch(
+        `/api/host/events/${encodeURIComponent(eventId)}/song-requests/${encodeURIComponent(id)}` +
+          `?version=${encodeURIComponent(version)}`,
+        { method: "DELETE" },
+      );
+      if (response.ok) {
+        setFeedback({ type: "status", message: "Song request removed." });
+      } else {
+        const error = await response.json().catch(() => null);
+        setFeedback({ type: "error", message: typeof error?.message === "string" ? error.message : failureMessage });
+        if (response.status !== 409) return;
+      }
+
+      // The focused button may disappear or belong to a newer submission after the refresh.
+      heading?.focus();
+      startRefresh(() => router.refresh());
+    } catch {
+      setFeedback({ type: "error", message: failureMessage });
+    } finally {
+      setRemoving(null);
+    }
+  }
+
   return (
-    <form aria-labelledby="pending-tracks-title" onSubmit={approve}>
-      <h2 id="pending-tracks-title">Pending tracks</h2>
-      <p role="status">{selectedCount} selected</p>
-      <ul className="stack invite-list song-request-review-list">
-        {tracks.map(({ track, requestCount, submissions }) => (
-          <li key={track.id} className="stack invite-panel">
-            <label className="invite-choice">
-              <input
-                type="checkbox"
-                checked={selected.has(track.id)}
-                onChange={(event) => toggleTrack(track.id, event.target.checked)}
-              />
-              <span>
-                {track.name}
-                {track.artists.length > 0 && <span className="invite-meta"> · {track.artists.join(", ")}</span>}
-              </span>
-            </label>
-            <details>
-              <summary>{requestCount} {requestCount === 1 ? "request" : "requests"}</summary>
-              <ul className="stack song-request-submissions">
-                {submissions.map(({ id, name, createdAt }) => (
-                  <li key={id}>
-                    {name}{" · "}<time className="invite-meta" dateTime={createdAt}>{new Date(createdAt).toUTCString()}</time>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          </li>
-        ))}
-      </ul>
-      <p className="invite-meta">
-        Add creates a private Spotify playlist named after the event if none is linked. Taal doesn’t send songs to
-        Spotify yet, so selected songs stay pending.
-      </p>
-      {issue && (
-        <p className="error" role="alert">
-          {issue.message}
-          {issue.code === "spotify_reconnect_required" && <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
-        </p>
-      )}
-      <button className="button" type="submit" aria-disabled={pending || selectedCount === 0}>
-        {pending ? "Adding…" : "Add selected"}
-      </button>
-      <p className="invite-meta" role="status">{status}</p>
-    </form>
+    <>
+      <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
+      {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
+      <RequestTrackList
+        id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
+        tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
+        removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
+      >
+        <ApproveSelected
+          eventId={eventId} disabled={busy}
+          trackIds={pending.filter(({ track }) => selected.has(track.id)).map(({ track }) => track.id)}
+        />
+      </RequestTrackList>
+      <RequestTrackList
+        id="linked-tracks" title="Linked tracklist" emptyMessage="No synced tracks."
+        tracks={linked} headingRef={linkedHeading}
+        removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, linkedHeading.current) }}
+      />
+    </>
   );
 }

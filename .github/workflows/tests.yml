@@ -199,6 +199,9 @@ jobs:
       - name: Song request closure
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:song-request-closure
+      - name: Track request counts
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:track-request-counts
 
       - name: Show service logs
         if: failure()

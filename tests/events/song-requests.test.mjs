@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { URL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { EndingAttendance, eventAccountKey } from "../../src/lib/events/event-participant.ts";
@@ -171,7 +172,7 @@ test("a track Spotify cannot supply is refused without storing a request", async
   for (const lookup of [
     () => globalThis.Response.json({ error: { status: 404 } }, { status: 404 }),
     () => globalThis.Response.json(catalogTrack(trackId, { is_playable: false })),
-    () => globalThis.Response.json(catalogTrack("0000000000000000000000")),
+    () => globalThis.Response.json(catalogTrack("0000000000000000000000", { linked_from: { id: "2222222222222222222222" } })),
   ]) {
     const { requests } = spotify({ lookup });
     assert.deepEqual(await requests.submit(event.id, uid, input({ trackId, name: "Sam" })), { status: "track_unavailable" });
@@ -315,7 +316,7 @@ test("only the owner can list requests, oldest first", async (t) => {
   assert.equal(truncated, false);
   assert.deepEqual(list.map(({ name, track }) => [name, track.id]),
     [["Guest 0", trackId], ["Guest 1", trackId], ["Guest 0", otherTrackId]]);
-  assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "id", "name", "track"]);
+  assert.deepEqual(Object.keys(list[0]).sort(), ["createdAt", "id", "name", "track", "version"]);
   assert.equal(list[0].id, `${eventAccountKey(guests[0])}_${trackId}`);
   const capped = await hosts.list(event.id, ownerUid, 2);
   assert.deepEqual(capped.requests.map(({ name }) => name), ["Guest 0", "Guest 1"]);
@@ -443,8 +444,11 @@ test("only the signed-in owner can read the request list", async (t) => {
   const response = await list(host);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "private, no-store");
-  assert.deepEqual(await response.json(), { requests: [{
-    id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z",
+  const body = await response.json();
+  const { version } = body.requests[0];
+  assert.match(version, /^\d+\.\d{9}$/);
+  assert.deepEqual(body, { requests: [{
+    id: `${eventAccountKey(guest.uid)}_${trackId}`, name: "Sam", track, createdAt: "2031-01-02T03:04:05.000Z", version,
   }], truncated: false, availability: { open: true, closedAt: null, closedBy: null, closesAt: null } });
 
   for (const account of [otherHost, guest, outsider]) {
@@ -488,7 +492,7 @@ test("the owner review counts past the flat list limit, including requests with 
   assert.equal(new Set(row.submissions.map(({ id }) => id)).size, hostSongRequestLimit + 1);
 });
 
-test("the review route is owner-only and excludes tracks on the synced playlist", async (t) => {
+test("the review route is owner-only and groups synced tracks separately", async (t) => {
   const [host, guest, otherHost] = await Promise.all([signIn(), signIn(), signIn()]);
   const { event } = await createEvent(t, host.uid);
   await createEvent(t, otherHost.uid);
@@ -511,7 +515,7 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
     });
   }
 
-  const empty = { status: "ready", eventName: "Song request event", tracks: [] };
+  const empty = { status: "ready", eventName: "Song request event", tracks: [], linked: [] };
   assert.deepEqual(await expectReview(host, 200), empty);
   const emptyPage = await readPage(host);
   assert.equal(emptyPage.status, 200);
@@ -522,13 +526,15 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
   const second = await requests.submit(event.id, guest.uid, input({ trackId: otherTrackId, name: "Sam" }));
   assert.equal(first.status, "created");
   assert.equal(second.status, "created");
-  const { track: { id, name, artists }, createdAt } = second.request;
-  const pending = {
-    track: { id, name, artists },
-    requestCount: 1,
-    submissions: [{ id: requestDoc(event, guest.uid, otherTrackId).id, name: "Sam", createdAt }],
-  };
-  assert.equal((await expectReview(host, 200)).tracks.length, 2);
+  const beforeSync = await expectReview(host, 200);
+  assert.equal(beforeSync.tracks.length, 2);
+  const [linked, pending] = beforeSync.tracks;
+  assert.equal(pending.track.id, otherTrackId);
+  assert.equal(pending.requestCount, 1);
+  assert.equal(pending.submissions[0].id, requestDoc(event, guest.uid, otherTrackId).id);
+  assert.equal(pending.submissions[0].name, "Sam");
+  assert.equal(pending.submissions[0].createdAt, second.request.createdAt);
+  assert.match(pending.submissions[0].version, /^\d+\.\d{9}$/);
 
   await event.update({ spotifyPlaylist: { id: "playlist", name: "Playlist", accountId: "account" } });
   assert.deepEqual(await expectReview(host, 200), {
@@ -536,16 +542,16 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
   });
   assert.match(await (await readPage(host)).text(), /Sync the linked playlist to see which tracks are pending/);
 
-  const [part] = encodeTracklist([first.request.track]);
+  const [part] = encodeTracklist([linked.track]);
   const partRef = event.collection("tracklistParts").doc("0");
   await partRef.create({ data: part });
   await event.update({ spotifyTracklist: { revision: "initial", partCount: 1 } });
-  assert.deepEqual(await expectReview(host, 200), { ...empty, tracks: [pending] });
+  assert.deepEqual(await expectReview(host, 200), { ...empty, tracks: [pending], linked: [linked] });
   const ownerPage = await readPage(host);
   assert.equal(ownerPage.status, 200);
   const ownerHtml = await ownerPage.text();
   assert.ok(ownerHtml.includes(second.request.track.name));
-  assert.ok(!ownerHtml.includes(first.request.track.name));
+  assert.ok(ownerHtml.includes(first.request.track.name));
 
   const [emptyPart] = encodeTracklist([]);
   await partRef.set({ data: emptyPart });
@@ -565,6 +571,140 @@ test("the review route is owner-only and excludes tracks on the synced playlist"
   }
   assert.equal((await expectReview(host, 404, "Bad_ID")).code, "event_unavailable");
   assert.equal((await expectReview(host, 404, `test-${randomUUID()}`)).code, "event_unavailable");
+});
+
+test("only the owner can remove one submission without changing the linked playlist", async (t) => {
+  const [host, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const linked = {
+    spotifyPlaylist: { id: "playlist", name: "Playlist", accountId: "account" },
+    spotifyTracklist: { revision: randomUUID(), partCount: 1 },
+  };
+  const { event } = await createEvent(t, host.uid, linked);
+  const { event: elsewhere } = await createEvent(t, host.uid);
+  const tracklist = event.collection("tracklistParts").doc("0");
+  const synced = { data: gzipSync(JSON.stringify([{ id: trackId, name: "Song", artists: ["Artist"] }])) };
+  await Promise.all([
+    addMember(event, guest.uid), addMember(event, other.uid), addMember(elsewhere, guest.uid),
+    tracklist.create(synced),
+  ]);
+  const { requests } = spotify();
+  await submitAs(requests, event, guest);
+  await submitAs(requests, elsewhere, guest);
+  assert.equal((await requests.submit(event.id, other.uid, input({ trackId, name: "Alex" }))).status, "created");
+
+  const hosts = new HostSongRequests(db);
+  const list = async () => (await hosts.list(event.id, host.uid)).requests;
+  const [target, remaining] = await list();
+  const remove = (account, {
+    eventId = event.id, id = target.id, version = target.version, origin = appOrigin,
+  } = {}) => {
+    const url = new URL(`/api/host/events/${eventId}/song-requests/${encodeURIComponent(id)}`, appOrigin);
+    url.searchParams.set("version", version);
+    return fetch(url, { method: "DELETE", headers: { origin, ...(account && { cookie: account.cookie }) } });
+  };
+
+  for (const [response, status, code] of [
+    [await remove(host, { origin: "https://example.test" }), 403, "invalid_origin"],
+    [await remove(null), 401, "sign_in_required"],
+    [await remove(guest), 404, "event_unavailable"],
+    [await remove(host, { id: "bad-id" }), 400, "invalid_input"],
+    [await remove(host, { version: "" }), 400, "invalid_input"],
+    [await remove(host, { eventId: elsewhere.id }), 409, "request_changed"],
+  ]) {
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal((await response.json()).code, code);
+  }
+  assert.deepEqual(await list(), [target, remaining]);
+
+  for (const response of await Promise.all([remove(host), remove(host)])) {
+    assert.equal(response.status, 204, await response.text());
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+  }
+  assert.deepEqual((await list()).map(({ name }) => name), ["Alex"]);
+  assert.equal(await requestCount(elsewhere), 1);
+
+  await submitAs(requests, event, guest);
+  const stale = await remove(host);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "request_changed");
+  const fresh = await list();
+  assert.equal(fresh.length, 2);
+
+  for (const { id, version } of fresh) {
+    assert.equal((await remove(host, { id, version })).status, 204);
+  }
+  assert.deepEqual(await list(), []);
+  assert.deepEqual((await tracklist.get()).data(), synced);
+  assert.deepEqual((await event.get()).get("spotifyTracklist"), linked.spotifyTracklist);
+});
+
+test("the host review groups requests and keeps a linked track with zero requests", async (t) => {
+  const [host, guest, other] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid, {
+    spotifyPlaylist: { id: "playlist", name: "Playlist", accountId: "account" },
+    spotifyTracklist: { revision: randomUUID(), partCount: 1 },
+  });
+  const linked = { id: otherTrackId, name: "Linked song", artists: ["Artist"] };
+  await Promise.all([
+    addMember(event, guest.uid),
+    addMember(event, other.uid),
+    event.collection("tracklistParts").doc("0").create({ data: gzipSync(JSON.stringify([linked, linked])) }),
+  ]);
+  const { requests } = spotify();
+  for (const [account, id, name] of [[guest, trackId, "Sam"], [other, trackId, "Alex"], [guest, otherTrackId, "Jo"]]) {
+    assert.equal((await requests.submit(event.id, account.uid, input({ trackId: id, name }))).status, "created");
+  }
+
+  const getPage = (account) => fetch(`${appOrigin}/host/events/${event.id}/song-requests/review`, {
+    headers: { cookie: account.cookie },
+  });
+  const getSections = async () => {
+    const response = await getPage(host);
+    assert.equal(response.status, 200);
+    const page = await response.text();
+    const section = (id) => {
+      const html = page.match(new RegExp(`<section[^>]+aria-labelledby="${id}"[^>]*>([\\s\\S]*?)</section>`))?.[1];
+      assert.ok(html, id);
+      return html;
+    };
+    return { pending: section("pending-requests"), linked: section("linked-tracks") };
+  };
+  const ownerRequests = (await new HostSongRequests(db).list(event.id, host.uid)).requests;
+  const remove = async (name) => {
+    const { id, version } = ownerRequests.find((request) => request.name === name);
+    const response = await fetch(`${appOrigin}/api/host/events/${event.id}/song-requests/${id}?version=${version}`, {
+      method: "DELETE", headers: { cookie: host.cookie, origin: appOrigin },
+    });
+    assert.equal(response.status, 204, await response.text());
+  };
+
+  const before = await getSections();
+  assert.match(before.pending, />2 requests</);
+  assert.match(before.pending, /aria-label="Remove request from Sam for Song 4uLU"/);
+  assert.match(before.pending, /aria-label="Remove request from Alex for Song 4uLU"/);
+  assert.doesNotMatch(before.pending, /Linked song/);
+  assert.match(before.linked, />1 request</);
+  assert.match(before.linked, /aria-label="Remove request from Jo for Linked song"/);
+  assert.equal(before.linked.split(`href="https://open.spotify.com/track/${otherTrackId}"`).length - 1, 1);
+
+  await remove("Sam");
+  const afterOne = await getSections();
+  assert.match(afterOne.pending, />1 request</);
+  assert.match(afterOne.pending, /aria-label="Remove request from Alex for Song 4uLU"/);
+  assert.doesNotMatch(afterOne.pending, /Sam/);
+
+  await remove("Alex");
+  await remove("Jo");
+  const afterLast = await getSections();
+  assert.match(afterLast.pending, /No pending song requests/);
+  assert.doesNotMatch(afterLast.pending, /Song 4uLU/);
+  assert.match(afterLast.linked, /Linked song/);
+  assert.match(afterLast.linked, />0 requests</);
+  assert.doesNotMatch(afterLast.linked, /Remove request/);
+  const refused = await getPage(guest);
+  assert.equal(refused.status, 404);
+  assert.doesNotMatch(await refused.text(), /Linked song/);
 });
 
 // Screened names are built from the list so these tests never spell a term out.
@@ -890,7 +1030,11 @@ for (const { name, status, membership, end } of endings) {
     // The track only the departing guest asked for leaves the owner's list.
     const { requests: listed } = await hosts.list(event.id, host.uid);
     assert.deepEqual(listed.map(({ id }) => id), kept);
-    assert.deepEqual(await hosts.review(event.id, host.uid), { ...before, tracks: [] });
+    const after = await hosts.review(event.id, host.uid);
+    assert.equal(after.status, "ready");
+    assert.deepEqual(after.tracks, []);
+    assert.deepEqual(after.linked.map(({ track, requestCount }) => [track.id, requestCount]), [[trackId, 1]]);
+    assert.equal(after.linked[0].submissions[0].id, kept[0]);
     // Tracks already on the linked playlist stay, whatever their request count.
     assert.deepEqual((await tracklist.get()).data(), synced);
     assert.deepEqual((await event.get()).data(), eventBefore);
