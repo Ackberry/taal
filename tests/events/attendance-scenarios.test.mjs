@@ -236,7 +236,8 @@ describe("attendance scenarios", { concurrency: 2 }, () => {
 
   test("manual lookup matches only a sign-in email or phone, and only when a spot is open", async () => {
     const [byEmail, seated, late, rivalA, rivalB] = await accounts(5);
-    const byPhone = await signInByPhone({ line: String(randomInt(100, 200)).padStart(4, "0") });
+    // Lines 0190 to 0199 are left to announcement-emails.test.mjs, which uses fixed ones.
+    const byPhone = await signInByPhone({ line: String(randomInt(100, 190)).padStart(4, "0") });
     phoneUids.push(byPhone.uid);
     const contactEmail = `contact-${randomUUID()}@example.test`;
     assert.deepEqual(await json(await send("PATCH", "/api/account/contact-email", byPhone, { contactEmail }), 200), { contactEmail });
@@ -323,9 +324,16 @@ describe("attendance scenarios", { concurrency: 2 }, () => {
     const links = [await createLink(id, "first"), await createLink(id, "second")];
     assert.equal(await join(id, links[0], guest), "confirmed");
     await json(await remove(id, guest), 200);
+    const notifications = async () => {
+      const batches = await db.collection("eventEmailBatches").where("eventId", "==", id).get();
+      return batches.docs.map((doc) => [doc.id, doc.data()]).sort(([a], [b]) => a.localeCompare(b));
+    };
+    const queued = await notifications();
+    assert.equal(queued.length, 1, "only the guest's own RSVP confirmation is queued");
     // Joining used one of the ten attempts in the window.
     for (let attempt = 0; attempt < 9; attempt += 1) await refused(await redeem(links[attempt % 2], guest), 404, "invite_unavailable");
     for (const link of links) await refused(await redeem(link, guest), 429, "rate_limited");
+    assert.deepEqual(await notifications(), queued, "blocked attempts notify nobody");
   });
 
   /** Each way the open editor loses its permission, with the answers its old requests must get. */
@@ -479,6 +487,7 @@ describe("attendance scenarios", { concurrency: 2 }, () => {
     // Spotify credentials, and the repeated song request is answered from the stored one.
     const open = {
       api: "200", page: "200", image: "200", board: "200", publish: "403 posting_not_allowed",
+      // Passing the access check reaches Spotify, which refuses the placeholder credentials the suites run with.
       search: "503 spotify_unavailable", link: "503 spotify_unavailable", request: "200", tracklist: "200",
     };
     await Promise.all(confirmed.map(async (guest) => {
