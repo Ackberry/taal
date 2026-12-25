@@ -36,10 +36,14 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const [pending, setPending] = useState<"google" | "sms" | "verify" | null>(null);
   const [error, setError] = useState("");
+  // A new key on each shown error mounts a new alert, so a repeated message is announced again.
+  const [errorKey, setErrorKey] = useState(0);
   const phoneInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
   const captchaContainer = useRef<HTMLDivElement>(null);
   const returnFocusToPhone = useRef(false);
+  // Buttons use aria-disabled rather than disabled while busy, so keyboard focus stays on them. Each handler
+  // returns early instead.
   const busy = pending !== null;
 
   useEffect(() => {
@@ -51,25 +55,32 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     }
   }, [confirmation]);
 
+  function showError(message: string) {
+    setError(message);
+    if (message) setErrorKey((key) => key + 1);
+  }
+
   async function signInWithGoogle() {
-    setError("");
+    if (busy) return;
+    showError("");
     setPending("google");
     try {
       const credential = await signInWithPopup(getFirebaseBrowserAuth(), new GoogleAuthProvider());
       await startBrowserSession(credential);
       window.location.replace(returnPath);
     } catch (error) {
-      setError(getErrorMessage(error, "We couldn’t sign you in with Google. Try again."));
+      showError(getErrorMessage(error, "We couldn’t sign you in with Google. Try again."));
       setPending(null);
     }
   }
 
   async function sendCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError("");
+    if (busy) return;
+    showError("");
     const normalized = normalizeUsPhoneNumber(phone);
     if (!normalized) {
-      setError("Enter a valid U.S. phone number.");
+      showError("Enter a valid U.S. phone number.");
       return;
     }
 
@@ -82,7 +93,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
       verifier = new RecaptchaVerifier(auth, captchaContainer.current, { size: "invisible" });
       setConfirmation(await signInWithPhoneNumber(auth, normalized, verifier));
     } catch (error) {
-      setError(getErrorMessage(error, "We couldn’t send a text. Check your number and try again."));
+      showError(getErrorMessage(error, "We couldn’t send a text. Check your number and try again."));
     } finally {
       verifier?.clear();
       setPending(null);
@@ -90,32 +101,37 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   }
 
   function resetCode() {
+    if (busy) return;
     returnFocusToPhone.current = true;
     setConfirmation(null);
     setCode("");
-    setError("");
+    showError("");
   }
 
   async function verifyCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!confirmation) return;
+    if (!confirmation || busy) return;
 
-    setError("");
+    showError("");
     setPending("verify");
     try {
       const credential = await confirmation.confirm(code);
       await startBrowserSession(credential);
       window.location.replace(returnPath);
     } catch (error) {
-      if (error instanceof BrowserSessionError) resetCode();
-      setError(getErrorMessage(error, "We couldn’t verify the code. Try again."));
+      if (error instanceof BrowserSessionError) {
+        returnFocusToPhone.current = true;
+        setConfirmation(null);
+        setCode("");
+      }
+      showError(getErrorMessage(error, "We couldn’t verify the code. Try again."));
       setPending(null);
     }
   }
 
   return (
     <div className="sign-in-options">
-      <button className="button button-secondary" type="button" disabled={busy} onClick={signInWithGoogle}>
+      <button className="button button-secondary" type="button" aria-disabled={busy} onClick={signInWithGoogle}>
         {pending === "google" ? "Opening Google…" : "Continue with Google"}
       </button>
 
@@ -138,10 +154,10 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 maxLength={6}
                 required
               />
-              <button className="button" type="submit" disabled={busy}>
+              <button className="button" type="submit" aria-disabled={busy}>
                 {pending === "verify" ? "Verifying…" : "Verify code"}
               </button>
-              <button className="text-button" type="button" disabled={busy} onClick={resetCode}>
+              <button className="text-button" type="button" aria-disabled={busy} onClick={resetCode}>
                 Use a different number or request a new code
               </button>
             </form>
@@ -158,14 +174,14 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 maxLength={40}
                 required
               />
-              <button className="button" type="submit" disabled={busy}>
+              <button className="button" type="submit" aria-disabled={busy}>
                 {pending === "sms" ? "Sending…" : "Get a code by text"}
               </button>
             </form>
           )}
         </>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p key={errorKey} className="error" role="alert">{error}</p>}
       {!googleOnly && <div ref={captchaContainer} />}
     </div>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { HostEventPlaylist } from "@/lib/events/host-event-playlist";
 import type { PlaylistSummary, SpotifyPlaylistTrack } from "@/lib/spotify/playlists";
 
@@ -45,6 +45,9 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
   const [selectedId, setSelectedId] = useState("");
   const [pending, setPending] = useState<"load" | "save" | "refresh" | null>(null);
   const [status, setStatus] = useState("");
+  const issueAlert = useRef<HTMLParagraphElement>(null);
+  // Set while a playlist load runs. The load button is removed when Spotify or Taal needs a new sign-in.
+  const loadedFromButton = useRef(false);
 
   const endpoint = `/api/host/events/${eventId}/spotify-playlist`;
   const nextOffset = choices?.nextOffset ?? null;
@@ -53,8 +56,17 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
   const needsSignIn = issue?.code === "sign_in_required";
   const canSave = !pending && !needsSpotify && !needsSignIn && Boolean(selectedId) && selectedId !== savedPlaylist?.id;
 
+  // When a load ends by removing its own button, move focus to the message that says what to do next, so
+  // it doesn't fall to the page body.
+  useEffect(() => {
+    if (pending || !loadedFromButton.current) return;
+    loadedFromButton.current = false;
+    if ((needsSpotify || needsSignIn) && document.activeElement === document.body) issueAlert.current?.focus();
+  }, [pending, needsSpotify, needsSignIn]);
+
   async function loadChoices(offset: number) {
     if (pending) return;
+    loadedFromButton.current = true;
     setPending("load");
     setError(null);
     setStatus("");
@@ -183,7 +195,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
         <p className="invite-meta">{savedPlaylist ? savedPlaylist.name || "Untitled playlist" : "No playlist linked."}</p>
       </div>
 
-      {issue && <p className="error" role="alert">{issue.message}</p>}
+      {issue && <p className="error" role="alert" ref={issueAlert} tabIndex={-1}>{issue.message}</p>}
       {needsSpotify && <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link>}
       {needsSignIn && <Link href="/">Sign in to Taal</Link>}
 

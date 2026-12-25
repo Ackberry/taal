@@ -37,6 +37,8 @@ export default function RedeemInvite({ segment }: { segment: string }) {
   const request = useRef<Promise<Redemption> | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<Redemption | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const outcomeAlert = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     // Reuse the request if React restarts this effect during hydration.
@@ -48,17 +50,25 @@ export default function RedeemInvite({ segment }: { segment: string }) {
         window.location.replace(`/events/${outcome.eventId}`);
       } else {
         setResult(outcome);
+        setRetrying(false);
       }
     });
     return () => { current = false; };
   }, [attempt, segment]);
 
+  // A retry that ends without the Try again button, such as an ended session, moves focus to its message so it
+  // doesn't fall to the page body. A retry that fails again keeps focus on the button.
+  useEffect(() => {
+    if (attempt > 0 && !retrying && result?.status === "sign_in_required" &&
+      document.activeElement === document.body) outcomeAlert.current?.focus();
+  }, [attempt, retrying, result]);
+
   if (result?.status === "unavailable") notFound();
 
   if (result?.status === "sign_in_required") {
     return (
-      <div className="stack">
-        <p role="alert">Your session ended. Sign in again to open the invite.</p>
+      <div className="stack invite-redemption">
+        <p role="alert" ref={outcomeAlert} tabIndex={-1}>Your session ended. Sign in again to open the invite.</p>
         <button className="button" type="button" onClick={() => window.location.reload()}>Sign in again</button>
       </div>
     );
@@ -66,13 +76,17 @@ export default function RedeemInvite({ segment }: { segment: string }) {
 
   if (result?.status === "error") {
     return (
-      <div className="stack">
-        <p className="error" role="alert">{result.message}</p>
-        <button className="button" type="button" onClick={() => {
+      <div className="stack invite-redemption">
+        {/* A new key on each attempt announces the message again, even when it repeats. */}
+        {!retrying && <p key={attempt} className="error" role="alert">{result.message}</p>}
+        <p className="invite-redemption-status" role="status">{retrying ? "Opening invite…" : ""}</p>
+        {/* The button stays while the retry runs, so keyboard focus stays on it. */}
+        <button className="button" type="button" aria-disabled={retrying} onClick={() => {
+          if (retrying) return;
           request.current = null;
-          setResult(null);
+          setRetrying(true);
           setAttempt((previous) => previous + 1);
-        }}>Try again</button>
+        }}>{retrying ? "Trying again…" : "Try again"}</button>
       </div>
     );
   }

@@ -46,6 +46,11 @@ h1 {
   margin: 0;
 }
 
+/* Out of the layout while empty, so it adds no gap, but still mounted so its next message is announced. */
+.invite-redemption-status:empty {
+  position: absolute;
+}
+
 .stack label {
   font-weight: 600;
 }
@@ -101,6 +106,8 @@ textarea {
 }
 
 button:disabled,
+.sign-in-options button[aria-disabled="true"],
+.invite-redemption button[aria-disabled="true"],
 .spotify-playlist-picker button[aria-disabled="true"],
 .song-request-availability button[aria-disabled="true"],
 .host-events-page .button[aria-disabled="true"],
@@ -110,7 +117,9 @@ button:disabled,
   opacity: 0.65;
 }
 
-button:disabled {
+button:disabled,
+.sign-in-options button[aria-disabled="true"],
+.invite-redemption button[aria-disabled="true"] {
   cursor: wait;
 }
 
