@@ -1,4 +1,6 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import ContactEmailForm from "@/app/auth/contact-email-form";
 import SignInForm from "@/app/auth/sign-in-form";
 import EventMediaImage, { eventImageUrl } from "@/app/event-media-image";
@@ -64,11 +66,33 @@ async function needsContactEmail(uid: string): Promise<boolean> {
   }
 }
 
+/**
+ * Reads the session and the viewer's event view once per request, so the title and the page share the same
+ * access check. `event` is null both for a missing event and for one the viewer may not see.
+ */
+const readEventPage = cache(async (eventId: string) => {
+  const session = await getCurrentSession();
+  return { session, event: session ? await readEventView(eventId, session.uid) : null };
+});
+
+// The title Next.js gives its default 404 page. Once this page has generateMetadata, the browser keeps the
+// metadata title on the 404 instead, so it's set here to match every other missing page.
+const notFoundMetadata: Metadata = { title: { absolute: "404: This page could not be found." } };
+
+export async function generateMetadata({ params }: PageProps<"/events/[eventId]">): Promise<Metadata> {
+  const { eventId } = await params;
+  if (!isEventId(eventId)) return notFoundMetadata;
+  const { session, event } = await readEventPage(eventId);
+  if (!session) return { title: "Sign in to view the event" };
+  // A missing event and one the viewer may not see get the same title.
+  return event ? { title: event.name } : notFoundMetadata;
+}
+
 export default async function EventPage({ params }: PageProps<"/events/[eventId]">) {
   const { eventId } = await params;
   if (!isEventId(eventId)) notFound();
 
-  const session = await getCurrentSession();
+  const { session, event } = await readEventPage(eventId);
   if (!session) {
     return (
       <main className="page">
@@ -78,7 +102,6 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
     );
   }
 
-  const event = await readEventView(eventId, session.uid);
   if (!event) notFound();
   if (event.role === "preview") {
     return (
