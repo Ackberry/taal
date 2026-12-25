@@ -13,7 +13,7 @@ export default async function SharedTracklistSection({ eventId, uid }: { eventId
 
   const { playlist, tracklist } = result;
   return (
-    <section aria-labelledby="event-tracklist">
+    <section className="shared-tracklist" aria-labelledby="event-tracklist">
       <h2 id="event-tracklist">Tracklist</h2>
       {playlist && (
         <p>

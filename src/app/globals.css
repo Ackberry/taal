@@ -505,6 +505,11 @@ button:disabled {
   margin: 0;
 }
 
+/* Song titles and queries can be long words without spaces. */
+.track-search p {
+  overflow-wrap: anywhere;
+}
+
 .track-search-controls {
   display: flex;
   flex-wrap: wrap;
@@ -616,6 +621,11 @@ button:disabled {
 .track-search-hint {
   color: #625a66;
   font-size: 0.875rem;
+}
+
+.song-request-list,
+.shared-tracklist {
+  overflow-wrap: anywhere;
 }
 
 .song-request-schedule-actions {
