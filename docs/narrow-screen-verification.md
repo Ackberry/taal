@@ -83,7 +83,7 @@ No action was blocked: every action was still reachable by scrolling sideways or
 
 The selected song panel and the status lines under the search field don't wrap text that has no break points. On a phone, **Request this song** and **Search** move off the right edge. Scrolling sideways and tapping, or pressing Enter in the field, still works.
 
-- **Selected song.** Selecting a result whose title is 120 characters with no spaces, or pasting its link, makes the page about 916 px wide at every tested size. **Request this song** sits at x 750 to 916. A title of about 40 letters without spaces is enough at 320, and about 48 at 390. The "Found … from your Spotify link" and "Sending your request for …" status lines repeat the title in the same way.
+- **Selected song.** Selecting a result whose title is 120 characters with no spaces, or pasting its link, makes the page about 916 px wide at every tested size. **Request this song** sits at x 750 to 916. A title of about 40 letters without spaces is enough at 320, and about 49 at 390. The "Found … from your Spotify link" and "Sending your request for …" status lines repeat the title in the same way.
 - **Search status.** A query of about 36 letters with no break points at 320, or 44 at 390, widens the page through "N songs found for “…”". The 100-character query made it about 857 px wide. Wide letters need fewer. Pasted text starting with `https://` gets an error instead, but `www.youtube.com/watch?v=` followed by a long ID can still widen the page.
 
 Steps to reproduce:
