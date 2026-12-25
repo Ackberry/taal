@@ -21,7 +21,7 @@ import {
 import { isSpotifyTrackId } from "../spotify/track.ts";
 import { isEventId, type EventRecord, type SpotifyPlaylistAdd, type SpotifyPlaylistCreation } from "./event-record.ts";
 import { encodeTracklist, readTracklistParts, replaceTracklistParts } from "./event-tracklist.ts";
-import { EventPlaylistUnavailable, EventTracklistChanged } from "./host-event-playlist.ts";
+import { EventPlaylistUnavailable, EventTracklistChanged, HostEventPlaylist } from "./host-event-playlist.ts";
 import { groupRequestsBySong, type CountedRequest } from "./track-request-counts.ts";
 
 /** The most tracks one approval can select. Spotify adds at most 100 items per request. */
@@ -103,6 +103,9 @@ export type SongRequestApprovalResult = {
    * no copy and keep their counts.
    */
   alreadyPresent: string[];
+  /** A fresh read confirmed only part of an uncertain add. Wait before resubmitting the rest. */
+  remaining?: string[];
+  retryAfter?: number;
 };
 
 type EnsuredPlaylist = Pick<SongRequestApprovalResult, "playlist" | "created">;
@@ -343,7 +346,7 @@ export class HostSongRequestApproval {
     ref: DocumentReference,
     session: VerifiedSession,
     trackIds: string[],
-  ): Promise<Pick<SongRequestApprovalResult, "added" | "alreadyPresent">> {
+  ): Promise<Omit<SongRequestApprovalResult, "playlist" | "created">> {
     const before = await this.db.runTransaction(async (transaction) => {
       const event = await this.requireOwnedEvent(transaction, ref, session);
       // The owner may have linked a playlist without syncing it while this approval created one.
@@ -379,18 +382,24 @@ export class HostSongRequestApproval {
     });
 
     let tracklist: SpotifyPlaylistTrack[];
+    let confirmedBeforeAdd: SpotifyPlaylistTrack[] | undefined;
+    let refused: SpotifyPlaylistError | undefined;
     const added: string[] = [];
     const alreadyPresent: string[] = [];
     try {
       const current = await readOwnedSpotifyPlaylistTracks(access, link.id, this.send, start + playlistReadBudgetMs);
       const present = new Set(current.map(({ id }) => id));
+      const scheduled = new Set<string>();
       for (const [trackId, song] of selected) {
         if ([...song.trackIds].some((id) => present.has(id))) {
+          confirmedBeforeAdd = current;
+          alreadyPresent.push(trackId);
+        } else if (scheduled.has(trackId)) {
           alreadyPresent.push(trackId);
         } else {
           added.push(trackId);
           // Another selected ID of the same song, joined by relinking, would be a second copy.
-          for (const id of song.trackIds) present.add(id);
+          for (const id of song.trackIds) scheduled.add(id);
         }
       }
       if (added.length) {
@@ -403,11 +412,34 @@ export class HostSongRequestApproval {
       if (error instanceof SpotifyPlaylistAddUncertain) {
         // The add may still land. Keep other approvals out until it has had time to, then report the wait.
         const expiresAt = await this.holdAdd(ref, attemptId, reservation!.expiresAt);
-        throw new SpotifyPlaylistAddUncertain(retryAfterSeconds({ expiresAt }));
+        const playlists = new HostEventPlaylist(this.config, this.db, this.send);
+        // Bound the read independently of the add. Never send another write to find out what landed.
+        const deadline = Math.min(expiresAt.toMillis(), Date.now() + spotifyRequestTimeoutMs);
+        const result = await playlists.reconcileApproval(ref.id, session, {
+          playlistId: link.id, linkId: before.spotifyPlaylistLinkId, revision,
+          connectionId: access.connectionId, attemptId,
+        }, trackIds, { deadline, songs: selected }).catch((readError) => {
+          if (readError instanceof SpotifyPlaylistError) return null;
+          throw readError;
+        });
+        const retryAfter = retryAfterSeconds({ expiresAt });
+        if (!result?.confirmedTrackIds.length) throw new SpotifyPlaylistAddUncertain(retryAfter);
+        const confirmed = new Set(result.confirmedTrackIds);
+        const outcome = {
+          added: added.filter((id) => confirmed.has(id)),
+          alreadyPresent: alreadyPresent.filter((id) => confirmed.has(id)),
+        };
+        if (result.remainingTrackIds.length) return { ...outcome, remaining: result.remainingTrackIds, retryAfter };
+        await this.releaseAdd(ref, attemptId);
+        return outcome;
       }
-      // Every other failure shows nothing was added: Spotify refused, or the request was never sent.
-      await this.releaseAdd(ref, attemptId);
-      throw error;
+      if (!confirmedBeforeAdd || !(error instanceof SpotifyPlaylistError)) {
+        await this.releaseAdd(ref, attemptId);
+        throw error;
+      }
+      // A refused write doesn't undo songs confirmed by the initial read. Publish those and keep the error.
+      tracklist = confirmedBeforeAdd;
+      refused = error;
     }
 
     const parts = encodeTracklist(tracklist);
@@ -415,16 +447,16 @@ export class HostSongRequestApproval {
     try {
       await runFirestoreWriteTransaction(this.db, async (transaction) => {
         const event = await this.requireOwnedEvent(transaction, ref, session);
-        if (event.spotifyPlaylistAdd?.attemptId === attemptId) {
-          transaction.update(ref, { spotifyPlaylistAdd: FieldValue.delete() });
-        }
+        await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
+        if (event.spotifyPlaylistAdd?.attemptId !== attemptId) return false;
+        transaction.update(ref, { spotifyPlaylistAdd: FieldValue.delete() });
         // A playlist linked or synced meanwhile is newer than this result. Keep it.
         if (!sameLink(event, before) || event.spotifyTracklist?.revision !== revision) {
           return false;
         }
         replaceTracklistParts(transaction, ref, event.spotifyTracklist?.partCount ?? 0, parts);
         transaction.update(ref, { spotifyTracklist: { revision: randomUUID(), partCount: parts.length } });
-        if (added.length) {
+        if (!refused && added.length) {
           transaction.create(auditRef, {
             action: "event_spotify_tracks_added",
             actorUid: session.uid,
@@ -432,11 +464,14 @@ export class HostSongRequestApproval {
           });
         }
         return true;
-      }).then((saved) => { if (!saved) throw new TracklistChangedAfterAdd(); });
+      }).then((saved) => {
+        if (!saved) throw refused ?? new TracklistChangedAfterAdd();
+      });
     } catch (error) {
       if (!(error instanceof TracklistChangedAfterAdd)) await this.releaseAdd(ref, attemptId);
       throw error;
     }
+    if (refused) throw refused;
     return { added, alreadyPresent };
   }
 

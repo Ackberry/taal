@@ -326,6 +326,14 @@ test("a failed add leaves the tracks pending, and a retry adds no duplicate", as
         },
       });
       const label = `${failure.name}${landed ? " (landed)" : ""}`;
+      if (landed) {
+        assert.deepEqual(await approvals.approve(event.id, session, [firstId]), approved(playlist, false, [firstId]), label);
+        assert.deepEqual((await review(event, session)).pending, [[secondId, 1]], label);
+        assert.deepEqual(await savedIds(event), [firstId], label);
+        assert.deepEqual(state.adds, [[firstId]], label);
+        assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined, label);
+        continue;
+      }
       await assert.rejects(approvals.approve(event.id, session, [firstId]), failure.uncertain
         ? (error) => error instanceof SpotifyPlaylistAddUncertain &&
           error.retryAfter > 30 && error.retryAfter <= playlistAddUnconfirmedHoldMs / 1_000
@@ -345,9 +353,9 @@ test("a failed add leaves the tracks pending, and a retry adds no duplicate", as
       }
 
       const retry = await approvals.approve(event.id, session, [firstId]);
-      assert.deepEqual(retry, approved(playlist, false, landed ? [] : [firstId], landed ? [firstId] : []), label);
+      assert.deepEqual(retry, approved(playlist, false, [firstId]), label);
       assert.deepEqual(remote.items.map(({ id }) => id), [firstId], `${label}: one copy`);
-      assert.equal(state.adds.length, landed ? 1 : 2, label);
+      assert.equal(state.adds.length, 2, label);
       assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined, label);
     }
   }
@@ -502,4 +510,76 @@ test("an invalid track batch is refused before any request", async () => {
     await assert.rejects(addSpotifyPlaylistTracks(access, playlist.id, batch, send), RangeError);
   }
   assert.equal(state.calls, 0);
+});
+
+test("partial success moves one song with its counts and retries only the missing song", async (t) => {
+  const { event, session, approvals, state, remote } = await linkedFixture(t, {}, {
+    onAdd: (ids, { playlist, state }) => {
+      if (state.adds.length > 1) return;
+      playlist.items.push(song(ids[0]));
+      throw new globalThis.DOMException("timed out", "TimeoutError");
+    },
+  });
+  await addRequest(event, firstId);
+  const result = await approvals.approve(event.id, session, [firstId, secondId]);
+  assert.deepEqual(result.added, [firstId]);
+  assert.deepEqual(result.remaining, [secondId]);
+  assert.ok(result.retryAfter > 0 && result.retryAfter <= 60);
+  const lists = await review(event, session);
+  assert.deepEqual(lists.linked, [[firstId, 2]]);
+  assert.deepEqual(lists.pending, [[secondId, 1]]);
+  await assert.rejects(approvals.approve(event.id, session, result.remaining), PlaylistAddInProgress);
+  await endHold(event);
+  await approvals.approve(event.id, session, result.remaining);
+  assert.deepEqual(state.adds, [[firstId, secondId], [secondId]]);
+  assert.deepEqual(remote.items.map(({ id }) => id), [firstId, secondId]);
+  assert.deepEqual((await review(event, session)).pending, []);
+});
+
+test("failed reconciliation preserves the hold and a later retry skips landed tracks", async (t) => {
+  let unavailable = false;
+  const { event, session, approvals, state } = await linkedFixture(t, {}, {
+    onAdd: (ids, { applyAdd }) => {
+      applyAdd();
+      unavailable = true;
+      return new globalThis.Response(null, { status: 503 });
+    },
+    onRead: () => unavailable ? new globalThis.Response(null, { status: 503 }) : undefined,
+  });
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), SpotifyPlaylistAddUncertain);
+  await expectHeld(event, approvals, session, Date.now(), "failed reconciliation");
+  assert.deepEqual(await savedIds(event), []);
+  unavailable = false;
+  await endHold(event);
+  assert.deepEqual(await approvals.approve(event.id, session, [firstId]), approved(playlist, false, [], [firstId]));
+  assert.deepEqual(state.adds, [[firstId]]);
+});
+
+test("a replacement reservation prevents an old reconciliation from publishing", async (t) => {
+  const replacement = { attemptId: randomUUID(), expiresAt: Timestamp.fromMillis(Date.now() + 60_000) };
+  const { event, session, approvals } = await linkedFixture(t, {}, {
+    onAdd: (ids, { applyAdd }) => {
+      applyAdd();
+      return new globalThis.Response(null, { status: 503 });
+    },
+    onRead: async (offset, { state }) => {
+      if (state.adds.length) await event.update({ spotifyPlaylistAdd: replacement });
+    },
+  });
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), EventTracklistChanged);
+  assert.deepEqual(await savedIds(event), []);
+  assert.deepEqual((await event.get()).get("spotifyPlaylistAdd"), replacement);
+});
+
+test("a refused retry still syncs songs confirmed before the write", async (t) => {
+  const { event, session, approvals, state } = await linkedFixture(t, { items: [firstId] }, {
+    onAdd: () => new globalThis.Response(null, { status: 429, headers: { "retry-after": "12" } }),
+  });
+  await assert.rejects(approvals.approve(event.id, session, [firstId, secondId]),
+    { code: "spotify_rate_limited", retryAfter: 12 });
+  assert.deepEqual(state.adds, [[secondId]]);
+  assert.deepEqual((await review(event, session)).pending, [[secondId, 1]]);
+  assert.deepEqual(await savedIds(event), [firstId]);
+  assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined);
+  assert.equal((await event.collection("auditEntries").get()).size, 0);
 });

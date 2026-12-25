@@ -103,8 +103,10 @@ export async function POST(request: Request, { params }: RouteContext<"/api/host
     const { eventId } = await params;
     const appOrigin = getAppOrigin();
     const approval = new HostSongRequestApproval(appOrigin ? getSpotifyConfig(appOrigin) : null);
-    const { playlist, created, added, alreadyPresent } = await approval.approve(eventId, session, trackIds);
-    return NextResponse.json({ playlist, created, added, alreadyPresent }, { headers });
+    const { playlist, created, added, alreadyPresent, remaining, retryAfter } = await approval.approve(eventId, session, trackIds);
+    return NextResponse.json({ playlist, created, added, alreadyPresent, remaining, retryAfter }, {
+      headers: retryAfter ? { ...headers, "Retry-After": String(retryAfter) } : headers,
+    });
   } catch (error) {
     return failure(error);
   }

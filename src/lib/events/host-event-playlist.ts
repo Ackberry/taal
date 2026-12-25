@@ -6,12 +6,15 @@ import type { VerifiedSession } from "../auth/session.ts";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { SpotifyPlaylistError, type SpotifyConfig } from "../spotify/client.ts";
-import { SpotifyConnections } from "../spotify/connections.ts";
+import { SpotifyConnections, type SpotifyPlaylistAccess } from "../spotify/connections.ts";
 import {
   getOwnedSpotifyPlaylist,
   listOwnedSpotifyPlaylists,
   readOwnedSpotifyPlaylistTracks,
+  reconcileSpotifyApproval,
   type PlaylistSummary,
+  type ReconciliationOptions,
+  type SpotifyPlaylistTrack,
 } from "../spotify/playlists.ts";
 import { isEventId, type EventRecord } from "./event-record.ts";
 import { encodeTracklist, readTracklistParts, replaceTracklistParts } from "./event-tracklist.ts";
@@ -120,8 +123,7 @@ export class HostEventPlaylist {
     });
   }
 
-  async syncTracklist(eventId: string, session: VerifiedSession, expectedPlaylistId: string) {
-    const ref = this.eventRef(eventId);
+  private async readSyncTarget(ref: DocumentReference, session: VerifiedSession, expectedPlaylistId: string) {
     const before = await this.db.runTransaction(
       (transaction) => this.requireOwnedEvent(transaction, ref, session),
       { readOnly: true },
@@ -129,10 +131,56 @@ export class HostEventPlaylist {
     const playlist = before.spotifyPlaylist;
     if (!playlist) throw new SpotifyPlaylistError("playlist_unavailable");
     if (playlist.id !== expectedPlaylistId) throw new EventTracklistChanged();
+    return { before, playlist };
+  }
 
+  async syncTracklist(eventId: string, session: VerifiedSession, expectedPlaylistId: string) {
+    const ref = this.eventRef(eventId);
+    const { before, playlist } = await this.readSyncTarget(ref, session, expectedPlaylistId);
     const access = await this.getPlaylistAccess(session);
     if (access.accountId !== playlist.accountId) throw new SpotifyPlaylistError("playlist_unavailable");
     const tracks = await readOwnedSpotifyPlaylistTracks(access, playlist.id, this.send);
+    await this.publishTracklist(ref, session, before, access, tracks);
+    return tracks;
+  }
+
+  /** Use the target captured before the uncertain write, even if the same playlist has since been relinked. */
+  async reconcileApproval(
+    eventId: string,
+    session: VerifiedSession,
+    target: {
+      playlistId: string;
+      linkId: string | undefined;
+      revision: string | undefined;
+      connectionId: string;
+      attemptId?: string;
+    },
+    selectedTrackIds: readonly string[],
+    options?: ReconciliationOptions,
+  ) {
+    const ref = this.eventRef(eventId);
+    const { before, playlist } = await this.readSyncTarget(ref, session, target.playlistId);
+    if (before.spotifyPlaylistLinkId !== target.linkId || before.spotifyTracklist?.revision !== target.revision) {
+      throw new EventTracklistChanged();
+    }
+    const access = await this.getPlaylistAccess(session);
+    if (access.accountId !== playlist.accountId || access.connectionId !== target.connectionId) {
+      throw new SpotifyPlaylistError("spotify_unavailable");
+    }
+    const result = await reconcileSpotifyApproval(access, playlist.id, selectedTrackIds, this.send, options);
+    if (!result.confirmedTrackIds.length) return result;
+    const revision = await this.publishTracklist(ref, session, before, access, result.tracks, target.attemptId);
+    return { ...result, revision };
+  }
+
+  private async publishTracklist(
+    ref: DocumentReference,
+    session: VerifiedSession,
+    before: EventRecord,
+    access: SpotifyPlaylistAccess,
+    tracks: SpotifyPlaylistTrack[],
+    attemptId?: string,
+  ) {
     const parts = encodeTracklist(tracks);
     const revision = randomUUID();
 
@@ -141,14 +189,15 @@ export class HostEventPlaylist {
       await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
       // Detect a relink even if the host switched away and back. A competing
       // successful refresh also supersedes the revision this sync started from.
-      if (current.spotifyPlaylistLinkId !== before.spotifyPlaylistLinkId ||
-          current.spotifyPlaylist?.id !== playlist.id || current.spotifyPlaylist.accountId !== playlist.accountId ||
+      if ((attemptId && current.spotifyPlaylistAdd?.attemptId !== attemptId) ||
+          current.spotifyPlaylistLinkId !== before.spotifyPlaylistLinkId ||
+          current.spotifyPlaylist?.id !== before.spotifyPlaylist?.id || current.spotifyPlaylist?.accountId !== access.accountId ||
           current.spotifyTracklist?.revision !== before.spotifyTracklist?.revision) {
         throw new EventTracklistChanged();
       }
       replaceTracklistParts(transaction, ref, current.spotifyTracklist?.partCount ?? 0, parts);
       transaction.update(ref, { spotifyTracklist: { revision, partCount: parts.length } });
     });
-    return tracks;
+    return revision;
   }
 }

@@ -216,6 +216,35 @@ export async function readOwnedSpotifyPlaylistTracks(
   return [...tracks.values()];
 }
 
+export type ReconciliationOptions = {
+  deadline?: number;
+  /** All known Spotify IDs of each selected song, including relinked copies. */
+  songs?: ReadonlyMap<string, { trackIds: ReadonlySet<string> }>;
+};
+
+/**
+ * After an uncertain write, use one fresh playlist read for both the tracklist and the retry.
+ * Let read failures propagate: an incomplete snapshot can't establish which tracks are missing.
+ */
+export async function reconcileSpotifyApproval(
+  access: SpotifyPlaylistAccess,
+  playlistId: string,
+  selectedTrackIds: readonly string[],
+  send: typeof fetch = fetch,
+  options: ReconciliationOptions = {},
+) {
+  const tracks = await readOwnedSpotifyPlaylistTracks(access, playlistId, send, options.deadline);
+  const present = new Set(tracks.map(({ id }) => id));
+  const confirmedTrackIds: string[] = [];
+  const remainingTrackIds: string[] = [];
+  for (const id of new Set(selectedTrackIds)) {
+    const aliases = options.songs?.get(id)?.trackIds;
+    if (present.has(id) || (aliases && [...aliases].some((alias) => present.has(alias)))) confirmedTrackIds.push(id);
+    else remainingTrackIds.push(id);
+  }
+  return { tracks, confirmedTrackIds, remainingTrackIds };
+}
+
 /**
  * Spotify may have created the playlist, but Taal could not confirm it: the request timed out, the connection
  * failed, Spotify answered with a server error, or the success response was unreadable.

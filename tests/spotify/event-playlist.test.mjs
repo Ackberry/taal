@@ -431,3 +431,72 @@ test("tracklist sync rechecks host approval, session, and Spotify connection bef
     assert.deepEqual(await readEventTracklist(event.id, db), [firstTrack]);
   }
 });
+
+async function approvalFixture(t) {
+  const records = await fixture(t);
+  const { event, session, connection } = records;
+  const service = syncService(() => trackPage([]));
+  await service.save(event.id, session, original.id);
+  await service.syncTracklist(event.id, session, original.id);
+  const saved = await event.get();
+  const target = {
+    playlistId: original.id,
+    linkId: saved.get("spotifyPlaylistLinkId"),
+    revision: saved.get("spotifyTracklist.revision"),
+    connectionId: (await connection.get()).get("connectionId"),
+  };
+  const reconcile = (readItems) => syncService(readItems).reconcileApproval(
+    event.id, session, target, [firstTrack.id, addedTrack.id],
+  );
+  return { ...records, service, target, reconcile };
+}
+
+test("only one concurrent reconciliation publishes and returns the remaining selection", async (t) => {
+  const { event, reconcile, target } = await approvalFixture(t);
+  const stale = reconcile(async () => {
+    const result = await reconcile(() => trackPage([addedTrack, addedTrack]));
+    assert.deepEqual(result.confirmedTrackIds, [addedTrack.id]);
+    assert.deepEqual(result.remainingTrackIds, [firstTrack.id]);
+    assert.notEqual(result.revision, target.revision);
+    assert.equal((await event.get()).get("spotifyTracklist.revision"), result.revision);
+    return trackPage([firstTrack]);
+  });
+  await assert.rejects(stale, EventTracklistChanged);
+  assert.deepEqual(await readEventTracklist(event.id, db), [addedTrack]);
+});
+
+test("approval reconciliation rejects a stale target before reading Spotify", async (t) => {
+  const { event, session, service, reconcile, target } = await approvalFixture(t);
+  await service.save(event.id, session, choice.id);
+  await service.save(event.id, session, original.id);
+  await service.syncTracklist(event.id, session, original.id);
+  // Isolate the link check even when the caller has the latest revision.
+  target.revision = (await event.get()).get("spotifyTracklist.revision");
+  await assert.rejects(reconcile(() => assert.fail("stale link")), EventTracklistChanged);
+  assert.deepEqual(await readEventTracklist(event.id, db), []);
+});
+
+test("approval reconciliation rejects a changed Spotify connection", async (t) => {
+  const { event, connection, reconcile } = await approvalFixture(t);
+  await assert.rejects(reconcile(async () => {
+    await connection.update({ connectionId: randomUUID() });
+    return trackPage([firstTrack]);
+  }), { code: "spotify_unavailable" });
+  assert.deepEqual(await readEventTracklist(event.id, db), []);
+  let reads = 0;
+  await assert.rejects(reconcile(() => {
+    reads++;
+    return trackPage([]);
+  }), { code: "spotify_unavailable" });
+  assert.equal(reads, 0);
+});
+
+test("an in-flight approval cannot replace a newly linked playlist", async (t) => {
+  const { event, session, service, reconcile } = await approvalFixture(t);
+  await assert.rejects(reconcile(async () => {
+    await service.save(event.id, session, choice.id);
+    await service.syncTracklist(event.id, session, choice.id);
+    return trackPage([firstTrack]);
+  }), EventTracklistChanged);
+  assert.deepEqual(await readEventTracklist(event.id, db), []);
+});

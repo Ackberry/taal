@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 
 export type ApprovalFeedback = { type: "status" | "error"; message: string; code?: string };
 
-const approvalFailure = "Couldn’t reach Taal. Your songs are still pending. Try again.";
+const approvalFailure = "Couldn’t reach Taal. Check the refreshed list before trying again.";
 
 function songs(count: number) {
   return count === 1 ? "1 song" : `${count} songs`;
@@ -40,14 +40,15 @@ export default function ApproveSelected({ eventId, trackIds, disabled, onResult 
       if (!response.ok) {
         const known = typeof result?.message === "string" && typeof result?.code === "string";
         const code: string | undefined = known ? result.code : undefined;
-        // A conflict other than a busy reservation means the lists on the page are out of date.
-        const refresh = response.status === 409 && code !== "playlist_add_in_progress" &&
-          code !== "playlist_creation_in_progress";
+        // Even a refused add can sync songs that landed during an earlier attempt.
+        const refresh = !known || (response.status >= 409 &&
+          code !== "playlist_add_in_progress" && code !== "playlist_creation_in_progress");
         onResult({ type: "error", message: known ? result.message : approvalFailure, code }, refresh, false);
         return;
       }
-      const { playlist, created, added, alreadyPresent } = result as {
+      const { playlist, created, added, alreadyPresent, remaining, retryAfter } = result as {
         playlist: { name: string }; created: boolean; added: string[]; alreadyPresent: string[];
+        remaining?: string[]; retryAfter?: number;
       };
       const message = [
         created ? `Created the Spotify playlist “${playlist.name}”.` : "",
@@ -56,9 +57,17 @@ export default function ApproveSelected({ eventId, trackIds, disabled, onResult 
           ? `${songs(alreadyPresent.length)} ${alreadyPresent.length === 1 ? "was" : "were"} already on the playlist.`
           : "",
       ].filter(Boolean).join(" ");
+      if (remaining?.length) {
+        // The refreshed list filters the existing selection down to songs still pending.
+        onResult({
+          type: "error",
+          message: `${message} Spotify hasn’t confirmed ${songs(remaining.length)}. Wait ${retryAfter} ${retryAfter === 1 ? "second" : "seconds"}, then choose Add selected to retry.`,
+        }, true, false);
+        return;
+      }
       onResult({ type: "status", message }, true, true);
     } catch {
-      onResult({ type: "error", message: approvalFailure }, false, false);
+      onResult({ type: "error", message: approvalFailure }, true, false);
     } finally {
       setPending(false);
     }
