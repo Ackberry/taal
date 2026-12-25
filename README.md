@@ -297,7 +297,7 @@ Spotify documents no idempotency key for adding tracks. When the outcome is unkn
 
 The reservation is per event. Two events linked to the same Spotify playlist can both add the same song if their owners approve it at the same moment, because each reads the playlist before the other's add lands.
 
-Taal learns that two track IDs are the same song from a request Spotify relinked. If that request is removed after its song is added, a remaining request under the other ID can return to pending, and approving it adds a second version of the song.
+Taal learns that two track IDs are the same song from a request Spotify relinked. If that request is removed, or its guest leaves, after the song is added, a remaining request under the other ID can return to pending, and approving it adds a second version of the song.
 
 A guest can remove their submission, or leave, during an approval. The add still proceeds with the songs selected. If other submissions of that song remain, the song appears in the synced tracklist with their count. If none remain, it appears with a count of 0.
 
