@@ -17,11 +17,15 @@ export type EventRecord = {
   spotifyTracklist?: { revision: string; partCount: number };
   /** Reserves Spotify playlist creation for one approval at a time (#83). See `HostSongRequestApproval`. */
   spotifyPlaylistCreation?: SpotifyPlaylistCreation;
+  /** Reserves adding tracks to the linked playlist for one approval at a time (#84). */
+  spotifyPlaylistAdd?: SpotifyPlaylistAdd;
   /** Set when the host closes song requests (#78). Absent or null means requests are open. */
   songRequestsClosedAt?: Timestamp | null;
   /** The owner's scheduled closing time (#79). Requests close at this time unless it is cleared first. */
   songRequestsCloseAt?: Timestamp | null;
 };
+
+export type SpotifyPlaylistAdd = { attemptId: string; expiresAt: Timestamp };
 
 export type SpotifyPlaylistCreation = {
   /** The attempt that holds the reservation, or that held it last. */

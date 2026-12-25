@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
-import process from "node:process";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { Timestamp } from "firebase-admin/firestore";
 import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 import { encodeTracklist, readEventTracklist } from "../../src/lib/events/event-tracklist.ts";
 import { EventPlaylistUnavailable, HostEventPlaylist } from "../../src/lib/events/host-event-playlist.ts";
@@ -12,117 +11,19 @@ import {
   HostSongRequestApproval,
   parseApprovalTrackIds,
   PlaylistCreationInProgress,
+  PlaylistAddInProgress,
   SongRequestsNotPending,
 } from "../../src/lib/events/host-song-request-approval.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
 import { GuestSongRequests } from "../../src/lib/events/guest-song-requests.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
-import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
-import { SpotifyPlaylistError } from "../../src/lib/spotify/client.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
 import { SpotifyConnectionError } from "../../src/lib/spotify/connections.ts";
 import { appOrigin, signIn } from "../events/emulator-session.mjs";
 
-process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
-process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
-process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = "demo-taal";
-
-const db = getFirestore(getFirebaseAdminApp());
-const config = { clientId: "test-client", clientSecret: "test-secret", redirectUri: appOrigin + "/api/host/spotify/callback" };
-const accountId = "spotify-stable-account";
-const userId = "spotify-current-user";
-const eventName = "Approval event";
-const firstId = "4uLU6hMCjMI75M1A2tKUQC";
-const secondId = "7ouMYWpwJ422jRcDASZB7P";
-const unrequestedId = "1111111111111111111111";
-
-function storedTrack(id) {
-  return {
-    id, name: `Song ${id.slice(0, 4)}`, artists: ["First artist"], album: "Album", imageUrl: null, durationMs: null,
-    url: `https://open.spotify.com/track/${id}`,
-  };
-}
-
-async function fixture(t, fields = {}) {
-  const owner = await signIn();
-  const sessionKey = createHash("sha256").update(owner.cookie.slice(owner.cookie.indexOf("=") + 1)).digest("hex");
-  const approval = db.collection("hostAccounts").doc(owner.uid);
-  const connection = db.collection("spotifyConnections").doc(owner.uid);
-  const event = db.collection("events").doc(`test-${randomUUID()}`);
-  t.after(() => Promise.all([db.recursiveDelete(event), approval.delete(), connection.delete()]));
-  const batch = db.batch()
-    .create(approval, {})
-    .create(event, { ownerUid: owner.uid, name: eventName, startAt: null, listed: false, ...fields })
-    .create(connection, {
-      accountId,
-      connectionId: randomUUID(),
-      accessToken: "spotify-access",
-      refreshToken: "spotify-refresh",
-      accessTokenExpiresAt: Timestamp.fromMillis(Date.now() + 3_600_000),
-      scopes: ["playlist-read-private", "playlist-read-collaborative", "playlist-modify-private", "playlist-modify-public"],
-    });
-  for (const [index, id] of [firstId, secondId].entries()) {
-    const uid = `guest-${randomUUID()}`;
-    const participantId = eventAccountKey(uid);
-    batch.create(event.collection("songRequests").doc(`${participantId}_${id}`), {
-      uid, participantId, trackId: id, track: storedTrack(id), name: `Guest ${index}`,
-      createdAt: Timestamp.fromMillis(Date.now() - 1_000 + index),
-    });
-  }
-  await batch.commit();
-  return { owner, approval, connection, event, session: { uid: owner.uid, sessionKey } };
-}
-
-/**
- * Fake Spotify Web API for the connected account. `onCreate` runs for each create request with the playlist
- * Spotify would make. It can return a response instead of the default 201, after storing the playlist or not.
- */
-function spotify({ onCreate } = {}) {
-  const state = { account: accountId, creates: [], lists: 0, playlists: [], calls: 0 };
-  const send = async (url, options = {}) => {
-    state.calls++;
-    assert.equal(url.origin, "https://api.spotify.com");
-    assert.equal(options.headers.authorization, "Bearer spotify-access");
-    const method = options.method ?? "GET";
-    if (url.pathname === "/v1/me") return globalThis.Response.json({ account_id: state.account, id: userId });
-    if (url.pathname === "/v1/me/playlists" && method === "POST") {
-      const body = JSON.parse(options.body);
-      state.creates.push(body);
-      const playlist = { id: `created${state.creates.length}`, name: body.name, description: body.description,
-        public: body.public, owner: { id: userId } };
-      const custom = await onCreate?.(playlist, state);
-      if (custom) return custom;
-      state.playlists.push(playlist);
-      return globalThis.Response.json(playlist, { status: 201 });
-    }
-    if (url.pathname === "/v1/me/playlists") {
-      state.lists++;
-      return globalThis.Response.json({ items: state.playlists, next: null });
-    }
-    const playlist = state.playlists.find(({ id }) => url.pathname === `/v1/playlists/${id}`);
-    assert.ok(playlist && method === "GET", `${method} ${url.pathname}`);
-    return globalThis.Response.json(playlist);
-  };
-  return { state, send, approvals: new HostSongRequestApproval(config, db, send) };
-}
-
-async function expectPending(event, ownerUid, ids = [firstId, secondId]) {
-  const review = await new HostSongRequests(db).review(event.id, ownerUid);
-  assert.equal(review.status, "ready");
-  assert.deepEqual(review.tracks.map(({ track }) => track.id), ids);
-  assert.equal((await event.collection("songRequests").count().get()).data().count, 2);
-}
-
-async function expectUnlinked(event) {
-  const saved = (await event.get()).data();
-  assert.equal(saved.spotifyPlaylist, undefined);
-  assert.equal(saved.spotifyTracklist, undefined);
-  assert.notEqual(saved.spotifyPlaylistCreation?.active, true, "a failed attempt released its reservation");
-}
-
-function errorCode(code) {
-  return (error) => error instanceof SpotifyPlaylistError && error.code === code;
-}
+import {
+  db, config, accountId, userId, eventName, firstId, secondId, unrequestedId, fixture, spotify, expectPending, expectUnlinked, approved, errorCode,
+} from "./approval-fixtures.mjs";
 
 test("submitting a request and viewing the queue create no playlist", async (t) => {
   const { owner, event, session } = await fixture(t);
@@ -163,12 +64,12 @@ test("submitting a request and viewing the queue create no playlist", async (t) 
   assert.equal(saved.spotifyPlaylistCreation, undefined);
 });
 
-test("the first approval requests private visibility and links the event playlist with an empty tracklist", async (t) => {
+test("the first approval requests private visibility, links the event playlist, and adds the track", async (t) => {
   const { event, session } = await fixture(t);
   const { state, approvals } = spotify();
 
   const result = await approvals.approve(event.id, session, [firstId]);
-  assert.deepEqual(result, { playlist: { id: "created1", name: eventName }, created: true });
+  assert.deepEqual(result, approved({ id: "created1", name: eventName }, true, [firstId]));
   assert.equal(state.creates.length, 1);
   const [body] = state.creates;
   assert.equal(body.name, eventName);
@@ -178,20 +79,19 @@ test("the first approval requests private visibility and links the event playlis
   const saved = (await event.get()).data();
   assert.deepEqual(saved.spotifyPlaylist, { id: "created1", name: eventName, accountId });
   assert.ok(saved.spotifyPlaylistLinkId);
-  assert.equal(saved.spotifyTracklist.partCount, encodeTracklist([]).length);
   assert.equal(saved.spotifyPlaylistCreation, undefined);
-  assert.deepEqual(await readEventTracklist(event.id, db), []);
+  assert.equal(saved.spotifyPlaylistAdd, undefined);
+  assert.deepEqual(await readEventTracklist(event.id, db), [{ id: firstId, name: "Song 4uLU", artists: ["First artist"] }]);
   const audit = await event.collection("auditEntries").get();
-  assert.deepEqual(audit.docs.map((doc) => doc.get("action")), ["event_spotify_playlist_created"]);
+  assert.deepEqual(audit.docs.map((doc) => doc.get("action")).sort(),
+    ["event_spotify_playlist_created", "event_spotify_tracks_added"]);
 
-  // The songs were not added to Spotify; every request is still pending in the review queue.
-  await expectPending(event, session.uid);
+  // The unselected request stays pending.
+  await expectPending(event, session.uid, [secondId]);
 
-  // Later approvals reuse the link without calling Spotify.
-  const calls = state.calls;
-  assert.deepEqual(await approvals.approve(event.id, session, [firstId, secondId]),
-    { playlist: { id: "created1", name: eventName }, created: false });
-  assert.equal(state.calls, calls);
+  // Later approvals reuse the link.
+  assert.deepEqual(await approvals.approve(event.id, session, [secondId]),
+    approved({ id: "created1", name: eventName }, false, [secondId]));
   assert.equal(state.creates.length, 1);
 });
 
@@ -202,10 +102,10 @@ test("approval accepts a public playlist and reuses it on retry", async (t) => {
   });
   const first = await approvals.approve(event.id, session, [firstId]);
   assert.equal(first.created, true);
-  const retry = await approvals.approve(event.id, session, [firstId]);
-  assert.deepEqual(retry, { playlist: first.playlist, created: false });
+  const retry = await approvals.approve(event.id, session, [secondId]);
+  assert.deepEqual(retry, approved(first.playlist, false, [secondId]));
   assert.equal(state.creates.length, 1);
-  await expectPending(event, session.uid);
+  await expectPending(event, session.uid, []);
 });
 
 // Without the reservation, the second approval would wait on the held create call, so fail instead of hanging.
@@ -228,23 +128,28 @@ test("concurrent approvals make one Spotify create call and share the playlist",
   release();
   assert.equal((await first).created, true);
   assert.deepEqual(await approvals.approve(event.id, session, [secondId]),
-    { playlist: { id: "created1", name: eventName }, created: false });
+    approved({ id: "created1", name: eventName }, false, [secondId]));
   assert.equal(state.creates.length, 1);
 
-  // Many approvals at once still produce a single create call.
+  // Many approvals at once still produce a single create call and a single add.
   const { event: other, session: otherSession } = await fixture(t);
   const burst = spotify();
   const results = await Promise.allSettled(
     Array.from({ length: 5 }, () => burst.approvals.approve(other.id, otherSession, [firstId])),
   );
   assert.equal(burst.state.creates.length, 1);
+  assert.deepEqual(burst.state.adds, [[firstId]]);
   for (const result of results) {
-    if (result.status === "rejected") assert.ok(result.reason instanceof PlaylistCreationInProgress, String(result.reason));
-    else assert.equal(result.value.playlist.id, "created1");
+    if (result.status === "rejected") {
+      assert.ok([PlaylistCreationInProgress, PlaylistAddInProgress, SongRequestsNotPending]
+        .some((type) => result.reason instanceof type), String(result.reason));
+    } else {
+      assert.equal(result.value.playlist.id, "created1");
+    }
   }
 });
 
-test("an existing playlist selection is kept without calling Spotify", async (t) => {
+test("an existing playlist selection is kept and receives the tracks", async (t) => {
   const chosen = { id: "chosenPlaylist", name: "Chosen playlist" };
   const parts = encodeTracklist([]);
   const { event, session } = await fixture(t, {
@@ -253,9 +158,11 @@ test("an existing playlist selection is kept without calling Spotify", async (t)
   });
   await Promise.all(parts.map((data, index) => event.collection("tracklistParts").doc(String(index)).set({ data })));
   const { state, approvals } = spotify();
+  state.playlists.push({ ...chosen, owner: { id: userId } });
 
-  assert.deepEqual(await approvals.approve(event.id, session, [firstId]), { playlist: chosen, created: false });
-  assert.equal(state.calls, 0);
+  assert.deepEqual(await approvals.approve(event.id, session, [firstId]), approved(chosen, false, [firstId]));
+  assert.equal(state.creates.length, 0);
+  assert.equal(state.lists, 0);
   assert.deepEqual((await event.get()).get("spotifyPlaylist"), { ...chosen, accountId });
 });
 
@@ -272,7 +179,8 @@ test("a playlist the owner links during creation is kept", async (t) => {
   });
 
   assert.deepEqual(await fake.approvals.approve(event.id, session, [firstId]),
-    { playlist: { id: chosen.id, name: chosen.name }, created: false });
+    approved({ id: chosen.id, name: chosen.name }, false, [firstId]));
+  assert.deepEqual(chosen.items.map(({ id }) => id), [firstId]);
   const saved = (await event.get()).data();
   assert.deepEqual(saved.spotifyPlaylist, { id: chosen.id, name: chosen.name, accountId });
   assert.equal(saved.spotifyPlaylistCreation, undefined);
@@ -297,11 +205,11 @@ test("an expired reservation is taken over, and the stalled attempt's playlist i
   );
 
   assert.deepEqual(await approvals.approve(event.id, session, [firstId]),
-    { playlist: { id: "stalledPlaylist", name: eventName }, created: true });
+    approved({ id: "stalledPlaylist", name: eventName }, true, [firstId]));
   assert.equal(state.creates.length, 0);
   assert.equal(state.lists, 1);
   assert.equal((await event.get()).get("spotifyPlaylist").id, "stalledPlaylist");
-  await expectPending(event, session.uid);
+  await expectPending(event, session.uid, [secondId]);
 });
 
 test("an expired reservation with no recoverable playlist creates one", async (t) => {
@@ -337,7 +245,7 @@ test("failed creation leaves requests pending, and a retry works", async (t) => 
     fail = false;
     assert.equal((await approvals.approve(event.id, session, [firstId])).created, true, failure.name);
     assert.equal(state.creates.length, 2, failure.name);
-    await expectPending(event, session.uid);
+    await expectPending(event, session.uid, [secondId]);
   }
 });
 
@@ -360,7 +268,7 @@ test("a retry after an ambiguous failure links the playlist Spotify did create",
 
   fail = false;
   assert.deepEqual(await approvals.approve(event.id, session, [firstId]),
-    { playlist: { id: "created1", name: eventName }, created: true });
+    approved({ id: "created1", name: eventName }, true, [firstId]));
   assert.equal(state.creates.length, 1, "no duplicate playlist");
   assert.equal((await event.get()).get("spotifyPlaylistCreation"), undefined);
 });
@@ -392,7 +300,7 @@ test("failed saves of a recovered playlist keep the marker that finds it", async
 
   reconnect = false;
   assert.deepEqual(await approvals.approve(event.id, session, [firstId]),
-    { playlist: { id: "created1", name: eventName }, created: true });
+    approved({ id: "created1", name: eventName }, true, [firstId]));
   assert.equal(state.creates.length, 1, "no duplicate playlist");
 });
 
@@ -422,7 +330,7 @@ test("Spotify must be connected to the same account for the whole approval", asy
   fake.state.account = "spotify-other-account";
   const lists = fake.state.lists;
   assert.deepEqual(await fake.approvals.approve(switched.id, switchedSession, [firstId]),
-    { playlist: { id: "created2", name: eventName }, created: true });
+    approved({ id: "created2", name: eventName }, true, [firstId]));
   assert.equal(fake.state.lists, lists);
   assert.equal((await switched.get()).get("spotifyPlaylist").accountId, "spotify-other-account");
 
@@ -493,15 +401,14 @@ test("the approval route checks the session, origin, owner, and input", async (t
   await expectError(await post(await signIn()), 404, "event_unavailable");
   await expectError(await post(owner, { trackIds: [unrequestedId] }), 409, "tracks_not_pending");
 
-  // A linked playlist is reused, so this succeeds without reaching Spotify.
+  // A playlist linked under another Spotify account is refused before any Spotify request.
   const parts = encodeTracklist([]);
   await event.update({
-    spotifyPlaylist: { id: "linkedPlaylist", name: "Linked", accountId },
+    spotifyPlaylist: { id: "linkedPlaylist", name: "Linked", accountId: "spotify-other-account" },
+    spotifyPlaylistLinkId: randomUUID(),
     spotifyTracklist: { revision: randomUUID(), partCount: parts.length },
   });
   await Promise.all(parts.map((data, index) => event.collection("tracklistParts").doc(String(index)).set({ data })));
-  const response = await post(owner, { trackIds: [firstId, secondId] });
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), { playlist: { id: "linkedPlaylist", name: "Linked" }, created: false });
+  await expectError(await post(owner, { trackIds: [firstId, secondId] }), 409, "playlist_unavailable");
+  assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined);
 });
