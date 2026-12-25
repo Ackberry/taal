@@ -181,6 +181,9 @@ jobs:
       - name: Event access scenarios
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:event-access-scenarios
+      - name: Attendance scenarios
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:attendance-scenarios
       - name: RSVP
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:rsvp
