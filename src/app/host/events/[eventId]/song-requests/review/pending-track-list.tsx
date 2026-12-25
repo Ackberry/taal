@@ -9,9 +9,19 @@ import ApproveSelected, { type ApprovalFeedback } from "./approve-selected";
 
 const failureMessage = "Couldn’t remove the song request. Try again.";
 
+type ListName = "pending" | "linked";
+
+/** The outcome of a removal, shown under the list heading or, for a failure that keeps focus, under the button. */
+type RemovalFeedback = { list: ListName; type: "status" | "error"; message: string; at: "heading" | "button" };
+
 type Removal = {
   busy: boolean;
   requestId: string | null;
+  /** The request whose button last started a removal. Its error region is mounted before the result arrives. */
+  lastRequestId: string | null;
+  /** A failure that leaves focus on the button. */
+  buttonError: string | null;
+  buttonErrorRef: RefObject<HTMLParagraphElement | null>;
   submit: (submission: HostSongSubmission) => void;
 };
 
@@ -82,6 +92,10 @@ function RequestTrackList({
                         >
                           {removal.requestId === submission.id ? "Removing…" : "Remove request"}
                         </button>
+                        {removal.lastRequestId === submission.id && (
+                          // Mounted when the removal starts, so a failure is announced when its text arrives.
+                          <p ref={removal.buttonErrorRef} className="error" role="alert">{removal.buttonError ?? ""}</p>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -107,9 +121,12 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const linkedHeading = useRef<HTMLHeadingElement>(null);
   const successMessage = useRef<HTMLParagraphElement>(null);
   const approvalError = useRef<HTMLParagraphElement>(null);
+  const pendingNotice = useRef<HTMLParagraphElement>(null);
+  const removalError = useRef<HTMLParagraphElement>(null);
   const [selected, setSelected] = useState(() => new Set<string>());
   const [removing, setRemoving] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<ApprovalFeedback | null>(null);
+  const [lastRemoval, setLastRemoval] = useState<{ list: ListName; requestId: string } | null>(null);
+  const [feedback, setFeedback] = useState<RemovalFeedback | null>(null);
   const [approval, setApproval] = useState<ApprovalFeedback | null>(null);
   const [approving, setApproving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
@@ -125,6 +142,21 @@ export default function SongRequestReview({ eventId, pending, linked }: {
       successMessage.current?.scrollIntoView({ block: "nearest" });
     }
   }, [approval, refreshing]);
+
+  // Keep the removal result on screen. Focus is on the list heading, with the result right below it, unless the
+  // removal failed and focus stayed on its button. This runs again after the refresh, which can shorten the page.
+  useEffect(() => {
+    if (!feedback) return;
+    if (feedback.at === "button") {
+      removalError.current?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const [heading, notice] = feedback.list === "pending"
+      ? [pendingHeading.current, pendingNotice.current]
+      : [linkedHeading.current, successMessage.current];
+    heading?.scrollIntoView({ block: "nearest" });
+    notice?.scrollIntoView({ block: "nearest" });
+  }, [feedback, refreshing]);
 
   function toggleTrack(id: string, checked: boolean) {
     setSelected((current) => {
@@ -148,11 +180,15 @@ export default function SongRequestReview({ eventId, pending, linked }: {
     if (refresh) startRefresh(() => router.refresh());
   }
 
-  async function remove({ id, version }: HostSongSubmission, heading: HTMLHeadingElement | null) {
+  async function remove({ id, version }: HostSongSubmission, list: ListName) {
     if (busy) return;
 
+    const heading = list === "pending" ? pendingHeading.current : linkedHeading.current;
+    const result = (type: RemovalFeedback["type"], message: string, at: RemovalFeedback["at"]) =>
+      setFeedback({ list, type, message, at });
     setFeedback(null);
     setApproval(null);
+    setLastRemoval({ list, requestId: id });
     setRemoving(id);
     try {
       const response = await fetch(
@@ -161,31 +197,48 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         { method: "DELETE" },
       );
       if (response.ok) {
-        setFeedback({ type: "status", message: "Song request removed." });
+        result("status", "Song request removed.", "heading");
       } else {
         const error = await response.json().catch(() => null);
-        setFeedback({ type: "error", message: typeof error?.message === "string" ? error.message : failureMessage });
-        if (response.status !== 409) return;
+        const message = typeof error?.message === "string" ? error.message : failureMessage;
+        // Only a changed request refreshes the list. Otherwise the button stays, so focus stays on it to retry.
+        if (response.status !== 409) {
+          result("error", message, "button");
+          return;
+        }
+        result("error", message, "heading");
       }
 
       // The focused button may disappear or belong to a newer submission after the refresh.
       heading?.focus();
       startRefresh(() => router.refresh());
     } catch {
-      setFeedback({ type: "error", message: failureMessage });
+      result("error", failureMessage, "button");
     } finally {
       setRemoving(null);
     }
   }
 
+  const notice = (list: ListName) => feedback?.at === "heading" && feedback.list === list ? feedback : null;
+  const pendingResult = notice("pending");
+  const linkedResult = notice("linked");
+  const buttonError = (list: ListName) => feedback?.at === "button" && feedback.list === list ? feedback.message : null;
+  const lastRequestId = (list: ListName) => lastRemoval?.list === list ? lastRemoval.requestId : null;
+
   return (
     <>
-      <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
-      {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
       <RequestTrackList
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
         tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
-        removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
+        // Focus moves to this heading after a removal from this list, so the result shows right below it. The
+        // region stays mounted so the result is announced once.
+        intro={<p ref={pendingNotice} role="status" className={pendingResult?.type === "error" ? "error" : "invite-meta"}>
+          {pendingResult?.message ?? ""}
+        </p>}
+        removal={{
+          busy, requestId: removing, lastRequestId: lastRequestId("pending"), buttonError: buttonError("pending"),
+          buttonErrorRef: removalError, submit: (submission) => void remove(submission, "pending"),
+        }}
         outro={approval?.type === "error" && (
           // Right after the button, so the failure shows where the host acted, even on a long list.
           <p ref={approvalError} className="error" role="alert">
@@ -204,12 +257,15 @@ export default function SongRequestReview({ eventId, pending, linked }: {
       <RequestTrackList
         id="linked-tracks" title="Linked tracklist" emptyMessage="No synced tracks."
         tracks={linked} headingRef={linkedHeading}
-        // Focus moves to this heading after an approval, so the result shows right below it. The region stays
-        // mounted so the result is announced once.
-        intro={<p ref={successMessage} role="status" className="invite-meta">
-          {approval?.type === "status" ? approval.message : ""}
+        // Focus moves to this heading after an approval or a removal from this list, so the result shows right below
+        // it. The region stays mounted so the result is announced once.
+        intro={<p ref={successMessage} role="status" className={linkedResult?.type === "error" ? "error" : "invite-meta"}>
+          {approval?.type === "status" ? approval.message : linkedResult?.message ?? ""}
         </p>}
-        removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, linkedHeading.current) }}
+        removal={{
+          busy, requestId: removing, lastRequestId: lastRequestId("linked"), buttonError: buttonError("linked"),
+          buttonErrorRef: removalError, submit: (submission) => void remove(submission, "linked"),
+        }}
       />
     </>
   );
