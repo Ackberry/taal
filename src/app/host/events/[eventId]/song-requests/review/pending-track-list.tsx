@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
 import type { SongRequestReviewTrack, HostSongSubmission } from "@/lib/events/host-song-requests";
 import { spotifyTrackUrl } from "@/lib/spotify/track";
-import ApproveSelected from "./approve-selected";
+import ApproveSelected, { type ApprovalFeedback } from "./approve-selected";
 
 const failureMessage = "Couldn’t remove the song request. Try again.";
 
@@ -15,7 +16,7 @@ type Removal = {
 };
 
 function RequestTrackList({
-  id, title, emptyMessage, tracks, headingRef, removal, selection, children,
+  id, title, emptyMessage, tracks, headingRef, removal, selection, intro, outro, children,
 }: {
   id: string;
   title: string;
@@ -24,11 +25,16 @@ function RequestTrackList({
   headingRef: RefObject<HTMLHeadingElement | null>;
   removal: Removal;
   selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void };
+  /** Shown right below the heading, even when the list is empty. */
+  intro?: ReactNode;
+  /** Shown after the list and `children`, even when the list is empty. */
+  outro?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <section className="stack invite-panel" aria-labelledby={id}>
       <h2 id={id} ref={headingRef} tabIndex={-1}>{title}</h2>
+      {intro}
       {selection && tracks.length > 0 &&
         <p role="status">{tracks.filter(({ track }) => selection.selected.has(track.id)).length} selected</p>}
       {tracks.length === 0 ? (
@@ -86,6 +92,7 @@ function RequestTrackList({
         </ul>
       )}
       {tracks.length > 0 && children}
+      {outro}
     </section>
   );
 }
@@ -98,11 +105,26 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const router = useRouter();
   const pendingHeading = useRef<HTMLHeadingElement>(null);
   const linkedHeading = useRef<HTMLHeadingElement>(null);
+  const successMessage = useRef<HTMLParagraphElement>(null);
+  const approvalError = useRef<HTMLParagraphElement>(null);
   const [selected, setSelected] = useState(() => new Set<string>());
   const [removing, setRemoving] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: "status" | "error"; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<ApprovalFeedback | null>(null);
+  const [approval, setApproval] = useState<ApprovalFeedback | null>(null);
+  const [approving, setApproving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
-  const busy = removing !== null || refreshing;
+  const busy = removing !== null || refreshing || approving;
+
+  // Keep the approval result on screen. This runs again after the refresh, which can remove the whole pending list
+  // from above the success message and leave the scroll position far past it.
+  useEffect(() => {
+    if (approval?.type === "error") {
+      approvalError.current?.scrollIntoView({ block: "nearest" });
+    } else if (approval) {
+      linkedHeading.current?.scrollIntoView({ block: "nearest" });
+      successMessage.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [approval, refreshing]);
 
   function toggleTrack(id: string, checked: boolean) {
     setSelected((current) => {
@@ -113,10 +135,24 @@ export default function SongRequestReview({ eventId, pending, linked }: {
     });
   }
 
+  function approvalResult(result: ApprovalFeedback | null, refresh: boolean, approved: boolean) {
+    // A null result marks the start of a request.
+    setApproving(result === null);
+    setFeedback(null);
+    setApproval(result);
+    if (approved) {
+      // The added rows leave the pending list, so move focus to the tracklist they join.
+      setSelected(new Set());
+      linkedHeading.current?.focus();
+    }
+    if (refresh) startRefresh(() => router.refresh());
+  }
+
   async function remove({ id, version }: HostSongSubmission, heading: HTMLHeadingElement | null) {
     if (busy) return;
 
     setFeedback(null);
+    setApproval(null);
     setRemoving(id);
     try {
       const response = await fetch(
@@ -150,15 +186,29 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
         tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
+        outro={approval?.type === "error" && (
+          // Right after the button, so the failure shows where the host acted, even on a long list.
+          <p ref={approvalError} className="error" role="alert">
+            {approval.message}
+            {approval.code === "spotify_reconnect_required" &&
+              <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
+          </p>
+        )}
       >
         <ApproveSelected
           eventId={eventId} disabled={busy}
           trackIds={pending.filter(({ track }) => selected.has(track.id)).map(({ track }) => track.id)}
+          onResult={approvalResult}
         />
       </RequestTrackList>
       <RequestTrackList
         id="linked-tracks" title="Linked tracklist" emptyMessage="No synced tracks."
         tracks={linked} headingRef={linkedHeading}
+        // Focus moves to this heading after an approval, so the result shows right below it. The region stays
+        // mounted so the result is announced once.
+        intro={<p ref={successMessage} role="status" className="invite-meta">
+          {approval?.type === "status" ? approval.message : ""}
+        </p>}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, linkedHeading.current) }}
       />
     </>
