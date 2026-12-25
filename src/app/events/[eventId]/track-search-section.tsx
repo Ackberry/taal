@@ -52,7 +52,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   const router = useRouter();
   const inputId = useId();
   const hintId = useId();
-  const latestRequest = useRef<AbortController | null>(null);
+  const latestRequest = useRef<{ controller: AbortController; query: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
@@ -79,16 +79,19 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   }, [search, selected]);
 
   async function runSearch(text: string) {
+    const trimmed = text.trim();
+    // Ignore repeat submits of the same query or link while it is already in flight (even before React re-renders).
+    if (trimmed && latestRequest.current?.query === trimmed) return;
+
     // A new lookup replaces the previous choice, so a failed or unavailable link never leaves a stale selection.
     setSelected(null);
-    const trimmed = text.trim();
     if (!trimmed) {
       pendingScroll.current = "error";
       setSearch({ status: "failed", query: text, message: "Enter a song title, artist, or Spotify link.", canRetry: false });
       return;
     }
 
-    latestRequest.current?.abort();
+    latestRequest.current?.controller.abort();
     const request = lookupRequest(eventId, trimmed);
     if ("error" in request) {
       latestRequest.current = null;
@@ -98,7 +101,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
     }
     const { source, linkTrackId } = request;
     const controller = new AbortController();
-    latestRequest.current = controller;
+    latestRequest.current = { controller, query: trimmed };
     setSearch({ status: "loading", query: trimmed, source });
 
     let next: SearchState;
@@ -135,7 +138,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
       if (controller.signal.aborted) return;
       next = { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true };
     }
-    if (latestRequest.current !== controller) return;
+    if (latestRequest.current?.controller !== controller) return;
     latestRequest.current = null;
     pendingScroll.current = next.status === "failed" ? "error"
       : linkedTrack ? "selection"
@@ -178,7 +181,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
           <input ref={inputRef} id={inputId} type="search" name="q" value={query} maxLength={maxTrackLinkLength}
             aria-describedby={hintId} autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search"
             onChange={(event) => setQuery(event.target.value)} />
-          <button className="button" type="submit">
+          <button className="button" type="submit" aria-disabled={loading || undefined}>
             {loading ? "Searching…" : "Search"}
           </button>
         </div>
