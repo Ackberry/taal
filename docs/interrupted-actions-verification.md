@@ -95,7 +95,7 @@ Moderate. Nothing is added and nothing is reported as approved, so the host does
 
 When the approval request fails with a network error, the review page shows "Couldn’t reach Taal. Check the refreshed list before trying again." and calls `router.refresh()`. While offline, the refresh can't load, so Next.js falls back to a full page load of the same URL, which fails too. The console shows "Failed to fetch RSC payload … Falling back to browser navigation."
 
-This was seen on the dev server in all three host runs. A production build uses the same fallback, but it wasn't checked. Other host forms that refresh after a network error, such as the guest roster, blocked guests, and tracklist sharing, may do the same. Only approval was checked.
+This was seen on the dev server in all three host runs. A production build uses the same fallback, but it wasn't checked. Approval is the only form in the app that refreshes after a network error. The others show their message without refreshing.
 
 Steps to reproduce:
 
@@ -132,7 +132,7 @@ These were seen but aren't recorded as findings:
 - **Real Spotify**: its real errors, rate limits, and timeouts, and whether a track added after a timeout is found again by the check in A5 and A7.
 - **Real session lifetimes**: a session that expires after its full five days, and Firebase revocation on the deployed project.
 - **Secure cookies over HTTPS** on the deployment's domain, including the `__Host-` cookie prefix.
-- **Google sign-in** when signing in again. Only phone sign-in on the Auth emulator was used.
+- **Google sign-in** when signing in again. Only phone sign-in on the Auth emulator was used. #99 and #100 cover signing in on the pilot domain.
 - **Deployment latency and cold starts**, which change how often a reload or tab close lands mid-request.
 
 ## Not covered
