@@ -1,7 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import {
+  createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type Ref,
+} from "react";
 import type { ConfirmedGuestEvent } from "@/lib/events/event-access";
 import type { GuestSongRequest } from "@/lib/events/guest-song-requests";
 import {
@@ -10,12 +12,24 @@ import {
 import type { SpotifyTrack } from "@/lib/spotify/track";
 import EventDetailsList from "./event-details-list";
 
+type SentRequest = { status: "sent"; repeated: boolean; saved: GuestSongRequest; event: ConfirmedGuestEvent | null };
+
 type RequestState =
   | { status: "idle" }
   | { status: "sending" }
-  | { status: "sent"; repeated: boolean; saved: GuestSongRequest; event: ConfirmedGuestEvent | null }
+  | SentRequest
   // `waitUntil` holds back the retry button until a rate limit's Retry-After has passed.
   | { status: "failed"; message: string; field: "name" | null; canRetry: boolean; waitUntil?: number };
+
+/** A result that arrived after requests closed and the form was removed. */
+export type LateRequestResult = SentRequest | { status: "failed"; message: string };
+
+/** Lets the section around the form keep a result that would otherwise go away with the form. */
+export const SongRequestResults = createContext<{
+  /** The confirmation on screen now, or `null` when none is. */
+  onConfirmationChange: (sent: SentRequest | null) => void;
+  onLateResult: (result: LateRequestResult) => void;
+}>({ onConfirmationChange: () => {}, onLateResult: () => {} });
 
 const unavailableMessage = "Couldn’t send your request. Try again.";
 
@@ -32,6 +46,26 @@ function readSavedRequest(body: unknown): { saved: GuestSongRequest; event: Conf
 
 function describeSavedTrack({ name, artists }: SpotifyTrack) {
   return artists.length ? `${name} by ${artists.join(", ")}` : name;
+}
+
+export function SongRequestConfirmation({ sent, ref, children }: {
+  sent: SentRequest;
+  ref?: Ref<HTMLElement>;
+  children?: ReactNode;
+}) {
+  const headingId = useId();
+  return (
+    <section ref={ref} className="song-request-success stack" tabIndex={-1} aria-labelledby={headingId}>
+      <h3 id={headingId}>{sent.repeated ? "Already requested" : "Request sent to the host"}</h3>
+      <dl>
+        <dt>Song</dt>
+        <dd>{describeSavedTrack(sent.saved.track)}</dd>
+        <dt>Requested as</dt>
+        <dd>{sent.saved.name}</dd>
+      </dl>
+      {children}
+    </section>
+  );
 }
 
 type SongRequestFormProps = {
@@ -52,11 +86,25 @@ export default function SongRequestForm({ eventId, trackId, trackLabel, name, on
   const nameId = useId();
   const hintId = useId();
   const errorId = useId();
-  const successHeadingId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const successRef = useRef<HTMLElement>(null);
   const [request, setRequest] = useState<RequestState>({ status: "idle" });
   const sent = request.status === "sent";
+  const { onConfirmationChange, onLateResult } = useContext(SongRequestResults);
+  const mounted = useRef(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (request.status !== "sent") return;
+    onConfirmationChange(request);
+    return () => onConfirmationChange(null);
+  }, [request, onConfirmationChange]);
 
   useEffect(() => {
     // Move keyboard and screen reader focus to the confirmation once the server has saved the request.
@@ -88,6 +136,8 @@ export default function SongRequestForm({ eventId, trackId, trackLabel, name, on
 
     setRequest({ status: "sending" });
     let next: RequestState;
+    // Without a clear answer from the server, the request may or may not have been saved.
+    let refused = false;
     try {
       const response = await fetch(`/api/events/${encodeURIComponent(eventId)}/song-requests`, {
         method: "POST",
@@ -104,6 +154,7 @@ export default function SongRequestForm({ eventId, trackId, trackLabel, name, on
       } else if (response.ok) {
         next = { status: "failed", message: unavailableMessage, field: null, canRetry: true };
       } else {
+        refused = response.status < 500;
         const message = typeof body?.message === "string" ? body.message : unavailableMessage;
         if (response.status === 401 || response.status === 403 ||
             (response.status === 404 && body?.code !== "track_unavailable") ||
@@ -124,6 +175,13 @@ export default function SongRequestForm({ eventId, trackId, trackLabel, name, on
       }
     } catch {
       next = { status: "failed", message: unavailableMessage, field: null, canRetry: true };
+    }
+    if (!mounted.current) {
+      onLateResult(next.status === "sent" ? next : {
+        status: "failed",
+        message: refused ? `Your request for ${trackLabel} wasn’t sent.` : `We couldn’t confirm your request for ${trackLabel}.`,
+      });
+      return;
     }
     setRequest(next);
     if (next.status === "failed" && next.waitUntil !== undefined) setWaitUntil(next.waitUntil);
@@ -167,22 +225,14 @@ export default function SongRequestForm({ eventId, trackId, trackLabel, name, on
       </div>
       <p className="track-search-status" role="status">{statusText}</p>
       {request.status === "sent" && (
-        <section ref={successRef} className="song-request-success stack" tabIndex={-1}
-          aria-labelledby={successHeadingId}>
-          <h3 id={successHeadingId}>{request.repeated ? "Already requested" : "Request sent to the host"}</h3>
-          <dl>
-            <dt>Song</dt>
-            <dd>{describeSavedTrack(request.saved.track)}</dd>
-            <dt>Requested as</dt>
-            <dd>{request.saved.name}</dd>
-          </dl>
+        <SongRequestConfirmation ref={successRef} sent={request}>
           {request.event ? (
             <>
               <h4>Event details</h4>
               <EventDetailsList details={request.event.details} />
             </>
           ) : <p>Event details aren’t available right now.</p>}
-        </section>
+        </SongRequestConfirmation>
       )}
       {request.status === "failed" && (
         <p id={errorId} className="error" role="alert">{request.message}</p>
