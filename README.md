@@ -547,13 +547,15 @@ With Next.js and both emulators running, run `npm run test:event-announcements` 
 
 ## Host guest confirmation
 
-From **Your events**, open **Manage guests and capacity** for the event. Enter the guest’s sign-in email or U.S. phone number under **Add a guest**. If the event is full, save a higher capacity on the same page and submit the guest again.
+From **Your events**, open **Manage guests and capacity** for the event. Enter the guest’s sign-in email or U.S. phone number under **Add a guest**. If the event is full, save a higher capacity on the same page and submit the guest again. After too many lookups, the form shows the time when the host can try again, keeps what they typed, and says when the wait is over.
 
 `POST /api/host/events/{eventId}/guests` requires the event owner’s verified session, the app’s origin, and JSON `{ signIn }`. Enter the full verified Google sign-in email or U.S. sign-in phone number. Email matches are case-insensitive and U.S. phone formatting is normalized. A successful request returns `200` with `{ rsvpStatus: "confirmed" }`. The guest can open the ordinary event URL without redeeming an invite. Repeating a successful addition returns the same status and consumes no extra spot.
 
-Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for an inaccessible event, `404 guest_unavailable` for an ineligible or unmatched account, `409 capacity_reached` when no eligible spot remains after applying waitlist priority, `415 invalid_content_type`, or `503 events_unavailable`. A rejected addition leaves attendance unchanged. Responses use `Cache-Control: no-store`.
+Each host can make 60 lookups in a 10-minute window, counted across all their events. The window starts with the first counted lookup, and the count resets when it ends. Every valid request for an event the host owns counts, whether or not it finds or adds a guest. The server checks ownership and counts the lookup in one transaction before it looks up an account, so simultaneous requests can't pass the limit. The count is stored at `guestLookupAttempts/{accountKey}`, one document per host.
 
-With Next.js and both emulators running, run `npm run test:host-guests` to check account eligibility, event access, and capacity.
+Errors contain `{ code, message }`. Expect `400 invalid_input`, `401 sign_in_required`, `403 invalid_origin`, `404 event_unavailable` for an inaccessible event, `404 guest_unavailable` for an ineligible or unmatched account, `409 capacity_reached` when no eligible spot remains after applying waitlist priority, `429 rate_limited` with a `Retry-After` header in seconds over the lookup limit, `415 invalid_content_type`, or `503 events_unavailable`. A rejected addition leaves attendance unchanged. Responses use `Cache-Control: no-store`.
+
+With Next.js and both emulators running, run `npm run test:host-guests` to check account eligibility, event access, capacity, and the lookup limit.
 
 ## Host guest removal
 
