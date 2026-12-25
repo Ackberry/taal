@@ -11,7 +11,7 @@ A check of what guests and hosts see, and what is stored, when a song request (#
 | Viewport | 1280×800 CSS pixels |
 | Browser | Headless Chrome 159 through Playwright, plain desktop context, locale `en-US` |
 | Environment | Local Firebase Auth, Firestore, and Storage emulators (project `demo-taal`) with `npm run dev` on Node.js 25. Spotify was simulated: a stub inside the dev server answered catalog search and track lookups, and a local fake answered the host's playlist calls. Nothing reached Spotify. |
-| Result | All 25 steps ran, and 22 passed. No interruption stored a duplicate song request or added a duplicate playlist track, and no failure was reported as a success. No private event data was returned to a broken, missing, or wrong session. Two problems were found. Approving offline replaces the review page with the browser's offline error page (finding 1). A host whose session ends is sent to the homepage and stays there after signing in again, and the approval error gives no way to sign in (finding 2). |
+| Result | All 25 steps ran, and 22 passed. No interruption stored a duplicate song request or added a duplicate playlist track, and no failure was reported as a success. No private event data was returned to a broken, missing, or wrong session. Separate checks by a second tester confirmed the riskiest steps and the first two findings, and added a third. Approving offline replaces the review page with the browser's offline error page (finding 1). A host whose session ends is sent to the homepage and stays there after signing in again, and the approval error gives no way to sign in (finding 2). When a host's session ends while Spotify is adding a song, Taal reports a sign-in error although the song was added (finding 3). |
 
 ## Method
 
@@ -39,9 +39,11 @@ Sessions were broken in four ways, matching how the server checks them:
 
 A missing cookie was also checked. The session steps signed in again through the phone sign-in form on the page, with the code read from the Auth emulator.
 
-After every step, the scripts read Firestore and the Spotify fake directly: the guest's stored requests, the event's pending and approved requests, the playlist contents, and any approval hold. On screen they recorded live regions, headings, buttons, and the URL. For private data, they searched API responses, page HTML, and visible text for five strings that only an authorized viewer should see: the event name, a word from its private description, a word from its announcement, the host's first name, and the street address. Screenshots were taken at each step and read. They and the scripts are not committed.
+After every step, the scripts read Firestore and the Spotify fake directly: the guest's stored requests, the event's pending and approved requests, the playlist contents, and any approval hold. On screen they recorded live regions, headings, buttons, and the URL. For private data, they searched API responses, page HTML, and visible text for five strings that only an authorized viewer should see: the event name, a word from its private description, a word from its announcement, the last name given to other guests who requested songs, and the street address. Screenshots were taken at each step and read. They and the scripts are not committed.
 
 The console errors were the expected failed requests from the interruptions (offline, connection reset, 409, 429, 500, and 503) and Next.js's message that it fell back to a full page load in step A1. There were no uncaught page errors.
+
+A second tester then checked a sample with their own scripts, on the dev server and on a local production build: G2, G4, A1, A2, A5, A6, A7, A9, and S1 to S6. For A6 they waited out the real 60-second hold. The production build normally refuses the emulators and plain HTTP, so they removed those local-only restrictions in their own copy of the app. Results that come only from those checks are marked "checked separately".
 
 ## Results
 
@@ -71,7 +73,7 @@ The console errors were the expected failed requests from the interruptions (off
 | A8 | Spotify answers 429, then **Add selected** again | Pass. "Spotify is busy right now. Wait a moment and try again." Nothing was added. The retry added the song once. |
 | A9 | Reload while Spotify is adding, then **Add selected** on the same song, then look again | Pass. Right after the reload, the track was already on the playlist but the song still showed as pending, because Taal had not yet heard back. **Add selected** on it was refused with "Taal is already adding songs to this event’s playlist. Try again in 118 seconds." Once the add finished, the song was approved, with one copy on the playlist. |
 | A10 | Close the tab while Spotify is adding, then open the review page again | Pass. The song showed as approved, with one copy on the playlist. |
-| A11 | Playlist contents after A1 to A10 | Pass. Eleven songs, one copy each, after 13 add calls to the Spotify fake. |
+| A11 | Playlist contents after A1 to A10 | Pass. Eleven songs, one copy each, after 13 add calls to the Spotify fake. Ten came from A1 to A10, and one was on the playlist from the start. |
 
 ### Sessions
 
@@ -80,7 +82,7 @@ The console errors were the expected failed requests from the interruptions (off
 | S1 | Fresh requests with a valid, expired, revoked, signed out elsewhere, tampered, and missing cookie | Pass. With a valid cookie, the guest and host got their data, and the tracklist API answered 403 because sharing was off. With every other cookie, the guest's event page answered 200 with "Sign in to view the event" and none of the private strings, the guest APIs (event, announcements, tracklist, search, and song requests) answered 401 `sign_in_required`, the host pages redirected to `/` with 307, and the host APIs (review, requests, and approve) answered 401. No private string appeared in any of these responses. |
 | S2 | Guest page open, session expired, revoked, or signed out elsewhere, then **Request this song**, then sign in again | Pass. The request was refused with 401, and the page refreshed to the sign-in form, with no private text on screen. Signing in again returned the guest to the event page with "You’re going.". Nothing was stored for the refused request. |
 | S3 | Guest page open, session expired, then sign in as a different account that isn't a guest | Pass. The page became the 404 page, with no private strings in the HTML. |
-| S4 | Host review page open, session expired or revoked, then **Add selected** | **Fail.** "Sign in again to approve song requests." was shown as an alert, and nothing was added. The page kept showing the review list and had no sign-in form or link. See finding 2. |
+| S4 | Host review page open, session expired or revoked, then **Add selected** | **Fail**, also after signing out elsewhere or with a tampered cookie (checked separately). "Sign in again to approve song requests." was shown as an alert, and nothing was added. The page kept showing the review list and had no sign-in form or link. See finding 2. |
 | S5 | Host review page opened fresh with an expired session, then sign in | **Fail.** The server redirected to `/`, which showed the sign-in form. After signing in, the host stayed on the homepage instead of returning to the review page. See finding 2. |
 | S6 | Host review page and its API as a different signed-in account | Pass. The page was the 404 page, and the API answered 404 `event_unavailable`. Neither contained a private string. |
 | S7 | The guest's stored requests after S1 to S3 | Pass. Only the one request sent with a valid cookie in S1 was stored. |
@@ -95,7 +97,9 @@ Moderate. Nothing is added and nothing is reported as approved, so the host does
 
 When the approval request fails with a network error, the review page shows "Couldn’t reach Taal. Check the refreshed list before trying again." and calls `router.refresh()`. While offline, the refresh can't load, so Next.js falls back to a full page load of the same URL, which fails too. The console shows "Failed to fetch RSC payload … Falling back to browser navigation."
 
-This was seen on the dev server in all three host runs. A production build uses the same fallback, but it wasn't checked. Approval is the only form in the app that refreshes after a network error. The others show their message without refreshing.
+This was seen on the dev server in all three host runs, and three out of three times on both the dev server and a production build when checked separately. It happens only if the browser is still offline when the page refreshes. If only the approval request fails, the page, the selection, and Taal's message stay. Approval is the only form in the app that refreshes after a network error. The others show their message without refreshing.
+
+A guest can lose the event page the same way without pressing anything (checked separately, once on each build). At a scheduled closing time, the countdown refreshes the page. If the guest is offline then, the browser's offline page replaces it.
 
 Steps to reproduce:
 
@@ -116,19 +120,33 @@ Steps to reproduce:
 2. End the session, for example by signing out in another tab.
 3. Press **Add selected**. Then reload, and sign in on the page you land on.
 
+### 3. A host whose session ends during an approval is told to sign in, although the song was added
+
+Minor. This was checked separately, on both builds. If the session expires or the host signs out elsewhere while Spotify is adding a song, the song reaches the playlist. Taal then shows "Sign in again to approve song requests." and keeps the song pending. Nothing says it may already be on the playlist. After signing in, approving it again reports that it was already there and adds no duplicate.
+
+If the sign-out comes earlier, while Taal is still reading the playlist, Taal still sends the add. If the session is revoked instead, the approval finishes, but the page goes to `/` and the host doesn't see the success message.
+
+Steps to reproduce:
+
+1. As a host with a connected playlist, open the review page, select a pending song, and press **Add selected**.
+2. While Spotify is adding the song, sign out in another browser session that uses the same cookie.
+3. Compare the message and the pending list with the playlist.
+
 ## Notes
 
 These were seen but aren't recorded as findings:
 
 - **The guest can't tell that an interrupted request was saved.** After a reload or a closed tab (G4, G5), the event page doesn't list the guest's own requests, so it doesn't show that the request went through. Requesting the song again says "Already requested" and stores nothing, so no duplicate results.
 - **An open page keeps what it already loaded.** When a session ends with the page open (S2, S4), the page's HTML still contains the private data it was first rendered with. That data was already in this browser while the session was valid, and every new load and API request after the session ended was refused.
-- **The held approval wait can be longer than the add.** In A9, the refusal gave 118 seconds, the most an add may take, while the add itself finished in about 4 seconds. Whether a retry is allowed as soon as the add finishes was not checked.
+- **The held approval wait can be longer than the add.** In A9, the refusal gave 118 seconds, the most an add may take, while the add itself finished in about 4 seconds. Once the add finishes, a retry is allowed right away (checked separately).
+- **A guest's request survives a session that ends mid-request** (checked separately). The request is saved once and the page shows success with the event details.
 - **A guest whose request was refused for sign-in starts over.** After signing in again (S2), the search and the chosen song are gone.
 
 ## Still needs the live deployment
 
 - **Real network failures** on phones and laptops: dropped Wi-Fi, mobile data handover, and captive portals. Here the browser's offline mode and Playwright's connection reset stood in for them.
-- **A production build**, including whether finding 1 happens the same way and how quickly pages refresh after an error.
+- **The deployed production build**, including how quickly pages refresh after an error. Only a local production build was checked.
+- **A redeploy or restart on Railway in the middle of an approval.**
 - **Real Spotify**: its real errors, rate limits, and timeouts, and whether a track added after a timeout is found again by the check in A5 and A7.
 - **Real session lifetimes**: a session that expires after its full five days, and Firebase revocation on the deployed project.
 - **Secure cookies over HTTPS** on the deployment's domain, including the `__Host-` cookie prefix.
@@ -137,8 +155,6 @@ These were seen but aren't recorded as findings:
 
 ## Not covered
 
-- **A session that ends while a request is in flight.** Sessions were ended before the button was pressed.
-- **Host approval with a session broken by signing out elsewhere or a tampered cookie** while the page was open. These were checked only as fresh requests in S1.
 - **Other actions**, such as RSVP, removing a request, invites, and event editing.
 - **Other browsers and phone sizes.**
 - **Loading states**, which [docs/loading-states-verification.md](loading-states-verification.md) covers.
