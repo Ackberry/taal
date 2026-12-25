@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
 import type { SongRequestReviewTrack, HostSongSubmission } from "@/lib/events/host-song-requests";
 import { spotifyTrackUrl } from "@/lib/spotify/track";
-import ApproveSelected from "./approve-selected";
+import ApproveSelected, { type ApprovalFeedback } from "./approve-selected";
 
 const failureMessage = "Couldn’t remove the song request. Try again.";
 
@@ -100,9 +101,10 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const linkedHeading = useRef<HTMLHeadingElement>(null);
   const [selected, setSelected] = useState(() => new Set<string>());
   const [removing, setRemoving] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: "status" | "error"; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<ApprovalFeedback | null>(null);
+  const [approving, setApproving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
-  const busy = removing !== null || refreshing;
+  const busy = removing !== null || refreshing || approving;
 
   function toggleTrack(id: string, checked: boolean) {
     setSelected((current) => {
@@ -111,6 +113,18 @@ export default function SongRequestReview({ eventId, pending, linked }: {
       else next.delete(id);
       return next;
     });
+  }
+
+  function approvalResult(result: ApprovalFeedback | null, refresh: boolean, approved: boolean) {
+    // A null result marks the start of a request.
+    setApproving(result === null);
+    setFeedback(result);
+    if (approved) {
+      // The added rows leave the pending list, so move focus to the tracklist they join.
+      setSelected(new Set());
+      linkedHeading.current?.focus();
+    }
+    if (refresh) startRefresh(() => router.refresh());
   }
 
   async function remove({ id, version }: HostSongSubmission, heading: HTMLHeadingElement | null) {
@@ -145,7 +159,13 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   return (
     <>
       <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
-      {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
+      {feedback?.type === "error" && (
+        <p className="error" role="alert">
+          {feedback.message}
+          {feedback.code === "spotify_reconnect_required" &&
+            <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
+        </p>
+      )}
       <RequestTrackList
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
         tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
@@ -154,6 +174,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         <ApproveSelected
           eventId={eventId} disabled={busy}
           trackIds={pending.filter(({ track }) => selected.has(track.id)).map(({ track }) => track.id)}
+          onResult={approvalResult}
         />
       </RequestTrackList>
       <RequestTrackList
