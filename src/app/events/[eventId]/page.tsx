@@ -84,8 +84,9 @@ export async function generateMetadata({ params }: PageProps<"/events/[eventId]"
   if (!isEventId(eventId)) return notFoundMetadata;
   const { session, event } = await readEventPage(eventId);
   if (!session) return { title: "Sign in to view the event" };
-  // A missing event and one the viewer may not see get the same title.
-  return event ? { title: event.name } : notFoundMetadata;
+  // A missing event and one the viewer may not see get the same title. Next.js fills the "%s | Taal" template with
+  // String.replace, which would garble a name containing "$$" or "$&", so the full title is written here.
+  return event ? { title: { absolute: `${event.name} | Taal` } } : notFoundMetadata;
 }
 
 export default async function EventPage({ params }: PageProps<"/events/[eventId]">) {

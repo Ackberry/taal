@@ -38,7 +38,7 @@ before(async () => {
 
 after(async () => {
   if (s.host) await db.collection("hostAccounts").doc(s.host.uid).delete();
-  for (const id of [s.eventId, s.listedId, s.fullId].filter(Boolean)) {
+  for (const id of [s.eventId, s.listedId, s.fullId, s.symbolsId].filter(Boolean)) {
     const invites = await db.collection("eventInvites").where("eventId", "==", id).get();
     await Promise.all([db.recursiveDelete(db.collection("events").doc(id)), ...invites.docs.map((doc) => doc.ref.delete())]);
   }
@@ -180,6 +180,12 @@ test("the event page names the event for its host and confirmed guests", async (
     assert.equal(page.rscStatus, 200);
     assert.ok(page.payload.includes(eventName), "the router payload carries the title");
   }
+});
+
+test("an event name with replacement patterns appears unchanged in the title", async () => {
+  const name = "Big $$ Night, $& Carry, $' Later, $` Now, %s";
+  s.symbolsId = await createEvent(s.host, name);
+  await assertTitle(`/events/${s.symbolsId}`, s.host, `${name} | Taal`);
 });
 
 test("the event page names the event for a waitlisted guest", async () => {
