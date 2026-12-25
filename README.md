@@ -320,6 +320,8 @@ Success returns `200 { open, closedAt, closedBy, closesAt }`. While closed, `clo
 
 A confirmed guest’s event view includes `songRequestsOpen`. While requests are open with a closing time ahead, it also includes `songRequestsClosesAt` as an ISO time. The field is omitted otherwise. The event page then shows “Song requests close in…” with the local closing time above song search. The text updates about once a minute and isn’t a live region, so screen readers don’t announce each change. At the closing time the page shows “Checking whether song requests have closed…” and refreshes until the server reports the close, since a guest’s clock can run ahead. While requests are closed, the event page shows “Song requests are closed.” in place of song search. A page opened before the close gets `409 song_requests_closed` on submit and refreshes to show the closed state. A submission after closure creates no request and does not contact Spotify. It still counts against the guest’s lookup budget, since that check comes first. Reopening lets confirmed guests request songs again.
 
+If requests close while a guest has the page open, “Song requests are closed.” replaces the form in a status region that was already on the page, so it is announced. Focus moves to the message only if it was in the form or song search. A page that loads already closed shows the same words as plain text.
+
 With Next.js and both emulators running, run `npm run test:song-request-closure` to check owner-only closing, reopening, and scheduling, refused submissions before and after a closing time, the owner list while closed, and the guest and owner pages and countdown.
 
 ### Track request counts
