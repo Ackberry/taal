@@ -269,6 +269,20 @@ test("a playlist linked or synced during the approval isn't overwritten", async 
   assert.deepEqual(early.state.adds, []);
 });
 
+test("a sync that finishes before the reservation doesn't conflict with the add", async (t) => {
+  const { event, session, approvals, send, state } = await linkedFixture(t, { items: [thirdId] });
+  const original = approvals.getPlaylistAccess.bind(approvals);
+  approvals.getPlaylistAccess = async (current) => {
+    const access = await original(current);
+    await new HostEventPlaylist(config, db, send).syncTracklist(event.id, session, playlist.id);
+    assert.deepEqual(await savedIds(event), [thirdId], "the sync was saved first");
+    return access;
+  };
+  assert.deepEqual(await approvals.approve(event.id, session, [firstId]), approved(playlist, false, [firstId]));
+  assert.deepEqual(state.adds, [[firstId]]);
+  assert.deepEqual(await savedIds(event), [thirdId, firstId]);
+});
+
 /** Ends an unconfirmed add's hold, as if its time had passed. */
 const endHold = (event) => event.update({ "spotifyPlaylistAdd.expiresAt": Timestamp.fromMillis(Date.now() - 1) });
 

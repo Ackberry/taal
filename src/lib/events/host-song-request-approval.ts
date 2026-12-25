@@ -337,7 +337,7 @@ export class HostSongRequestApproval {
    * Adds the selected tracks to the linked playlist through the owner's connection. The playlist is read first,
    * so songs already on it (added in Spotify, or by an earlier approval whose response was lost) get no second
    * copy. One approval at a time holds the add reservation, because Spotify accepts duplicates. The tracklist is
-   * saved only when the link and saved tracklist are unchanged.
+   * saved only when the link and saved tracklist are unchanged since the reservation.
    */
   private async addTracks(
     ref: DocumentReference,
@@ -360,7 +360,7 @@ export class HostSongRequestApproval {
     const start = Date.now();
     const attemptId = randomUUID();
     let reservation: SpotifyPlaylistAdd | undefined;
-    const selected = await runFirestoreWriteTransaction(this.db, async (transaction) => {
+    const { selected, revision } = await runFirestoreWriteTransaction(this.db, async (transaction) => {
       const event = await this.requireOwnedEvent(transaction, ref, session);
       await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
       if (!sameLink(event, before)) throw new EventTracklistChanged();
@@ -374,7 +374,8 @@ export class HostSongRequestApproval {
         expiresAt: Timestamp.fromMillis(Date.now() + playlistAddReservationMs),
       };
       transaction.update(ref, { spotifyPlaylistAdd: reservation });
-      return selected;
+      // The playlist is read after this, so a sync that finished earlier can't be newer than that read.
+      return { selected, revision: event.spotifyTracklist?.revision };
     });
 
     let tracklist: SpotifyPlaylistTrack[];
@@ -418,7 +419,7 @@ export class HostSongRequestApproval {
           transaction.update(ref, { spotifyPlaylistAdd: FieldValue.delete() });
         }
         // A playlist linked or synced meanwhile is newer than this result. Keep it.
-        if (!sameLink(event, before) || event.spotifyTracklist?.revision !== before.spotifyTracklist?.revision) {
+        if (!sameLink(event, before) || event.spotifyTracklist?.revision !== revision) {
           return false;
         }
         replaceTracklistParts(transaction, ref, event.spotifyTracklist?.partCount ?? 0, parts);
