@@ -412,6 +412,8 @@ The guest request and host approval pages were reviewed on phone-sized screens w
 
 A keyboard-only pass through invite redemption, RSVP, song search and requests, and the host's review and approval is recorded in [docs/keyboard-access-verification.md](docs/keyboard-access-verification.md).
 
+What guests and hosts see, and what is stored, when a song request or playlist approval is interrupted or a session ends is recorded in [docs/interrupted-actions-verification.md](docs/interrupted-actions-verification.md). That pass ran locally, and the document lists what still needs the test deployment.
+
 ## Host event details interface
 
 From `/host/events`, use **Edit details** to open `/host/events/{eventId}/details`. The editor uses `PATCH /api/host/events/{eventId}/details`. Both require the event owner’s verified session. The write also requires the app’s origin and JSON.
