@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { Blob, Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
+import http from "node:http";
 import process from "node:process";
+import { text } from "node:stream/consumers";
 import test from "node:test";
 import { initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
@@ -31,6 +33,33 @@ function upload(event, account, kind, bytes, alt, origin) {
   body.set("image", new Blob([bytes], { type: "image/png" }), "upload.png");
   if (alt) body.set("alt", alt);
   return mediaRequest(event, account, { method: "POST", body, origin });
+}
+
+/**
+ * Sends the headers and `chunks` of an upload, then waits for the answer without finishing the body.
+ * The app refuses an oversized upload and closes the connection without reading the rest. A client that is
+ * still sending can fail with EPIPE before it reads the answer, so these uploads stop where the app must answer.
+ */
+function uploadUntilRefused(event, account, headers, chunks = []) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(`${appOrigin}/api/host/events/${event.id}/media`, {
+      method: "POST",
+      agent: false,
+      headers: {
+        origin: appOrigin, cookie: account.cookie, "content-type": "multipart/form-data; boundary=test", ...headers,
+      },
+      signal: globalThis.AbortSignal.timeout(30_000),
+    });
+    request.on("error", reject);
+    request.on("response", (response) => {
+      text(response)
+        .then((body) => resolve(new globalThis.Response(body, { status: response.statusCode, headers: response.headers })))
+        .catch(reject)
+        .finally(() => request.destroy());
+    });
+    request.flushHeaders();
+    for (const chunk of chunks) request.write(chunk);
+  });
 }
 
 function remove(event, account, imageId) {
@@ -105,23 +134,14 @@ test("invalid replacements preserve the saved photo and a valid replacement swit
 
   const bad = await expectJson(await upload(event, host, "photo", Buffer.from("invalid")), 400);
   assert.equal(bad.code, "unsupported_image");
-  for (const size of [3 * 1024 * 1024 + 1, 4 * 1024 * 1024]) {
-    const big = await expectJson(await upload(event, host, "photo", Buffer.alloc(size)), 413);
-    assert.equal(big.code, "image_too_large");
-  }
-  const chunk = Buffer.alloc(64 * 1024);
-  let remaining = 64;
-  const streamed = await fetch(`${appOrigin}/api/host/events/${event.id}/media`, {
-    method: "POST",
-    headers: { origin: appOrigin, cookie: host.cookie, "content-type": "multipart/form-data; boundary=test" },
-    duplex: "half",
-    body: new globalThis.ReadableStream({
-      pull(controller) {
-        if (remaining-- > 0) controller.enqueue(chunk);
-        else controller.close();
-      },
-    }),
-  });
+  const imageLimit = 3 * 1024 * 1024;
+  const bodyLimit = imageLimit + 64 * 1024;
+  // The app reads this whole body, because the form data around the image has its own allowance.
+  const overImageLimit = await upload(event, host, "photo", Buffer.alloc(imageLimit + 1));
+  assert.equal((await expectJson(overImageLimit, 413)).code, "image_too_large");
+  const declared = await uploadUntilRefused(event, host, { "content-length": 4 * 1024 * 1024 });
+  assert.equal((await expectJson(declared, 413)).code, "image_too_large");
+  const streamed = await uploadUntilRefused(event, host, {}, [Buffer.alloc(bodyLimit), Buffer.alloc(1)]);
   assert.equal((await expectJson(streamed, 413)).code, "image_too_large");
   assert.deepEqual((await photo.get()).data(), previous);
   assert.deepEqual((await bucket.file(previous.objectPath).download())[0], originalBytes);
