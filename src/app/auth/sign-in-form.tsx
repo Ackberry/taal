@@ -36,6 +36,8 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const [pending, setPending] = useState<"google" | "sms" | "verify" | null>(null);
   const [error, setError] = useState("");
+  // A new key on each shown error mounts a new alert, so a repeated message is announced again.
+  const [errorKey, setErrorKey] = useState(0);
   const phoneInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
   const captchaContainer = useRef<HTMLDivElement>(null);
@@ -53,16 +55,21 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     }
   }, [confirmation]);
 
+  function showError(message: string) {
+    setError(message);
+    if (message) setErrorKey((key) => key + 1);
+  }
+
   async function signInWithGoogle() {
     if (busy) return;
-    setError("");
+    showError("");
     setPending("google");
     try {
       const credential = await signInWithPopup(getFirebaseBrowserAuth(), new GoogleAuthProvider());
       await startBrowserSession(credential);
       window.location.replace(returnPath);
     } catch (error) {
-      setError(getErrorMessage(error, "We couldn’t sign you in with Google. Try again."));
+      showError(getErrorMessage(error, "We couldn’t sign you in with Google. Try again."));
       setPending(null);
     }
   }
@@ -70,10 +77,10 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   async function sendCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    setError("");
+    showError("");
     const normalized = normalizeUsPhoneNumber(phone);
     if (!normalized) {
-      setError("Enter a valid U.S. phone number.");
+      showError("Enter a valid U.S. phone number.");
       return;
     }
 
@@ -86,7 +93,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
       verifier = new RecaptchaVerifier(auth, captchaContainer.current, { size: "invisible" });
       setConfirmation(await signInWithPhoneNumber(auth, normalized, verifier));
     } catch (error) {
-      setError(getErrorMessage(error, "We couldn’t send a text. Check your number and try again."));
+      showError(getErrorMessage(error, "We couldn’t send a text. Check your number and try again."));
     } finally {
       verifier?.clear();
       setPending(null);
@@ -98,14 +105,14 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     returnFocusToPhone.current = true;
     setConfirmation(null);
     setCode("");
-    setError("");
+    showError("");
   }
 
   async function verifyCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!confirmation || busy) return;
 
-    setError("");
+    showError("");
     setPending("verify");
     try {
       const credential = await confirmation.confirm(code);
@@ -117,7 +124,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
         setConfirmation(null);
         setCode("");
       }
-      setError(getErrorMessage(error, "We couldn’t verify the code. Try again."));
+      showError(getErrorMessage(error, "We couldn’t verify the code. Try again."));
       setPending(null);
     }
   }
@@ -174,7 +181,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
           )}
         </>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p key={errorKey} className="error" role="alert">{error}</p>}
       {!googleOnly && <div ref={captchaContainer} />}
     </div>
   );
