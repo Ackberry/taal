@@ -20,7 +20,7 @@ function CanceledRsvpMessage() {
   return (
     <main className="page">
       <h1 ref={heading} tabIndex={-1} aria-describedby="canceled-rsvp-result">RSVP canceled</h1>
-      <p id="canceled-rsvp-result">You’ve left this event and need a live invite to rejoin.</p>
+      <p id="canceled-rsvp-result">Your RSVP is canceled. You need a live invite to rejoin.</p>
       <p><Link href="/">Discover events</Link></p>
     </main>
   );

@@ -268,7 +268,7 @@ test("no URL shows a cancellation confirmation or tells a hidden event from a mi
       const response = await fetch(appOrigin + "/events/" + event.id + query, { headers: { cookie: guest.cookie } });
       const html = await response.text();
       assert.equal(response.status, status);
-      assert.doesNotMatch(html, /RSVP canceled|You’ve left this event|Hidden supper|Hidden address/);
+      assert.doesNotMatch(html, /RSVP canceled|Your RSVP is canceled|Hidden supper|Hidden address/);
     }
   }
 });
