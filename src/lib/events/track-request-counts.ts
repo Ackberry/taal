@@ -85,6 +85,29 @@ export function groupRequestsBySong(requests: Iterable<CountedRequest>): SongReq
 }
 
 /**
+ * Maps each requested track ID whose song is on the playlist to that song's playlist row: the earliest of the
+ * song's IDs in playlist order, as in `splitByTracklist`. IDs of songs not on the playlist are absent.
+ */
+export function linkedRowsBySong(
+  requests: Iterable<CountedRequest>,
+  tracklist: Pick<SpotifyPlaylistTrack, "id">[] | null,
+): Map<string, string> {
+  const position = new Map<string, number>();
+  for (const { id } of tracklist ?? []) if (!position.has(id)) position.set(id, position.size);
+
+  const rows = new Map<string, string>();
+  for (const { trackIds } of groupRequestsBySong(requests)) {
+    let row: { trackId: string; at: number } | null = null;
+    for (const trackId of trackIds) {
+      const at = position.get(trackId);
+      if (at !== undefined && (row === null || at < row.at)) row = { trackId, at };
+    }
+    if (row) for (const trackId of trackIds) rows.set(trackId, row.trackId);
+  }
+  return rows;
+}
+
+/**
  * Splits songs by the synced tracklist. A song with any track ID on the playlist counts on exactly one
  * row, at the earliest of its IDs in playlist order; other copies on the playlist show no count. Any
  * other song gets one review row from its earliest request. Each account counts once per song.

@@ -8,6 +8,7 @@ import { isEventId, type EventRecord } from "./event-record.ts";
 import { readTracklistParts } from "./event-tracklist.ts";
 import { songRequestAvailability, type SongRequestAvailability } from "./song-request-availability.ts";
 import type { SongRequestRecord } from "./song-request-record.ts";
+import { linkedRowsBySong, type CountedRequest } from "./track-request-counts.ts";
 
 /** A song request as the event owner sees it, including the guest's first name or nickname. */
 export type HostSongRequest = { id: string; name: string; track: SpotifyTrack; createdAt: string; version: string };
@@ -102,26 +103,33 @@ export class HostSongRequests {
       for (const { id, name, artists } of tracklist ?? []) {
         if (!linked.has(id)) linked.set(id, { track: { id, name, artists }, requestCount: 0, submissions: [] });
       }
-      const pending = new Map<string, SongRequestReviewTrack>();
+      const docs = [];
       const query = eventRef.collection("songRequests").orderBy("createdAt").limit(hostSongRequestLimit);
       let page = await transaction.get(query);
       for (;;) {
-        for (const doc of page.docs) {
-          const id = doc.get("trackId") as SongRequestRecord["trackId"];
-          const { track: { name, artists }, ...submission } = toHostSongRequest(doc);
-          let row = linked.get(id) ?? pending.get(id);
-          if (!row) {
-            row = { track: { id, name, artists }, requestCount: 0, submissions: [] };
-            pending.set(id, row);
-          }
-          row.submissions.push(submission);
-          // Each stored request represents one verified account for this event and track.
-          row.requestCount++;
-        }
+        docs.push(...page.docs);
         const last = page.docs.at(-1);
         if (page.size < hostSongRequestLimit || !last) break;
         // Use the document cursor so equal submission times do not skip requests.
         page = await transaction.get(query.startAfter(last));
+      }
+
+      // A request belongs on the linked tracklist when any track ID of its song, joined by relinking, is on
+      // the playlist: the same rule as the request counts. It goes on the earliest such row.
+      const linkedRow = linkedRowsBySong(docs.map((doc) => doc.data() as CountedRequest), tracklist);
+      const pending = new Map<string, SongRequestReviewTrack>();
+      for (const doc of docs) {
+        const id = doc.get("trackId") as SongRequestRecord["trackId"];
+        const { track: { name, artists }, ...submission } = toHostSongRequest(doc);
+        const linkedId = linkedRow.get(id);
+        let row = (linkedId && linked.get(linkedId)) || pending.get(id);
+        if (!row) {
+          row = { track: { id, name, artists }, requestCount: 0, submissions: [] };
+          pending.set(id, row);
+        }
+        row.submissions.push(submission);
+        // Each stored request represents one verified account for this event and track.
+        row.requestCount++;
       }
       return { status: "ready", eventName, tracks: [...pending.values()], linked: [...linked.values()] };
     }, { readOnly: true });
