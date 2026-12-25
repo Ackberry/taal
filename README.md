@@ -406,6 +406,8 @@ With Next.js and the Auth, Firestore, and Storage emulators running, use `npm ru
 
 The same services run `npm run test:event-access-scenarios`, which takes one synthetic event through the pre-pilot discovery and invite checks. The results are recorded in [docs/event-access-verification.md](docs/event-access-verification.md).
 
+A keyboard-only pass through invite redemption, RSVP, song search and requests, and the host's review and approval is recorded in [docs/keyboard-access-verification.md](docs/keyboard-access-verification.md).
+
 ## Host event details interface
 
 From `/host/events`, use **Edit details** to open `/host/events/{eventId}/details`. The editor uses `PATCH /api/host/events/{eventId}/details`. Both require the event owner’s verified session. The write also requires the app’s origin and JSON.
