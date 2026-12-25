@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import SignInForm from "@/app/auth/sign-in-form";
@@ -10,6 +11,8 @@ import EventStartTime from "./event-start-time";
 import SpotifyConnectionControl from "./spotify-connection-control";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Host events" };
 
 function spotifyRecoveryMessage(outcome: string | string[] | undefined) {
   switch (outcome) {

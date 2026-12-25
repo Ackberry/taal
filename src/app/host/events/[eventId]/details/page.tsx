@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -5,6 +6,8 @@ import { HostEventDetails } from "@/lib/events/host-event-details";
 import EditEventDetailsForm from "./edit-event-details-form";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Edit event details" };
 
 export default async function EditEventDetailsPage({ params }: PageProps<"/host/events/[eventId]/details">) {
   const session = await getCurrentSession();

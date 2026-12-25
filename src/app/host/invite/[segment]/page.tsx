@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Host invitation | Taal",
+  title: "Host invitation",
   referrer: "no-referrer",
   robots: { index: false, follow: false },
 };

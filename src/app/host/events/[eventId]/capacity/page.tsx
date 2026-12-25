@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -7,6 +8,8 @@ import EventGuestRoster from "./event-guest-roster";
 import EditEventCapacityForm from "./edit-event-capacity-form";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Guests and capacity" };
 
 export default async function EditEventCapacityPage({ params }: PageProps<"/host/events/[eventId]/capacity">) {
   const session = await getCurrentSession();
