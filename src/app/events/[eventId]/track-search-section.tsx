@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { SpotifyTrack } from "@/lib/spotify/track";
 import {
   looksLikeTrackLink, maxTrackLinkLength, parseSpotifyTrackLink, trackLinkProblemMessages,
@@ -52,33 +52,56 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   const router = useRouter();
   const inputId = useId();
   const hintId = useId();
-  const latestRequest = useRef<AbortController | null>(null);
+  const latestRequest = useRef<{ controller: AbortController; query: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLFieldSetElement>(null);
+  const requestFormRef = useRef<HTMLDivElement>(null);
+  const pendingScroll = useRef<"status" | "error" | "results" | "selection" | null>(null);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState>({ status: "idle" });
   const [selected, setSelected] = useState<SpotifyTrack | null>(null);
   // Kept across selections so a guest requesting several songs types their name once.
   const [requesterName, setRequesterName] = useState("");
 
+  useEffect(() => {
+    const kind = pendingScroll.current;
+    if (!kind) return;
+    const target = kind === "error" ? errorRef.current
+      : kind === "selection" ? requestFormRef.current
+      : kind === "results" ? resultsRef.current
+      : statusRef.current;
+    if (!target) return;
+    pendingScroll.current = null;
+    // Wait until React commits the outcome so the entire error, retry button, or request form fits on screen.
+    target.scrollIntoView({ block: "nearest" });
+  }, [search, selected]);
+
   async function runSearch(text: string) {
+    const trimmed = text.trim();
+    // Ignore repeat submits of the same query or link while it is already in flight (even before React re-renders).
+    if (trimmed && latestRequest.current?.query === trimmed) return;
+
     // A new lookup replaces the previous choice, so a failed or unavailable link never leaves a stale selection.
     setSelected(null);
-    const trimmed = text.trim();
     if (!trimmed) {
+      pendingScroll.current = "error";
       setSearch({ status: "failed", query: text, message: "Enter a song title, artist, or Spotify link.", canRetry: false });
       return;
     }
 
-    latestRequest.current?.abort();
+    latestRequest.current?.controller.abort();
     const request = lookupRequest(eventId, trimmed);
     if ("error" in request) {
       latestRequest.current = null;
+      pendingScroll.current = "error";
       setSearch({ status: "failed", query: trimmed, message: request.error, canRetry: false });
       return;
     }
     const { source, linkTrackId } = request;
     const controller = new AbortController();
-    latestRequest.current = controller;
+    latestRequest.current = { controller, query: trimmed };
     setSearch({ status: "loading", query: trimmed, source });
 
     let next: SearchState;
@@ -115,8 +138,12 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
       if (controller.signal.aborted) return;
       next = { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true };
     }
-    if (latestRequest.current !== controller) return;
+    if (latestRequest.current?.controller !== controller) return;
     latestRequest.current = null;
+    pendingScroll.current = next.status === "failed" ? "error"
+      : linkedTrack ? "selection"
+      : next.tracks.length > 0 ? "results"
+      : "status";
     setSearch(next);
     // A resolved link has exactly one song, so select it the same way as choosing a search result.
     if (linkedTrack) setSelected(linkedTrack);
@@ -154,14 +181,14 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
           <input ref={inputRef} id={inputId} type="search" name="q" value={query} maxLength={maxTrackLinkLength}
             aria-describedby={hintId} autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search"
             onChange={(event) => setQuery(event.target.value)} />
-          <button className="button" type="submit">
+          <button className="button" type="submit" aria-disabled={loading || undefined}>
             {loading ? "Searching…" : "Search"}
           </button>
         </div>
       </form>
-      <p className="track-search-status" role="status">{statusText}</p>
+      <p ref={statusRef} className="track-search-status" role="status">{statusText}</p>
       {search.status === "failed" && (
-        <div className="stack">
+        <div ref={errorRef} className="stack">
           <p className="error" role="alert">{search.message}</p>
           {search.canRetry && (
             <button className="button button-secondary" type="button" onClick={() => {
@@ -175,7 +202,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
         </div>
       )}
       {tracks.length > 0 && (
-        <fieldset className="track-search-results">
+        <fieldset ref={resultsRef} className="track-search-results">
           <legend>{search.status === "results" && search.source === "link" ? "Song from your link" : "Choose a song"}</legend>
           <ul>
             {tracks.map((track) => (
@@ -211,9 +238,11 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
             <a href={selected.url} target="_blank" rel="noopener noreferrer">Open in Spotify (new tab)</a>
           </p>
           {/* Request the pasted ID, so the server can link a relinked copy to the song the guest asked for. */}
-          <SongRequestForm key={selected.id} eventId={eventId} trackLabel={describeTrack(selected)}
-            trackId={search.status === "results" && search.linkTrackId ? search.linkTrackId : selected.id}
-            name={requesterName} onNameChange={setRequesterName} />
+          <div ref={requestFormRef}>
+            <SongRequestForm key={selected.id} eventId={eventId} trackLabel={describeTrack(selected)}
+              trackId={search.status === "results" && search.linkTrackId ? search.linkTrackId : selected.id}
+              name={requesterName} onNameChange={setRequesterName} />
+          </div>
         </>
       )}
     </section>

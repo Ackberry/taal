@@ -1,11 +1,20 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type FormEvent } from "react";
+import { useEffect, useState, useTransition, type FormEvent } from "react";
 
 type Feedback = { type: "status" | "error"; message: string };
 
 const failureMessage = "Couldn’t confirm the guest. Try again.";
+const clockTime = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+
+/** When a rate-limited host can try again, in milliseconds since the epoch, or `null` for other failures. */
+function readWaitEnd(response: Response): number | null {
+  const retryAfter = Number(response.headers.get("retry-after"));
+  return response.status === 429 && Number.isSafeInteger(retryAfter) && retryAfter > 0
+    ? Date.now() + retryAfter * 1_000
+    : null;
+}
 
 export default function ConfirmEventGuestForm({ eventId }: { eventId: string }) {
   const router = useRouter();
@@ -14,10 +23,21 @@ export default function ConfirmEventGuestForm({ eventId }: { eventId: string }) 
   const [saving, setSaving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
   const pending = saving || refreshing;
+  // While the lookup limit's Retry-After runs, submitting is held back and the message stays on screen.
+  const [waitUntil, setWaitUntil] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (waitUntil === null) return;
+    const timer = setTimeout(() => {
+      setWaitUntil(null);
+      setFeedback({ type: "status", message: "You can add guests again now." });
+    }, Math.max(0, waitUntil - Date.now()));
+    return () => clearTimeout(timer);
+  }, [waitUntil]);
 
   async function confirmGuest(submission: FormEvent<HTMLFormElement>) {
     submission.preventDefault();
-    if (pending) return;
+    if (pending || waitUntil !== null) return;
 
     setFeedback(null);
     setSaving(true);
@@ -28,6 +48,14 @@ export default function ConfirmEventGuestForm({ eventId }: { eventId: string }) 
         body: JSON.stringify({ signIn: signIn.trim() }),
       });
       if (!response.ok) {
+        const waitEnd = readWaitEnd(response);
+        if (waitEnd !== null) {
+          setWaitUntil(waitEnd);
+          // The displayed minute is rounded up so the time shown is never too early.
+          const time = clockTime.format(Math.ceil(waitEnd / 60_000) * 60_000);
+          setFeedback({ type: "error", message: `Too many guest lookups. You can try again at ${time}.` });
+          return;
+        }
         const error = await response.json();
         setFeedback({ type: "error", message: error.message ?? failureMessage });
         return;
@@ -50,9 +78,9 @@ export default function ConfirmEventGuestForm({ eventId }: { eventId: string }) 
       <input id="guest-sign-in" name="signIn" required maxLength={254} autoCapitalize="none" autoComplete="off"
         spellCheck={false} readOnly={pending} value={signIn} onChange={(change) => {
           setSignIn(change.target.value);
-          setFeedback(null);
+          if (waitUntil === null) setFeedback(null);
         }} />
-      <button className="button" type="submit" disabled={pending || !signIn.trim()}>
+      <button className="button" type="submit" aria-disabled={pending || waitUntil !== null || undefined}>
         {pending ? "Confirming…" : "Confirm guest"}
       </button>
       {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}

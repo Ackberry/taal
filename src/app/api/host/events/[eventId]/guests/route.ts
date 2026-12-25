@@ -8,8 +8,13 @@ export const runtime = "nodejs";
 
 const headers = { "Cache-Control": "no-store" };
 
-function guestError(status: number, code: string, message: string) {
-  return NextResponse.json({ code, message }, { status, headers });
+function guestError(status: number, code: string, message: string, extraHeaders?: Record<string, string>) {
+  return NextResponse.json({ code, message }, { status, headers: { ...headers, ...extraHeaders } });
+}
+
+function lookupLimitMessage(retryAfter: number) {
+  const minutes = Math.ceil(retryAfter / 60);
+  return `Too many guest lookups. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
 }
 
 export async function POST(request: Request, { params }: RouteContext<"/api/host/events/[eventId]/guests">) {
@@ -31,6 +36,11 @@ export async function POST(request: Request, { params }: RouteContext<"/api/host
 
     const { eventId } = await params;
     const result = await new HostEventGuests().confirm(eventId, session.uid, input);
+    if (typeof result === "object") {
+      return guestError(429, result.status, lookupLimitMessage(result.retryAfter), {
+        "Retry-After": String(result.retryAfter),
+      });
+    }
     switch (result) {
       case "event_unavailable":
         return guestError(404, result, "This event is unavailable.");

@@ -8,7 +8,7 @@ Pre-pilot evidence for the attendance checks in [mvp-architecture.md](../mvp-arc
 | App commit | `3dc93c9` (application code under test; the suite was added on top of it) |
 | Suite | [`tests/events/attendance-scenarios.test.mjs`](../tests/events/attendance-scenarios.test.mjs), `npm run test:attendance-scenarios` |
 | Environment | Local Firebase Auth, Firestore, and Storage emulators (project `demo-taal`) with `npm run dev` on Node.js 25. CI runs the same suite on Node.js 24. |
-| Result | 17 of 17 checks passed in about 70 seconds. Earlier runs on `aa88805` and `3ad6ea9` also passed. One gap found against the architecture guide: manual guest lookups are not rate-limited. See [Findings](#findings). |
+| Result | 17 of 17 checks passed in about 70 seconds. Earlier runs on `aa88805` and `3ad6ea9` also passed. One gap found against the architecture guide, fixed since in [#157](https://github.com/Ackberry/taal/issues/157): manual guest lookups were not rate-limited. See [Findings](#findings). |
 
 ## Method
 
@@ -50,7 +50,7 @@ It reads Firestore directly for waitlist positions, stored grants, membership re
 
 ## Findings
 
-- **Gap: manual guest lookups are not rate-limited.** [mvp-architecture.md](../mvp-architecture.md) says to rate-limit the host's lookups by sign-in email or phone. `POST /api/host/events/{eventId}/guests` has no limit, so the suite does not check one. Tracked in [#157](https://github.com/Ackberry/taal/issues/157).
+- **Fixed gap: manual guest lookups were not rate-limited.** [mvp-architecture.md](../mvp-architecture.md) says to rate-limit the host's lookups by sign-in email or phone. `POST /api/host/events/{eventId}/guests` had no limit when these checks ran. [#157](https://github.com/Ackberry/taal/issues/157) added one of 60 lookups per host in 10 minutes, which `npm run test:host-guests` checks.
 - **To confirm: clearing a block does not reset the invite attempt limit.** A removed guest who used all ten attempts still gets 429 after the host clears the block, until the 10-minute window ends. The acceptance check says the guest can redeem a live link after the block is cleared, and does not mention the limit.
 
 ## Detecting failures
