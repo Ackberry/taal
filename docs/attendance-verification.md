@@ -50,7 +50,7 @@ It reads Firestore directly for waitlist positions, stored grants, membership re
 
 ## Findings
 
-- **Gap: manual guest lookups are not rate-limited.** [mvp-architecture.md](../mvp-architecture.md) says to rate-limit the host's lookups by sign-in email or phone. `POST /api/host/events/{eventId}/guests` has no limit, so the suite does not check one.
+- **Gap: manual guest lookups are not rate-limited.** [mvp-architecture.md](../mvp-architecture.md) says to rate-limit the host's lookups by sign-in email or phone. `POST /api/host/events/{eventId}/guests` has no limit, so the suite does not check one. Tracked in [#157](https://github.com/Ackberry/taal/issues/157).
 - **To confirm: clearing a block does not reset the invite attempt limit.** A removed guest who used all ten attempts still gets 429 after the host clears the block, until the 10-minute window ends. The acceptance check says the guest can redeem a live link after the block is cleared, and does not mention the limit.
 
 ## Detecting failures
