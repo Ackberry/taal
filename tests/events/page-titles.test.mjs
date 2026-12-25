@@ -17,6 +17,7 @@ const db = getFirestore(initializeApp({ projectId: "demo-taal" }, "page-titles")
 
 // A name that appears nowhere else, so any copy of it in a response is a leak.
 const eventName = `Lantern Orchard ${randomBytes(6).toString("hex")}`;
+const notFoundText = "404: This page could not be found.";
 const day = 24 * 60 * 60 * 1_000;
 const s = {};
 
@@ -26,19 +27,18 @@ before(async () => {
   await db.collection("hostAccounts").doc(s.host.uid).create({ profileId: s.profileId, displayName: "Title Host" });
   s.eventId = await createEvent(s.host, eventName);
   s.missingId = await missingEventId();
-  // The 404 for an ID the page refuses before any read, which hidden and missing events must match. The HTML
-  // carries the root title here; the browser then shows Next.js's "404: This page could not be found."
-  const generic = await load("/events/not-an-event-id", await signIn());
+  // The 404 for an address with no route, which hidden, missing and malformed events must match. Every 404's HTML
+  // carries the root title, and its router payload carries Next.js's "404: This page could not be found."
+  const generic = await load("/no-such-page", await signIn());
   assert.equal(generic.status, 404);
+  assert.ok(generic.payload.includes(notFoundText), "the router payload carries the 404 title");
   s.notFoundTitle = generic.title;
-  const expiresAt = new Date(Math.floor((Date.now() + day) / 1_000) * 1_000).toISOString();
-  const link = await json(await send("POST", `/api/host/events/${s.eventId}/invites`, s.host, { slug: "orchard", expiresAt }), 201);
-  s.invite = `${link.slug}-${link.token}`;
+  s.invite = await createInvite(s.eventId, "orchard");
 });
 
 after(async () => {
   if (s.host) await db.collection("hostAccounts").doc(s.host.uid).delete();
-  for (const id of [s.eventId, s.listedId].filter(Boolean)) {
+  for (const id of [s.eventId, s.listedId, s.fullId].filter(Boolean)) {
     const invites = await db.collection("eventInvites").where("eventId", "==", id).get();
     await Promise.all([db.recursiveDelete(db.collection("events").doc(id)), ...invites.docs.map((doc) => doc.ref.delete())]);
   }
@@ -62,8 +62,8 @@ async function json(response, status) {
   return text ? JSON.parse(text) : null;
 }
 
-async function createEvent(host, name) {
-  const body = { requestId: randomUUID(), name, startAt: null, capacity: null };
+async function createEvent(host, name, capacity = null) {
+  const body = { requestId: randomUUID(), name, startAt: null, capacity };
   return (await json(await send("POST", "/api/host/events", host, body), 201)).eventId;
 }
 
@@ -74,10 +74,16 @@ async function missingEventId() {
   return id;
 }
 
-async function joinAsGuest() {
+async function createInvite(eventId, slug) {
+  const expiresAt = new Date(Math.floor((Date.now() + day) / 1_000) * 1_000).toISOString();
+  const link = await json(await send("POST", `/api/host/events/${eventId}/invites`, s.host, { slug, expiresAt }), 201);
+  return `${link.slug}-${link.token}`;
+}
+
+async function joinAsGuest(eventId = s.eventId, invite = s.invite) {
   const guest = await signIn();
-  await json(await send("POST", "/api/invites/redeem", guest, { invite: s.invite }), 200);
-  await json(await send("POST", `/api/events/${s.eventId}/rsvp`, guest), 200);
+  await json(await send("POST", "/api/invites/redeem", guest, { invite }), 200);
+  await json(await send("POST", `/api/events/${eventId}/rsvp`, guest), 200);
   return guest;
 }
 
@@ -90,7 +96,9 @@ const decode = (text) => text.replaceAll("&amp;", "&").replaceAll("&#x27;", "'")
 async function load(path, account) {
   const page = await get(path, account);
   const html = await page.text();
-  const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((match) => decode(match[1]));
+  // For an address with no route, Next.js puts its own 404 title in the HTML next to the root title.
+  const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((match) => decode(match[1]))
+    .filter((title) => title !== notFoundText);
   assert.ok(titles.length <= 1, `${path} has ${titles.length} titles`);
   // The router's own request. Next.js answers a first try with a redirect to the URL with its cache key.
   let rsc = await get(path, account, { rsc: "1" });
@@ -174,6 +182,17 @@ test("the event page names the event for its host and confirmed guests", async (
   }
 });
 
+test("the event page names the event for a waitlisted guest", async () => {
+  const name = `Full ${eventName}`;
+  s.fullId = await createEvent(s.host, name, 1);
+  const invite = await createInvite(s.fullId, "full");
+  await joinAsGuest(s.fullId, invite);
+  const waitlisted = await joinAsGuest(s.fullId, invite);
+  const guest = await db.collection("events").doc(s.fullId).collection("participants").doc(participantId(waitlisted)).get();
+  assert.equal(guest.get("rsvpStatus"), "waitlisted");
+  await assertTitle(`/events/${s.fullId}`, waitlisted, `${name} | Taal`);
+});
+
 test("a signed-out visitor sees a sign-in title for real and missing events alike", async () => {
   const real = await assertTitle(`/events/${s.eventId}`, undefined, "Sign in to view the event | Taal");
   const missing = await assertTitle(`/events/${s.missingId}`, undefined, "Sign in to view the event | Taal");
@@ -188,6 +207,10 @@ test("hidden and missing events get the same 404 for a signed-in non-guest", asy
   const hidden = await assertHidden(`/events/${s.eventId}`, stranger, "private event");
   const missing = await assertHidden(`/events/${s.missingId}`, stranger, "missing event");
   assert.equal(hidden.title, missing.title);
+  const malformed = await assertHidden("/events/not-an-event-id", stranger, "malformed event ID");
+  for (const page of [hidden, missing, malformed]) {
+    assert.ok(page.payload.includes(notFoundText), "the event page's 404 keeps the default 404 title");
+  }
 
   for (const sub of ["blocks", "capacity", "details", "invites", "media", "schedule", "song-requests",
     "song-requests/review", "spotify-playlist", "tracklist-sharing"]) {
