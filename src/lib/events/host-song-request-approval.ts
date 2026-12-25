@@ -12,6 +12,7 @@ import {
   createOwnedSpotifyPlaylist,
   findOwnedSpotifyPlaylistByMarker,
   readOwnedSpotifyPlaylistTracks,
+  SpotifyPlaylistAddUncertain,
   spotifyRequestTimeoutMs,
   SpotifyPlaylistCreationUncertain,
   type PlaylistSummary,
@@ -42,6 +43,15 @@ export const playlistCreationReservationMs = 120_000;
 export const playlistAddReservationMs = 120_000;
 export const playlistReadBudgetMs = 80_000;
 
+/**
+ * How long adds stay held after an add Taal couldn't confirm, counted from the failure. Spotify may still apply
+ * a request Taal gave up on, and documents no bound on when. A minute is six request timeouts, long past the
+ * delays seen in testing, while a host waits at most that long. An add that lands after the hold can still be
+ * duplicated by a retry. If the hold can't be saved, the original reservation still runs at least 30 seconds
+ * past the add's deadline.
+ */
+export const playlistAddUnconfirmedHoldMs = 60_000;
+
 /** Unresolved attempts kept for recovery. Older ones are dropped, so a retry can no longer find their playlists. */
 const unresolvedAttemptLimit = 5;
 
@@ -51,13 +61,18 @@ export class EventTracklistSyncRequired extends Error {}
 /** At least one selected track has no request for this event, or is already on the linked playlist. */
 export class SongRequestsNotPending extends Error {}
 
-/** Another approval is adding tracks to the event playlist. `retryAfter` is in seconds. */
+/**
+ * Another approval is adding tracks to the event playlist, or an earlier add couldn't be confirmed and is held
+ * (`unconfirmed`). `retryAfter` is in seconds.
+ */
 export class PlaylistAddInProgress extends Error {
   readonly retryAfter: number;
+  readonly unconfirmed: boolean;
 
-  constructor(retryAfter: number) {
+  constructor(retryAfter: number, unconfirmed = false) {
     super("playlist_add_in_progress");
     this.retryAfter = retryAfter;
+    this.unconfirmed = unconfirmed;
   }
 }
 
@@ -344,14 +359,17 @@ export class HostSongRequestApproval {
     // Deadlines start before the reservation, so they end no later than it does.
     const start = Date.now();
     const attemptId = randomUUID();
+    let reservation: SpotifyPlaylistAdd | undefined;
     const selected = await runFirestoreWriteTransaction(this.db, async (transaction) => {
       const event = await this.requireOwnedEvent(transaction, ref, session);
       await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
       if (!sameLink(event, before)) throw new EventTracklistChanged();
       const selected = await this.requirePending(transaction, ref, event, trackIds, true);
       const current = event.spotifyPlaylistAdd;
-      if (current && current.expiresAt.toMillis() > Date.now()) throw new PlaylistAddInProgress(retryAfterSeconds(current));
-      const reservation: SpotifyPlaylistAdd = {
+      if (current && current.expiresAt.toMillis() > Date.now()) {
+        throw new PlaylistAddInProgress(retryAfterSeconds(current), current.unconfirmed === true);
+      }
+      reservation = {
         attemptId,
         expiresAt: Timestamp.fromMillis(Date.now() + playlistAddReservationMs),
       };
@@ -381,6 +399,12 @@ export class HostSongRequestApproval {
       // Spotify appends added items in request order.
       tracklist = [...current, ...added.map((trackId) => selected.get(trackId)!.track)];
     } catch (error) {
+      if (error instanceof SpotifyPlaylistAddUncertain) {
+        // The add may still land. Keep other approvals out until it has had time to, then report the wait.
+        const expiresAt = await this.holdAdd(ref, attemptId, reservation!.expiresAt);
+        throw new SpotifyPlaylistAddUncertain(retryAfterSeconds({ expiresAt }));
+      }
+      // Every other failure shows nothing was added: Spotify refused, or the request was never sent.
       await this.releaseAdd(ref, attemptId);
       throw error;
     }
@@ -413,6 +437,27 @@ export class HostSongRequestApproval {
       throw error;
     }
     return { added, alreadyPresent };
+  }
+
+  /**
+   * Sets this attempt's reservation to end `playlistAddUnconfirmedHoldMs` from now and returns its expiry. The
+   * attempt has finished, so the hold may end before the original lease would have. If the hold can't be saved,
+   * the reservation keeps `fallback`, its original expiry.
+   */
+  private async holdAdd(ref: DocumentReference, attemptId: string, fallback: Timestamp): Promise<Timestamp> {
+    try {
+      return await runFirestoreWriteTransaction(this.db, async (transaction) => {
+        const current = (await transaction.get(ref)).get("spotifyPlaylistAdd") as SpotifyPlaylistAdd | undefined;
+        if (current?.attemptId !== attemptId) return current?.expiresAt ?? fallback;
+        const expiresAt = Timestamp.fromMillis(Date.now() + playlistAddUnconfirmedHoldMs);
+        const held: SpotifyPlaylistAdd = { attemptId, expiresAt, unconfirmed: true };
+        transaction.update(ref, { spotifyPlaylistAdd: held });
+        return expiresAt;
+      });
+    } catch {
+      console.error("Taal could not hold a playlist add reservation.");
+      return fallback;
+    }
   }
 
   private async releaseAdd(ref: DocumentReference, attemptId: string) {

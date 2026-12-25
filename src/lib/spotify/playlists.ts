@@ -21,12 +21,22 @@ export function isSpotifyPlaylistId(value: unknown): value is string {
 /** Longest wait for one Spotify request. */
 export const spotifyRequestTimeoutMs = 10_000;
 
+/**
+ * A caller's deadline passed before Spotify finished answering, so the request was never sent or was abandoned.
+ * For playlist reads this usually means the playlist has too many pages to read in time.
+ */
+export class SpotifyPlaylistDeadlineExceeded extends SpotifyPlaylistError {
+  constructor() {
+    super("spotify_unavailable");
+  }
+}
+
 /** The time left before `deadline` (milliseconds since the epoch), capped at one request's timeout. */
 function requestTimeout(deadline?: number): number {
   if (deadline === undefined) return spotifyRequestTimeoutMs;
   const remaining = deadline - Date.now();
   // Starting a request with no time left would only end in a timeout.
-  if (remaining <= 0) throw new SpotifyPlaylistError("spotify_unavailable");
+  if (remaining <= 0) throw new SpotifyPlaylistDeadlineExceeded();
   return Math.min(spotifyRequestTimeoutMs, remaining);
 }
 
@@ -42,7 +52,10 @@ async function readSpotifyResource(
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(requestTimeout(deadline)),
-  }).catch(() => { throw new SpotifyPlaylistError("spotify_unavailable"); });
+  }).catch(() => {
+    if (deadline !== undefined && Date.now() >= deadline) throw new SpotifyPlaylistDeadlineExceeded();
+    throw new SpotifyPlaylistError("spotify_unavailable");
+  });
   if (isPlaylist && (response.status === 403 || response.status === 404)) {
     throw new SpotifyPlaylistError("playlist_unavailable");
   }
@@ -291,8 +304,9 @@ export async function findOwnedSpotifyPlaylistByMarker(
  * failed, Spotify answered with a server error, or the success response was unreadable.
  */
 export class SpotifyPlaylistAddUncertain extends SpotifyPlaylistError {
-  constructor() {
-    super("spotify_unavailable");
+  /** `retryAfter` is in seconds: how long a caller holds further adds while the outcome may still change. */
+  constructor(retryAfter?: number) {
+    super("spotify_unavailable", retryAfter);
   }
 }
 
@@ -302,7 +316,8 @@ export const spotifyAddItemsLimit = 100;
 /**
  * Appends tracks, in order, to a playlist with `POST /v1/playlists/{id}/items`. Spotify accepts duplicates and
  * documents no idempotency key, so callers must check the playlist first and must not retry blindly after
- * `SpotifyPlaylistAddUncertain`. The request is not sent unless it can finish by `deadline`.
+ * `SpotifyPlaylistAddUncertain`. The request is not sent once `deadline` has passed
+ * (`SpotifyPlaylistDeadlineExceeded`, nothing added), and it is abandoned at the deadline.
  */
 export async function addSpotifyPlaylistTracks(
   access: SpotifyPlaylistAccess,

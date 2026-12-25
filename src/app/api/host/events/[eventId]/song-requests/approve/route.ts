@@ -14,7 +14,7 @@ import {
 import { checkSameOrigin, getAppOrigin } from "@/lib/http/same-origin";
 import { getSpotifyConfig, SpotifyPlaylistError } from "@/lib/spotify/client";
 import { SpotifyConnectionError } from "@/lib/spotify/connections";
-import { SpotifyPlaylistAddUncertain } from "@/lib/spotify/playlists";
+import { SpotifyPlaylistAddUncertain, SpotifyPlaylistDeadlineExceeded } from "@/lib/spotify/playlists";
 
 export const runtime = "nodejs";
 
@@ -25,6 +25,10 @@ function approvalError(status: number, code: string, message: string, retryAfter
     status,
     headers: retryAfter ? { ...headers, "Retry-After": String(retryAfter) } : headers,
   });
+}
+
+function seconds(count: number) {
+  return count === 1 ? "1 second" : `${count} seconds`;
 }
 
 function failure(error: unknown) {
@@ -40,8 +44,10 @@ function failure(error: unknown) {
       "Taal is already creating this event’s playlist. Try again in a moment.", error.retryAfter);
   }
   if (error instanceof PlaylistAddInProgress) {
-    return approvalError(409, "playlist_add_in_progress",
-      "Taal is already adding songs to this event’s playlist. Try again in a moment.", error.retryAfter);
+    return approvalError(409, "playlist_add_in_progress", error.unconfirmed
+      ? `Taal is still waiting to see whether Spotify added the songs from the last try. Wait ${seconds(error.retryAfter)}, then try again.`
+      : `Taal is already adding songs to this event’s playlist. Try again in ${seconds(error.retryAfter)}.`,
+    error.retryAfter);
   }
   if (error instanceof EventTracklistChanged) {
     return approvalError(409, "tracklist_changed", "The linked playlist changed. Reload this page and try again.");
@@ -51,8 +57,14 @@ function failure(error: unknown) {
       "Spotify confirmed the selected songs are on the playlist, but the event’s playlist or tracklist changed meanwhile. Reload this page.");
   }
   if (error instanceof SpotifyPlaylistAddUncertain) {
+    const wait = error.retryAfter ?? 60;
     return approvalError(503, "spotify_add_unconfirmed",
-      "Taal couldn’t confirm whether Spotify added the songs. They stay pending. Trying again skips songs already on the playlist.");
+      `Taal couldn’t confirm whether Spotify added the songs. They stay pending. Wait ${seconds(wait)} before trying again, so Spotify has time to finish. A retry then skips songs already on the playlist.`,
+      wait);
+  }
+  if (error instanceof SpotifyPlaylistDeadlineExceeded) {
+    return approvalError(503, "playlist_read_too_slow",
+      "Spotify didn’t return the whole playlist in time, so Taal added nothing. This happens with very large playlists, and trying again may not help. Link a smaller playlist to this event, or try again later if Spotify is slow.");
   }
   if (error instanceof SpotifyConnectionError) {
     if (error.code === "sign_in_required") return approvalError(401, error.code, "Sign in again to approve song requests.");

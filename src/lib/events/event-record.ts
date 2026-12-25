@@ -25,7 +25,11 @@ export type EventRecord = {
   songRequestsCloseAt?: Timestamp | null;
 };
 
-export type SpotifyPlaylistAdd = { attemptId: string; expiresAt: Timestamp };
+/**
+ * `unconfirmed` marks a reservation kept after an add Taal couldn't confirm, so a retry can't read the playlist
+ * before that add lands and add the songs again.
+ */
+export type SpotifyPlaylistAdd = { attemptId: string; expiresAt: Timestamp; unconfirmed?: true };
 
 export type SpotifyPlaylistCreation = {
   /** The attempt that holds the reservation, or that held it last. */

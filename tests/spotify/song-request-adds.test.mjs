@@ -9,15 +9,18 @@ import { EventPlaylistUnavailable, EventTracklistChanged, HostEventPlaylist } fr
 import {
   PlaylistAddInProgress,
   playlistAddReservationMs,
+  playlistAddUnconfirmedHoldMs,
   playlistReadBudgetMs,
   SongRequestsNotPending,
   TracklistChangedAfterAdd,
 } from "../../src/lib/events/host-song-request-approval.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
+import { TrackRequestCounts } from "../../src/lib/events/track-request-counts.ts";
 import {
   addSpotifyPlaylistTracks,
   readOwnedSpotifyPlaylistTracks,
   SpotifyPlaylistAddUncertain,
+  SpotifyPlaylistDeadlineExceeded,
   spotifyRequestTimeoutMs,
 } from "../../src/lib/spotify/playlists.ts";
 import {
@@ -266,7 +269,25 @@ test("a playlist linked or synced during the approval isn't overwritten", async 
   assert.deepEqual(early.state.adds, []);
 });
 
-test("a failed add leaves the tracks pending and a retry adds no duplicate", async (t) => {
+/** Ends an unconfirmed add's hold, as if its time had passed. */
+const endHold = (event) => event.update({ "spotifyPlaylistAdd.expiresAt": Timestamp.fromMillis(Date.now() - 1) });
+
+/** Checks that an unconfirmed add holds further adds for `playlistAddUnconfirmedHoldMs` from the failure. */
+async function expectHeld(event, approvals, session, failedAt, label) {
+  const held = (await event.get()).get("spotifyPlaylistAdd");
+  assert.equal(held?.unconfirmed, true, label);
+  const holdEnd = held.expiresAt.toMillis() - failedAt;
+  assert.ok(holdEnd >= playlistAddUnconfirmedHoldMs - 5_000 && holdEnd <= playlistAddUnconfirmedHoldMs + 5_000,
+    `${label}: held for ${holdEnd} ms`);
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), (error) => {
+    assert.ok(error instanceof PlaylistAddInProgress, `${label}: ${error}`);
+    assert.equal(error.unconfirmed, true, label);
+    assert.ok(error.retryAfter > 30 && error.retryAfter <= playlistAddUnconfirmedHoldMs / 1_000, label);
+    return true;
+  }, label);
+}
+
+test("a failed add leaves the tracks pending, and a retry adds no duplicate", async (t) => {
   const failures = [
     { name: "authorization revoked", status: 401, check: errorCode("spotify_reconnect_required") },
     { name: "playlist no longer writable", status: 403, check: errorCode("playlist_unavailable") },
@@ -291,19 +312,109 @@ test("a failed add leaves the tracks pending and a retry adds no duplicate", asy
         },
       });
       const label = `${failure.name}${landed ? " (landed)" : ""}`;
-      await assert.rejects(approvals.approve(event.id, session, [firstId]),
-        failure.uncertain ? (error) => error instanceof SpotifyPlaylistAddUncertain : failure.check, label);
+      await assert.rejects(approvals.approve(event.id, session, [firstId]), failure.uncertain
+        ? (error) => error instanceof SpotifyPlaylistAddUncertain &&
+          error.retryAfter > 30 && error.retryAfter <= playlistAddUnconfirmedHoldMs / 1_000
+        : failure.check, label);
+      const failedAt = Date.now();
       const lists = await review(event, session);
       assert.deepEqual(lists.pending.map(([id]) => id), [firstId, secondId], label);
       assert.deepEqual(await savedIds(event), [], label);
-      assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined, label);
+      if (failure.uncertain) {
+        // The add may still land, so retries wait for the hold. The fake has applied it or never will.
+        await expectHeld(event, approvals, session, failedAt, label);
+        assert.equal(state.adds.length, 1, `${label}: the held retry sent nothing`);
+        await endHold(event);
+      } else {
+        // Spotify refused the add, so nothing can land: retrying is allowed at once.
+        assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined, label);
+      }
 
       const retry = await approvals.approve(event.id, session, [firstId]);
       assert.deepEqual(retry, approved(playlist, false, landed ? [] : [firstId], landed ? [firstId] : []), label);
       assert.deepEqual(remote.items.map(({ id }) => id), [firstId], `${label}: one copy`);
       assert.equal(state.adds.length, landed ? 1 : 2, label);
+      assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined, label);
     }
   }
+});
+
+test("an add that lands after Taal gave up isn't duplicated by an immediate retry", async (t) => {
+  // Spotify applies the add 12.5 seconds after receiving it; Taal stops waiting after 10.
+  let land;
+  const { event, session, approvals, state, remote } = await linkedFixture(t, {}, {
+    onAdd: (ids, { applyAdd }) => {
+      land = applyAdd;
+      throw new globalThis.DOMException("timed out", "TimeoutError");
+    },
+  });
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), SpotifyPlaylistAddUncertain);
+  const failedAt = Date.now();
+
+  // The retry comes before the add lands: without the hold it would read an empty playlist and add again.
+  await expectHeld(event, approvals, session, failedAt, "immediate retry");
+  assert.deepEqual(state.adds, [[firstId]]);
+  land();
+
+  // Once the hold ends, the retry reads the landed add and sends nothing.
+  await endHold(event);
+  assert.deepEqual(await approvals.approve(event.id, session, [firstId]), approved(playlist, false, [], [firstId]));
+  assert.deepEqual(state.adds, [[firstId]]);
+  assert.deepEqual(remote.items.map(({ id }) => id), [firstId]);
+  assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined);
+});
+
+test("a playlist too large to read in time fails before any add, with its own error", async (t) => {
+  const realNow = Date.now;
+  let skew = 0;
+  t.after(() => { Date.now = realNow; });
+  Date.now = () => realNow() + skew;
+  // Reading the first page takes the whole read budget.
+  const { event, session, approvals, state } = await linkedFixture(t, { items: [thirdId] }, {
+    onRead: () => { skew += playlistReadBudgetMs + 1_000; },
+  });
+  // Firestore needs the real clock again by the time the reservation is released.
+  const release = approvals.releaseAdd.bind(approvals);
+  approvals.releaseAdd = (...args) => { Date.now = realNow; return release(...args); };
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), SpotifyPlaylistDeadlineExceeded);
+  assert.deepEqual(state.adds, []);
+  assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined, "nothing was sent, so no hold");
+  assert.deepEqual((await review(event, session)).pending.map(([id]) => id), [firstId, secondId]);
+});
+
+test("a connection made before Taal asked to modify playlists must reconnect before any add", async (t) => {
+  const { event, session, approvals, state, connection } = await linkedFixture(t);
+  await connection.update({ scopes: ["playlist-read-private", "playlist-read-collaborative"] });
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), errorCode("spotify_reconnect_required"));
+  assert.equal(state.calls, 0);
+  assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined);
+});
+
+test("one account's requests for two IDs of one song count once, and each stays removable", async (t) => {
+  const { event, session, approvals } = await linkedFixture(t, { items: [thirdId], saved: [song(thirdId)] });
+  // The guest who requested the first track also requested a relinked copy of it.
+  const first = (await event.collection("songRequests").where("trackId", "==", firstId).get()).docs[0].data();
+  await event.collection("songRequests").doc(`${first.participantId}_${relinkedId}`).create({
+    ...first, trackId: relinkedId, requestedTrackId: firstId, track: storedTrack(relinkedId),
+    createdAt: Timestamp.fromMillis(first.createdAt.toMillis() + 10),
+  });
+  const counts = () => new TrackRequestCounts(db).read(event.id, session.uid);
+
+  // Before approval: one pending row of 1, as in the request counts.
+  let lists = await review(event, session);
+  assert.deepEqual(lists.pending, [[firstId, 1], [secondId, 1]]);
+  assert.equal(lists.result.tracks[0].submissions.length, 2);
+  assert.deepEqual((await counts()).review.map(({ trackId, requestCount }) => [trackId, requestCount]),
+    [[firstId, 1], [secondId, 1]]);
+
+  // After approval: the synced row shows 1 account with both submissions.
+  assert.deepEqual(await approvals.approve(event.id, session, [firstId]), approved(playlist, false, [firstId]));
+  lists = await review(event, session);
+  assert.deepEqual(lists.linked, [[thirdId, 0], [firstId, 1]]);
+  assert.deepEqual((await counts()).onPlaylist, [{ trackId: firstId, requestCount: 1 }]);
+  const row = lists.result.linked[1];
+  assert.equal(row.submissions.length, 2);
+  for (const submission of row.submissions) assert.doesNotMatch(JSON.stringify(submission), /participantId/);
 });
 
 test("a missing or unowned playlist and a different account fail before any add", async (t) => {
@@ -359,13 +470,13 @@ test("playlist reads and adds stop at their deadline", async () => {
   });
   state.playlists.push({ ...playlist, owner: { id: userId }, items: Array.from({ length: 50 }, (_, index) => song(String(index).padStart(22, "0"))) });
   const started = Date.now();
-  await assert.rejects(readOwnedSpotifyPlaylistTracks(access, playlist.id, send, started + 300), errorCode("spotify_unavailable"));
+  await assert.rejects(readOwnedSpotifyPlaylistTracks(access, playlist.id, send, started + 300), SpotifyPlaylistDeadlineExceeded);
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 400, `stopped after ${elapsed} ms`);
   const calls = state.calls;
   await setTimeout(100);
   assert.equal(state.calls, calls, "no request starts after the deadline");
 
-  await assert.rejects(addSpotifyPlaylistTracks(access, playlist.id, [firstId], send, Date.now() - 1), errorCode("spotify_unavailable"));
+  await assert.rejects(addSpotifyPlaylistTracks(access, playlist.id, [firstId], send, Date.now() - 1), SpotifyPlaylistDeadlineExceeded);
   assert.deepEqual(state.adds, []);
 });
