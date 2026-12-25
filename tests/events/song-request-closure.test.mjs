@@ -235,9 +235,13 @@ test("a direct request after closure is refused, and the guest page shows the sa
     return response.text();
   };
 
+  // The region that announces a close is on the page while requests are open. It stays empty on a page
+  // that loads already closed, so the message there is plain text.
+  const emptyCloseStatus = /<p class="invite-meta" role="status" tabindex="-1"><\/p>/i;
   const opened = await page();
   assert.ok(opened.includes('id="event-track-search"'));
   assert.equal(opened.includes("Song requests are closed."), false);
+  assert.match(opened, emptyCloseStatus);
 
   await expectJson(await put(event.id, host, { open: false }), 200);
   const refused = await postRequest(event.id, guest, { trackId, name: "Sam" });
@@ -248,6 +252,7 @@ test("a direct request after closure is refused, and the guest page shows the sa
   const closedPage = await page();
   assert.ok(closedPage.includes("Song requests are closed."));
   assert.equal(closedPage.includes('id="event-track-search"'), false);
+  assert.match(closedPage, emptyCloseStatus);
 
   await expectJson(await put(event.id, host, { open: true }), 200);
   const reopened = await page();

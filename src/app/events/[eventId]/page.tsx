@@ -15,7 +15,7 @@ import PublishEventAnnouncementForm from "./publish-event-announcement-form";
 import EventEditorLinks from "./event-editor-links";
 import RsvpSection from "./rsvp-section";
 import SharedTracklistSection from "./shared-tracklist-section";
-import TrackSearchSection from "./track-search-section";
+import SongRequestsSection from "./song-requests-section";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -156,14 +156,9 @@ export default async function EventPage({ params }: PageProps<"/events/[eventId]
       )}
       {board !== undefined && <AnnouncementBoard eventId={eventId} board={board} />}
       {event.role === "guest" && event.rsvpStatus === "confirmed" && <SharedTracklistSection eventId={eventId} uid={session.uid} />}
-      {event.role === "guest" && event.rsvpStatus === "confirmed" && (event.songRequestsOpen ? (
-        <TrackSearchSection eventId={eventId} closesAt={event.songRequestsClosesAt ?? null} />
-      ) : (
-        <section aria-labelledby="event-song-requests-closed">
-          <h2 id="event-song-requests-closed">Request a song</h2>
-          <p className="invite-meta">Song requests are closed.</p>
-        </section>
-      ))}
+      {event.role === "guest" && event.rsvpStatus === "confirmed" && (
+        <SongRequestsSection eventId={eventId} open={event.songRequestsOpen} closesAt={event.songRequestsClosesAt ?? null} />
+      )}
     </main>
   );
 }
