@@ -410,6 +410,8 @@ The same services run `npm run test:event-access-scenarios`, which takes one syn
 
 The guest request and host approval pages were reviewed on phone-sized screens with long and non-Latin content. The viewports, steps, and findings are recorded in [docs/narrow-screen-verification.md](docs/narrow-screen-verification.md).
 
+A keyboard-only pass through invite redemption, RSVP, song search and requests, and the host's review and approval is recorded in [docs/keyboard-access-verification.md](docs/keyboard-access-verification.md).
+
 ## Host event details interface
 
 From `/host/events`, use **Edit details** to open `/host/events/{eventId}/details`. The editor uses `PATCH /api/host/events/{eventId}/details`. Both require the event owner’s verified session. The write also requires the app’s origin and JSON.
