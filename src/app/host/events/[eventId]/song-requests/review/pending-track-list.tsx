@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
 import type { SongRequestReviewTrack, HostSongSubmission } from "@/lib/events/host-song-requests";
 import { spotifyTrackUrl } from "@/lib/spotify/track";
 import ApproveSelected, { type ApprovalFeedback } from "./approve-selected";
@@ -105,6 +105,8 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const router = useRouter();
   const pendingHeading = useRef<HTMLHeadingElement>(null);
   const linkedHeading = useRef<HTMLHeadingElement>(null);
+  const successMessage = useRef<HTMLParagraphElement>(null);
+  const approvalError = useRef<HTMLParagraphElement>(null);
   const [selected, setSelected] = useState(() => new Set<string>());
   const [removing, setRemoving] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<ApprovalFeedback | null>(null);
@@ -112,6 +114,17 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const [approving, setApproving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
   const busy = removing !== null || refreshing || approving;
+
+  // Keep the approval result on screen. This runs again after the refresh, which can remove the whole pending list
+  // from above the success message and leave the scroll position far past it.
+  useEffect(() => {
+    if (approval?.type === "error") {
+      approvalError.current?.scrollIntoView({ block: "nearest" });
+    } else if (approval) {
+      linkedHeading.current?.scrollIntoView({ block: "nearest" });
+      successMessage.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [approval, refreshing]);
 
   function toggleTrack(id: string, checked: boolean) {
     setSelected((current) => {
@@ -175,7 +188,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
         outro={approval?.type === "error" && (
           // Right after the button, so the failure shows where the host acted, even on a long list.
-          <p className="error" role="alert">
+          <p ref={approvalError} className="error" role="alert">
             {approval.message}
             {approval.code === "spotify_reconnect_required" &&
               <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
@@ -193,7 +206,9 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         tracks={linked} headingRef={linkedHeading}
         // Focus moves to this heading after an approval, so the result shows right below it. The region stays
         // mounted so the result is announced once.
-        intro={<p role="status" className="invite-meta">{approval?.type === "status" ? approval.message : ""}</p>}
+        intro={<p ref={successMessage} role="status" className="invite-meta">
+          {approval?.type === "status" ? approval.message : ""}
+        </p>}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, linkedHeading.current) }}
       />
     </>
