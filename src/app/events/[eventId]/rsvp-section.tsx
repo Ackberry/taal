@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { useConfirmCanceledRsvp } from "./canceled-rsvp";
 
 const rsvpLabels = {
   none: "You haven’t RSVPed yet.",
@@ -17,6 +18,7 @@ export default function RsvpSection({
   rsvpStatus: keyof typeof rsvpLabels;
 }) {
   const router = useRouter();
+  const confirmCanceledRsvp = useConfirmCanceledRsvp();
   const button = useRef<HTMLButtonElement>(null);
   const statusText = useRef<HTMLParagraphElement>(null);
   const moveFocusOnResult = useRef(false);
@@ -60,6 +62,7 @@ export default function RsvpSection({
       const response = await fetch(`/api/events/${eventId}/rsvp`, { method });
       if (response.ok || response.status === 401 || response.status === 404) {
         moveFocusOnResult.current = method === "POST" && response.ok && document.activeElement === button.current;
+        if (method === "DELETE" && response.ok) confirmCanceledRsvp();
         startRefresh(() => router.refresh());
       } else {
         setError(true);

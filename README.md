@@ -533,6 +533,8 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 
 `DELETE /api/events/{eventId}/rsvp` requires a verified session and the app’s origin. Send no request body. It cancels the signed-in guest’s confirmed or waitlisted RSVP, ends their membership, clears their permission grants, and deletes their song requests for this event. If a confirmed cancellation opens a spot, the first guest in line is promoted in the same transaction. Success returns `204` with an empty body. Repeating a cancellation while the membership is canceled also returns `204`. The former guest can access the preview if the event is listed, and a live invite lets them rejoin and submit a fresh RSVP.
 
+After a successful cancellation, the event page is replaced by an “RSVP canceled” heading, which takes focus, and a link to Discover events. Replacing the page is what removes the private event content from view. The page beneath also refreshes, so going Back later shows the preview or the 404 instead of the event page the browser had cached. Data that Next.js embedded in the original page’s script tags stays in the document until a reload. The message exists only in that tab’s memory. Reloading or returning to the URL shows the preview or the 404, and no URL can show the message.
+
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions and cancellations, waitlist order, and re-entry.
