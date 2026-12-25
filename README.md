@@ -406,6 +406,8 @@ With Next.js and the Auth, Firestore, and Storage emulators running, use `npm ru
 
 The same services run `npm run test:event-access-scenarios`, which takes one synthetic event through the pre-pilot discovery and invite checks. The results are recorded in [docs/event-access-verification.md](docs/event-access-verification.md).
 
+The guest request and host approval pages were reviewed on phone-sized screens with long and non-Latin content. The viewports, steps, and findings are recorded in [docs/narrow-screen-verification.md](docs/narrow-screen-verification.md).
+
 A keyboard-only pass through invite redemption, RSVP, song search and requests, and the host's review and approval is recorded in [docs/keyboard-access-verification.md](docs/keyboard-access-verification.md).
 
 ## Host event details interface
