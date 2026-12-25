@@ -5,10 +5,10 @@ Pre-pilot evidence for the attendance checks in [mvp-architecture.md](../mvp-arc
 | | |
 | --- | --- |
 | Date | 2026-12-24 |
-| App commit | `aa88805` (application code under test; the suite was added on top of it) |
+| App commit | `3ad6ea9` (application code under test; the suite was added on top of it) |
 | Suite | [`tests/events/attendance-scenarios.test.mjs`](../tests/events/attendance-scenarios.test.mjs), `npm run test:attendance-scenarios` |
 | Environment | Local Firebase Auth, Firestore, and Storage emulators (project `demo-taal`) with `npm run dev` on Node.js 25. CI runs the same suite on Node.js 24. |
-| Result | 17 of 17 checks passed in two consecutive runs, in 73 and 57 seconds. One gap found against the architecture guide: manual guest lookups are not rate-limited. See [Findings](#findings). |
+| Result | 17 of 17 checks passed in about 70 seconds. Earlier runs on `aa88805` also passed. One gap found against the architecture guide: manual guest lookups are not rate-limited. See [Findings](#findings). |
 
 ## Method
 
