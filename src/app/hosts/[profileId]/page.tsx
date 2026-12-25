@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import SignInForm from "@/app/auth/sign-in-form";
@@ -10,6 +11,8 @@ import PublishAnnouncementForm from "./publish-announcement-form";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { title: "Host profile" };
 
 const announcementDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
 

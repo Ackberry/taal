@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import ContactEmailForm from "@/app/auth/contact-email-form";
@@ -9,6 +10,8 @@ import { isProjectOwner } from "@/lib/events/host-invitations";
 import { HostProfiles } from "@/lib/events/host-profiles";
 import HideEventButton from "./hide-event-button";
 import HostDisplayNameForm from "./host-display-name-form";
+
+export const metadata: Metadata = { title: "Account" };
 
 export default async function AccountPage() {
   const session = await getCurrentSession();

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -5,6 +6,8 @@ import { readEventView } from "@/lib/events/event-access";
 import EventMediaManager from "./event-media-manager";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Manage event images" };
 
 export default async function HostEventMediaPage({ params }: PageProps<"/host/events/[eventId]/media">) {
   const session = await getCurrentSession();

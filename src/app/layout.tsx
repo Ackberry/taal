@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Taal",
+  title: { template: "%s | Taal", default: "Taal" },
   description: "Private events and collaborative playlists.",
 };
 

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -10,6 +11,8 @@ import { SpotifyConnectionError } from "@/lib/spotify/connections";
 import SpotifyPlaylistPicker from "./spotify-playlist-picker";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Spotify playlist" };
 
 /** Request counts for tracks on the playlist, keyed by Spotify track ID. A failed read shows no counts. */
 async function readPlaylistRequestCounts(eventId: string, uid: string): Promise<Record<string, number>> {

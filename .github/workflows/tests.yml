@@ -184,6 +184,9 @@ jobs:
       - name: Attendance scenarios
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:attendance-scenarios
+      - name: Page titles
+        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        run: npm run test:page-titles
       - name: RSVP
         if: ${{ !cancelled() && steps.services.outcome == 'success' }}
         run: npm run test:rsvp

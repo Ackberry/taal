@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -7,6 +8,8 @@ import HostInvitationManager from "./host-invitation-manager";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { title: "Host invitations" };
 
 export default async function HostInvitationsPage() {
   const session = await getCurrentSession();

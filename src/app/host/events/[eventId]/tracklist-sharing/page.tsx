@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -5,6 +6,8 @@ import { HostTracklistSharing } from "@/lib/events/event-tracklist-sharing";
 import TracklistSharingForm from "./tracklist-sharing-form";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Share the tracklist" };
 
 export default async function TracklistSharingPage({ params }: PageProps<"/host/events/[eventId]/tracklist-sharing">) {
   const session = await getCurrentSession();

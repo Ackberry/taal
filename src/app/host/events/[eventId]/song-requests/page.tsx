@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -5,6 +6,8 @@ import { HostSongRequests } from "@/lib/events/host-song-requests";
 import SongRequestAvailabilityControl from "./song-request-availability-control";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Song request settings" };
 
 export default async function HostSongRequestsPage({ params }: PageProps<"/host/events/[eventId]/song-requests">) {
   const session = await getCurrentSession();

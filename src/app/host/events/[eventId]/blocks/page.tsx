@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
@@ -5,6 +6,8 @@ import { HostEventBlocks } from "@/lib/events/host-event-blocks";
 import BlockedGuestList from "./blocked-guest-list";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Blocked accounts" };
 
 export default async function EventBlocksPage({ params }: PageProps<"/host/events/[eventId]/blocks">) {
   const session = await getCurrentSession();
