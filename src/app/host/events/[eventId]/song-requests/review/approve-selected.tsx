@@ -12,7 +12,8 @@ function songs(count: number) {
 
 /**
  * Approves the selected pending tracks. `disabled` holds approval back while the review list is changing.
- * The page shows the result, because the form leaves the page once no pending tracks remain. `refresh` is true
+ * The page shows the result: a failure right after this form's button, and a success below the linked tracklist
+ * heading, where focus moves, because the form leaves the page once no pending tracks remain. `refresh` is true
  * when the answer means the lists may have changed.
  */
 export default function ApproveSelected({ eventId, trackIds, disabled, onResult }: {

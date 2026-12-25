@@ -16,7 +16,7 @@ type Removal = {
 };
 
 function RequestTrackList({
-  id, title, emptyMessage, tracks, headingRef, removal, selection, children,
+  id, title, emptyMessage, tracks, headingRef, removal, selection, intro, outro, children,
 }: {
   id: string;
   title: string;
@@ -25,11 +25,16 @@ function RequestTrackList({
   headingRef: RefObject<HTMLHeadingElement | null>;
   removal: Removal;
   selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void };
+  /** Shown right below the heading, even when the list is empty. */
+  intro?: ReactNode;
+  /** Shown after the list and `children`, even when the list is empty. */
+  outro?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <section className="stack invite-panel" aria-labelledby={id}>
       <h2 id={id} ref={headingRef} tabIndex={-1}>{title}</h2>
+      {intro}
       {selection && tracks.length > 0 &&
         <p role="status">{tracks.filter(({ track }) => selection.selected.has(track.id)).length} selected</p>}
       {tracks.length === 0 ? (
@@ -87,6 +92,7 @@ function RequestTrackList({
         </ul>
       )}
       {tracks.length > 0 && children}
+      {outro}
     </section>
   );
 }
@@ -102,6 +108,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const [selected, setSelected] = useState(() => new Set<string>());
   const [removing, setRemoving] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<ApprovalFeedback | null>(null);
+  const [approval, setApproval] = useState<ApprovalFeedback | null>(null);
   const [approving, setApproving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
   const busy = removing !== null || refreshing || approving;
@@ -118,7 +125,8 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   function approvalResult(result: ApprovalFeedback | null, refresh: boolean, approved: boolean) {
     // A null result marks the start of a request.
     setApproving(result === null);
-    setFeedback(result);
+    setFeedback(null);
+    setApproval(result);
     if (approved) {
       // The added rows leave the pending list, so move focus to the tracklist they join.
       setSelected(new Set());
@@ -131,6 +139,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
     if (busy) return;
 
     setFeedback(null);
+    setApproval(null);
     setRemoving(id);
     try {
       const response = await fetch(
@@ -159,17 +168,19 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   return (
     <>
       <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
-      {feedback?.type === "error" && (
-        <p className="error" role="alert">
-          {feedback.message}
-          {feedback.code === "spotify_reconnect_required" &&
-            <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
-        </p>
-      )}
+      {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
       <RequestTrackList
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
         tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
+        outro={approval?.type === "error" && (
+          // Right after the button, so the failure shows where the host acted, even on a long list.
+          <p className="error" role="alert">
+            {approval.message}
+            {approval.code === "spotify_reconnect_required" &&
+              <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
+          </p>
+        )}
       >
         <ApproveSelected
           eventId={eventId} disabled={busy}
@@ -180,6 +191,9 @@ export default function SongRequestReview({ eventId, pending, linked }: {
       <RequestTrackList
         id="linked-tracks" title="Linked tracklist" emptyMessage="No synced tracks."
         tracks={linked} headingRef={linkedHeading}
+        // Focus moves to this heading after an approval, so the result shows right below it. The region stays
+        // mounted so the result is announced once.
+        intro={<p role="status" className="invite-meta">{approval?.type === "status" ? approval.message : ""}</p>}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, linkedHeading.current) }}
       />
     </>
