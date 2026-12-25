@@ -18,17 +18,30 @@ export function isSpotifyPlaylistId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9]{1,64}$/.test(value);
 }
 
+/** Longest wait for one Spotify request. */
+export const spotifyRequestTimeoutMs = 10_000;
+
+/** The time left before `deadline` (milliseconds since the epoch), capped at one request's timeout. */
+function requestTimeout(deadline?: number): number {
+  if (deadline === undefined) return spotifyRequestTimeoutMs;
+  const remaining = deadline - Date.now();
+  // Starting a request with no time left would only end in a timeout.
+  if (remaining <= 0) throw new SpotifyPlaylistError("spotify_unavailable");
+  return Math.min(spotifyRequestTimeoutMs, remaining);
+}
+
 async function readSpotifyResource(
   url: URL,
   accessToken: string,
   send: typeof fetch,
   isPlaylist = false,
+  deadline?: number,
 ) {
   const response = await send(url, {
     headers: { authorization: `Bearer ${accessToken}` },
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(requestTimeout(deadline)),
   }).catch(() => { throw new SpotifyPlaylistError("spotify_unavailable"); });
   if (isPlaylist && (response.status === 403 || response.status === 404)) {
     throw new SpotifyPlaylistError("playlist_unavailable");
@@ -40,8 +53,8 @@ async function readSpotifyResource(
   return response.json().catch(() => { throw new SpotifyPlaylistError("spotify_unavailable"); });
 }
 
-async function getCurrentSpotifyUserId(access: SpotifyPlaylistAccess, send: typeof fetch): Promise<string> {
-  const profile = await readSpotifyResource(new URL("/v1/me", apiOrigin), access.accessToken, send);
+async function getCurrentSpotifyUserId(access: SpotifyPlaylistAccess, send: typeof fetch, deadline?: number): Promise<string> {
+  const profile = await readSpotifyResource(new URL("/v1/me", apiOrigin), access.accessToken, send, false, deadline);
   if (profile?.account_id !== access.accountId) throw new SpotifyPlaylistError("spotify_reconnect_required");
   if (typeof profile.id !== "string" || !profile.id) throw new SpotifyPlaylistError("spotify_unavailable");
   return profile.id;
@@ -109,10 +122,11 @@ async function readOwnedPlaylistSnapshot(
   playlistId: string,
   userId: string,
   send: typeof fetch,
+  deadline?: number,
 ): Promise<string> {
   const url = new URL(`/v1/playlists/${playlistId}`, apiOrigin);
   url.searchParams.set("fields", "id,owner(id),snapshot_id");
-  const playlist = await readSpotifyResource(url, access.accessToken, send, true);
+  const playlist = await readSpotifyResource(url, access.accessToken, send, true, deadline);
   if (playlist?.id !== playlistId || playlist.owner?.id !== userId) {
     throw new SpotifyPlaylistError("playlist_unavailable");
   }
@@ -150,14 +164,20 @@ function readPlaylistTrack(entry: unknown): SpotifyPlaylistTrack | null {
   return { id: trackId, name: typeof name === "string" ? name : "", artists: credits };
 }
 
+/**
+ * Reads every track of an owned playlist from one unchanged snapshot. With a `deadline` (milliseconds since the
+ * epoch), no request starts after it and none runs past it, so a large playlist fails with `spotify_unavailable`
+ * instead of outlasting a caller's reservation.
+ */
 export async function readOwnedSpotifyPlaylistTracks(
   access: SpotifyPlaylistAccess,
   playlistId: string,
   send: typeof fetch = fetch,
+  deadline?: number,
 ): Promise<SpotifyPlaylistTrack[]> {
   if (!isSpotifyPlaylistId(playlistId)) throw new SpotifyPlaylistError("playlist_unavailable");
-  const userId = await getCurrentSpotifyUserId(access, send);
-  const snapshot = await readOwnedPlaylistSnapshot(access, playlistId, userId, send);
+  const userId = await getCurrentSpotifyUserId(access, send, deadline);
+  const snapshot = await readOwnedPlaylistSnapshot(access, playlistId, userId, send, deadline);
   const path = `/v1/playlists/${playlistId}/items`;
   const url = new URL(path, apiOrigin);
   url.searchParams.set("limit", "50");
@@ -167,7 +187,7 @@ export async function readOwnedSpotifyPlaylistTracks(
   let offset: number | null = 0;
   while (offset !== null) {
     url.searchParams.set("offset", String(offset));
-    const page = await readSpotifyResource(url, access.accessToken, send, true);
+    const page = await readSpotifyResource(url, access.accessToken, send, true, deadline);
     if (!Array.isArray(page?.items)) throw new SpotifyPlaylistError("spotify_unavailable");
     for (const entry of page.items) {
       const track = readPlaylistTrack(entry);
@@ -176,7 +196,7 @@ export async function readOwnedSpotifyPlaylistTracks(
     offset = readNextOffset(page.next, offset, path);
   }
 
-  if (snapshot !== await readOwnedPlaylistSnapshot(access, playlistId, userId, send)) {
+  if (snapshot !== await readOwnedPlaylistSnapshot(access, playlistId, userId, send, deadline)) {
     throw new SpotifyPlaylistError("spotify_unavailable");
   }
   return [...tracks.values()];
@@ -264,4 +284,57 @@ export async function findOwnedSpotifyPlaylistByMarker(
     offset = readNextOffset(result.next, offset, playlistListPath);
   }
   return null;
+}
+
+/**
+ * Spotify may have added the tracks, but Taal could not confirm it: the request timed out, the connection
+ * failed, Spotify answered with a server error, or the success response was unreadable.
+ */
+export class SpotifyPlaylistAddUncertain extends SpotifyPlaylistError {
+  constructor() {
+    super("spotify_unavailable");
+  }
+}
+
+/** The most items Spotify adds in one request. */
+export const spotifyAddItemsLimit = 100;
+
+/**
+ * Appends tracks, in order, to a playlist with `POST /v1/playlists/{id}/items`. Spotify accepts duplicates and
+ * documents no idempotency key, so callers must check the playlist first and must not retry blindly after
+ * `SpotifyPlaylistAddUncertain`. The request is not sent unless it can finish by `deadline`.
+ */
+export async function addSpotifyPlaylistTracks(
+  access: SpotifyPlaylistAccess,
+  playlistId: string,
+  trackIds: string[],
+  send: typeof fetch = fetch,
+  deadline?: number,
+): Promise<string> {
+  if (!isSpotifyPlaylistId(playlistId)) throw new SpotifyPlaylistError("playlist_unavailable");
+  if (trackIds.length === 0 || trackIds.length > spotifyAddItemsLimit) throw new RangeError("Invalid Spotify track batch");
+  const timeout = requestTimeout(deadline);
+  let response: Response;
+  try {
+    response = await send(new URL(`/v1/playlists/${playlistId}/items`, apiOrigin), {
+      method: "POST",
+      headers: { authorization: `Bearer ${access.accessToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ uris: trackIds.map((id) => `spotify:track:${id}`) }),
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch {
+    throw new SpotifyPlaylistAddUncertain();
+  }
+  // Spotify rejected these requests before adding anything.
+  if (response.status === 401) throw new SpotifyPlaylistError("spotify_reconnect_required");
+  if (response.status === 403 || response.status === 404) throw new SpotifyPlaylistError("playlist_unavailable");
+  if (response.status === 429) throw new SpotifyPlaylistError("spotify_rate_limited", readRetryAfter(response));
+  if (response.status >= 500) throw new SpotifyPlaylistAddUncertain();
+  if (!response.ok) throw new SpotifyPlaylistError("spotify_unavailable");
+
+  const result = await response.json().catch(() => null);
+  if (typeof result?.snapshot_id !== "string" || !result.snapshot_id) throw new SpotifyPlaylistAddUncertain();
+  return result.snapshot_id;
 }
