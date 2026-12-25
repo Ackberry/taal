@@ -9,7 +9,7 @@ A keyboard-only review of the first event flow: invite redemption (#12), RSVP (#
 | Viewports | 1280×800 CSS pixels, and 320×200, which is the same window at 400% zoom |
 | Browser | Headless Chrome 159 through Playwright, plain desktop context, locale `en-US` |
 | Environment | Local Firebase Auth, Firestore, and Storage emulators (project `demo-taal`) with `npm run dev` on Node.js 25. Spotify was simulated: a stub inside the dev server answered catalog search and track lookups, and a local fake answered the host's playlist calls. Nothing reached Spotify. |
-| Result | All 29 steps ran at both sizes, and every action in them was done with the keyboard alone. Eleven steps failed at both sizes. After cancelling an RSVP, after requests close, and while some buttons are working, the app loses keyboard focus and doesn't clearly announce the outcome (findings 1, 2, and 5). Some field errors aren't tied to their field (finding 3), and some review page controls share names (findings 4 and 7). Separately, most pages have the same title (finding 6). No action was blocked and there was no keyboard trap. |
+| Result | All 29 steps ran at both sizes, and every action in them was done with the keyboard alone. Eleven steps failed at both sizes. After canceling an RSVP, after requests close, and while some buttons are working, the app loses keyboard focus and doesn't clearly announce the outcome (findings 1, 2, and 5). Some field errors aren't tied to their field (finding 3), and some review page controls share names (findings 4 and 7). Separately, most pages have the same title (finding 6). No action was blocked and there was no keyboard trap. |
 
 These checks read Chrome's accessibility tree and its live regions. They show what assistive technology is given, not what a screen reader says. VoiceOver, NVDA, JAWS, and TalkBack were not used.
 
@@ -53,7 +53,7 @@ Unless a row says otherwise, the result was the same at both sizes.
 | K3 | Invite link with a malformed token, signed in | Pass for keyboard access. The generic 404 page has nothing to focus. |
 | K3b | Invite attempt limit, then **Try again** | **Fail.** "Too many attempts. Try again later." was an alert. **Try again** removes itself while it works, so focus fell to the body and the next Tab went back to **Try again**. See finding 5. |
 | K4 | Invite redeems to the event page | Pass. Focus starts at the top, and **RSVP** is the only stop. |
-| K5 | Invite-only event: RSVP, then Cancel RSVP with Escape, **Keep RSVP**, and **Yes, cancel RSVP** | **Fail after cancelling.** RSVP moved focus to the "You're going." status. **Cancel RSVP** moved focus to **Keep RSVP** and showed the warning as a status. Escape did nothing: the choice is inline, not a dialog, and **Keep RSVP** returned focus to **Cancel RSVP**. **Yes, cancel RSVP** loses keyboard focus and doesn't clearly announce the outcome. See finding 1. |
+| K5 | Invite-only event: RSVP, then Cancel RSVP with Escape, **Keep RSVP**, and **Yes, cancel RSVP** | **Fail after canceling.** RSVP moved focus to the "You're going." status. **Cancel RSVP** moved focus to **Keep RSVP** and showed the warning as a status. Escape did nothing: the choice is inline, not a dialog, and **Keep RSVP** returned focus to **Cancel RSVP**. **Yes, cancel RSVP** loses focus. See finding 1. |
 | K5L | Listed event: **Yes, cancel RSVP** | **Fail**, as K5, on the locked preview. See finding 1. |
 | K6 | Event page after RSVP | Pass. Stops: **Cancel RSVP**, the search field (named "Song title, artist, or Spotify link", with the paste hint as its description), **Search**. |
 | K7 | Search, choose a result, blank name, request | Pass. Enter searched, focus stayed in the field, and the status went from "Searching for “night walk”…" to "9 songs found for “night walk”.". Tab entered the results on the first radio, Space checked it, and the arrow keys moved and checked the Japanese and then the Arabic result. Each radio's name is the title, artists, album, and length. Enter with a blank name kept focus on the field, set `aria-invalid="true"`, and linked the alert "Enter your first name or a nickname." through `aria-describedby`. Sending moved focus to the "Request sent to the host" region. Its heading is on screen, and the rest runs below the visible area. |
@@ -61,7 +61,7 @@ Unless a row says otherwise, the result was the same at both sizes.
 | K8 | Result with a 120-character title and no spaces | Pass. Chosen with the arrow keys and sent with Enter. The page width is #158. |
 | K9 | Search errors: query over 100 characters, Spotify failure and **Try again**, no results, Escape | **Fail for the long query.** "Enter a song title or artist of up to 100 characters." was an alert and focus stayed in the field, but the field has no `aria-invalid` and its `aria-describedby` points only at the hint (finding 3). The Spotify failure and "no results" are not about the field's value, and they correctly leave it valid: the failure was an alert, and **Try again** returned focus to the field. "No results" was a status. Escape cleared the field (Chrome's behavior for search fields). |
 | K10 | Pasted track link, then request | Pass. "Found … from your Spotify link. It's selected." was a status, focus stayed in the field, and the request was sent. |
-| K11 | Host closes requests while the form is open, then Enter | **Fail.** Loses keyboard focus and doesn't clearly announce the outcome. See finding 2. |
+| K11 | Host closes requests while the form is open, then Enter | **Fail.** Loses focus. See finding 2. |
 | K11b | A scheduled closing time passes while the guest types a name | **Fail.** See finding 2. |
 | K12 | Closed requests | Pass. "Song requests are closed." is plain text. **Cancel RSVP** is the only stop. |
 | H1 | Host events page | Pass. 18 stops in visual order. Event links include the event name, for example "Edit details for Rooftop Supper Club". |
@@ -90,7 +90,7 @@ No action was blocked.
 
 ### 1. Canceling an RSVP loses focus and never confirms the cancellation
 
-Moderate. Losing access after cancelling is intended: [rules.md](../rules.md) revokes member access at once, and [mvp-architecture.md](../mvp-architecture.md) gives a cancelled guest only the preview of a listed event. The fault is that nothing confirms the cancellation.
+Moderate. Losing access after canceling is intended: [rules.md](../rules.md) revokes member access at once, and [mvp-architecture.md](../mvp-architecture.md) gives a canceled guest only the preview of a listed event. The fault is that nothing confirms the cancellation.
 
 After **Yes, cancel RSVP**, the status changes to "Canceling your RSVP…", then the page refreshes and the RSVP section is removed with it, 0.1 to 0.15 s later on the dev server. Focus falls to the body.
 
@@ -110,7 +110,7 @@ Steps to reproduce:
 Moderate. Two ways:
 
 - **The host closes requests (K11).** The guest presses Enter in the name field and the server refuses with 409. The alert "Song requests are closed for this event." appears, then the page refreshes and removes it with the form about 0.1 to 0.15 s later on the dev server. The only text left in a live region is the "You're going." status. "Song requests are closed." is plain text. Focus falls to the body, and the next Tab leaves the page.
-- **A scheduled closing time passes (K11b).** While the guest is typing a name, the form disappears. Focus falls to the body and no live region changes at all. The next Tab leaves the page.
+- **A scheduled closing time passes (K11b).** While the guest is typing a name, the form disappears. Focus falls to the body and nothing new is announced: the section and its status are removed. The next Tab leaves the page.
 
 Steps to reproduce:
 
