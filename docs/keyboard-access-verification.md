@@ -107,6 +107,8 @@ Steps to reproduce:
 
 ### 2. Focus is lost and the outcome disappears when requests close while the form is open
 
+Fixed after this review in [#166](https://github.com/Ackberry/taal/issues/166). The rest of this finding describes the reviewed commit.
+
 Moderate. Two ways:
 
 - **The host closes requests (K11).** The guest presses Enter in the name field and the server refuses with 409. The alert "Song requests are closed for this event." appears, then the page refreshes and removes it with the form about 0.1 to 0.15 s later on the dev server. The only text left in a live region is the "You're going." status. "Song requests are closed." is plain text. Focus falls to the body, and the next Tab leaves the page.
