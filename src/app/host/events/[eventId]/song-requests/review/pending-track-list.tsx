@@ -15,8 +15,39 @@ type Removal = {
   submit: (submission: HostSongSubmission) => void;
 };
 
+const requestCount = (count: number) => count === 1 ? "1 request" : `${count} requests`;
+const songName = ({ name, artists }: SongRequestReviewTrack["track"]) =>
+  artists.length > 0 ? `${name} by ${artists.join(", ")}` : name;
+const requestedAt = (createdAt: string) => new Date(createdAt).toUTCString();
+
+/**
+ * Names every remove button on the page, in both lists, so that no two match. A name that is already unique stays
+ * "Remove request from {name} for {song}". Otherwise it adds the request time the page shows next to the button and,
+ * if that still matches, the request's position among the matching buttons.
+ */
+function removeButtonNames(lists: SongRequestReviewTrack[][]) {
+  const entries = lists.flat().flatMap(({ track, submissions }) => submissions.map((submission) => ({
+    id: submission.id,
+    base: `Remove request from ${submission.name} for ${track.name}`,
+    time: requestedAt(submission.createdAt),
+  })));
+  const counts = (names: string[]) => names.reduce((count, name) => count.set(name, (count.get(name) ?? 0) + 1), new Map<string, number>());
+  const baseCounts = counts(entries.map(({ base }) => base));
+  const timed = entries.map(({ base, time }) => baseCounts.get(base)! > 1 ? `${base}, requested ${time}` : base);
+  const timedCounts = counts(timed);
+  const seen = new Map<string, number>();
+  return new Map(entries.map(({ id }, index) => {
+    const name = timed[index];
+    const of = timedCounts.get(name)!;
+    if (of === 1) return [id, name];
+    const position = (seen.get(name) ?? 0) + 1;
+    seen.set(name, position);
+    return [id, `${name} (${position} of ${of})`];
+  }));
+}
+
 function RequestTrackList({
-  id, title, emptyMessage, tracks, headingRef, removal, selection, intro, outro, children,
+  id, title, emptyMessage, tracks, headingRef, removal, removeNames, selection, intro, outro, children,
 }: {
   id: string;
   title: string;
@@ -24,6 +55,8 @@ function RequestTrackList({
   tracks: SongRequestReviewTrack[];
   headingRef: RefObject<HTMLHeadingElement | null>;
   removal: Removal;
+  /** Remove button names by request ID, distinct across the page. */
+  removeNames: ReadonlyMap<string, string>;
   selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void };
   /** Shown right below the heading, even when the list is empty. */
   intro?: ReactNode;
@@ -41,7 +74,7 @@ function RequestTrackList({
         <p className="invite-meta">{emptyMessage}</p>
       ) : (
         <ul className="stack invite-list song-request-review-list">
-          {tracks.map(({ track, requestCount, submissions }) => (
+          {tracks.map(({ track, requestCount: count, submissions }) => (
             <li key={track.id} className="stack">
               {selection ? (
                 <label className="invite-choice">
@@ -65,19 +98,20 @@ function RequestTrackList({
                 <p className="invite-meta">0 requests</p>
               ) : (
                 <details>
-                  <summary>{requestCount === 1 ? "1 request" : `${requestCount} requests`}</summary>
+                  {/* The name starts with the visible count, and the summary still reports whether it's expanded. */}
+                  <summary aria-label={`${requestCount(count)} for ${songName(track)}`}>{requestCount(count)}</summary>
                   <ul className="stack song-request-submissions">
                     {submissions.map((submission) => (
                       <li key={`${submission.id}:${submission.version}`}>
                         <p className="invite-meta">
                           Requested by {submission.name} ·{" "}
-                          <time dateTime={submission.createdAt}>{new Date(submission.createdAt).toUTCString()}</time>
+                          <time dateTime={submission.createdAt}>{requestedAt(submission.createdAt)}</time>
                         </p>
                         <button
                           className="button button-secondary"
                           type="button"
                           aria-disabled={removal.busy || undefined}
-                          aria-label={`Remove request from ${submission.name} for ${track.name}`}
+                          aria-label={removeNames.get(submission.id)}
                           onClick={() => removal.submit(submission)}
                         >
                           {removal.requestId === submission.id ? "Removing…" : "Remove request"}
@@ -114,6 +148,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
   const [approving, setApproving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
   const busy = removing !== null || refreshing || approving;
+  const removeNames = removeButtonNames([pending, linked]);
 
   // Keep the approval result on screen. This runs again after the refresh, which can remove the whole pending list
   // from above the success message and leave the scroll position far past it.
@@ -183,6 +218,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
       <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
       {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
       <RequestTrackList
+        removeNames={removeNames}
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
         tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
         removal={{ busy, requestId: removing, submit: (submission) => void remove(submission, pendingHeading.current) }}
@@ -202,6 +238,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         />
       </RequestTrackList>
       <RequestTrackList
+        removeNames={removeNames}
         id="linked-tracks" title="Linked tracklist" emptyMessage="No synced tracks."
         tracks={linked} headingRef={linkedHeading}
         // Focus moves to this heading after an approval, so the result shows right below it. The region stays
