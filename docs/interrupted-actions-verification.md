@@ -17,7 +17,7 @@ A check of what guests and hosts see, and what is stored, when a song request (#
 
 Three scripts ran side by side, one each for the guest, host, and session steps. Each made its own host, guests, and invite-only event through the app's HTTP APIs and phone sign-in on the Auth emulator. Song requests from other guests, the Spotify connection record, and the host's approval were written to Firestore where no API exists. All names, places, and event text are invented.
 
-The guest and host scripts each ran twice, and the host script a third time. The session script ran twice. Every result below, including both findings, was the same in every run.
+The guest and host scripts each ran twice, and the host script a third time. The session script ran twice. Every result below, including the first two findings, was the same in every run.
 
 Interruptions were made in the browser:
 
