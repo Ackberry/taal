@@ -250,6 +250,29 @@ test("duplicate cancellation of a confirmed RSVP releases one spot and revokes p
   assert.equal((await submit(event, guest)).status, 404);
 });
 
+test("no URL shows a cancellation confirmation or tells a hidden event from a missing one", async () => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const [hidden, listed] = await Promise.all([
+    createEvent({ ownerUid: host.uid, name: "Hidden supper", privateDetails: { location: "Hidden address" } }),
+    createEvent({ ownerUid: host.uid, name: "Listed supper", privateDetails: { location: "Hidden address" }, listed: true }),
+  ]);
+  await Promise.all([hidden, listed].map((event) => addMember(event, guest, { rsvpStatus: "confirmed" })));
+  for (const event of [hidden, listed]) {
+    assert.match(await eventPage(event, guest), /Hidden address/);
+    assert.equal((await cancel(event, guest)).status, 204);
+  }
+
+  const missing = db.collection("events").doc("test-" + randomUUID());
+  for (const [event, status] of [[hidden, 404], [missing, 404], [listed, 200]]) {
+    for (const query of ["", "?canceled=1", "?rsvp=canceled"]) {
+      const response = await fetch(appOrigin + "/events/" + event.id + query, { headers: { cookie: guest.cookie } });
+      const html = await response.text();
+      assert.equal(response.status, status);
+      assert.doesNotMatch(html, /RSVP canceled|You’ve left this event|Hidden supper|Hidden address/);
+    }
+  }
+});
+
 test("leaving the waitlist preserves its order and re-entry joins at the end", async () => {
   const [host, confirmed, guest, first, second] = await Promise.all([
     signIn(), signIn(), signIn(), signIn(), signIn(),
