@@ -494,3 +494,12 @@ test("playlist reads and adds stop at their deadline", async () => {
   await assert.rejects(addSpotifyPlaylistTracks(access, playlist.id, [firstId], send, Date.now() - 1), SpotifyPlaylistDeadlineExceeded);
   assert.deepEqual(state.adds, []);
 });
+
+test("an invalid track batch is refused before any request", async () => {
+  const { send, state } = spotify({});
+  const access = { accountId, connectionId: "connection", accessToken: "token" };
+  for (const batch of [[], [firstId, "not a track"], Array(101).fill(firstId)]) {
+    await assert.rejects(addSpotifyPlaylistTracks(access, playlist.id, batch, send), RangeError);
+  }
+  assert.equal(state.calls, 0);
+});

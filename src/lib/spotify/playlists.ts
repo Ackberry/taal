@@ -2,6 +2,7 @@ import "server-only";
 
 import { SpotifyPlaylistError } from "./client.ts";
 import type { SpotifyPlaylistAccess } from "./connections.ts";
+import { isSpotifyTrackId } from "./track.ts";
 
 const apiOrigin = "https://api.spotify.com";
 const playlistListPath = "/v1/me/playlists";
@@ -327,7 +328,9 @@ export async function addSpotifyPlaylistTracks(
   deadline?: number,
 ): Promise<string> {
   if (!isSpotifyPlaylistId(playlistId)) throw new SpotifyPlaylistError("playlist_unavailable");
-  if (trackIds.length === 0 || trackIds.length > spotifyAddItemsLimit) throw new RangeError("Invalid Spotify track batch");
+  if (trackIds.length === 0 || trackIds.length > spotifyAddItemsLimit || !trackIds.every(isSpotifyTrackId)) {
+    throw new RangeError("Invalid Spotify track batch");
+  }
   const timeout = requestTimeout(deadline);
   let response: Response;
   try {
