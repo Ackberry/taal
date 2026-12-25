@@ -13,6 +13,7 @@ import {
   readOwnedSpotifyPlaylistTracks,
   reconcileSpotifyApproval,
   type PlaylistSummary,
+  type ReconciliationOptions,
   type SpotifyPlaylistTrack,
 } from "../spotify/playlists.ts";
 import { isEventId, type EventRecord } from "./event-record.ts";
@@ -147,8 +148,15 @@ export class HostEventPlaylist {
   async reconcileApproval(
     eventId: string,
     session: VerifiedSession,
-    target: { playlistId: string; linkId: string; revision: string; connectionId: string },
+    target: {
+      playlistId: string;
+      linkId: string | undefined;
+      revision: string | undefined;
+      connectionId: string;
+      attemptId?: string;
+    },
     selectedTrackIds: readonly string[],
+    options?: ReconciliationOptions,
   ) {
     const ref = this.eventRef(eventId);
     const { before, playlist } = await this.readSyncTarget(ref, session, target.playlistId);
@@ -159,8 +167,9 @@ export class HostEventPlaylist {
     if (access.accountId !== playlist.accountId || access.connectionId !== target.connectionId) {
       throw new SpotifyPlaylistError("spotify_unavailable");
     }
-    const result = await reconcileSpotifyApproval(access, playlist.id, selectedTrackIds, this.send);
-    const revision = await this.publishTracklist(ref, session, before, access, result.tracks);
+    const result = await reconcileSpotifyApproval(access, playlist.id, selectedTrackIds, this.send, options);
+    if (!result.confirmedTrackIds.length) return result;
+    const revision = await this.publishTracklist(ref, session, before, access, result.tracks, target.attemptId);
     return { ...result, revision };
   }
 
@@ -170,6 +179,7 @@ export class HostEventPlaylist {
     before: EventRecord,
     access: SpotifyPlaylistAccess,
     tracks: SpotifyPlaylistTrack[],
+    attemptId?: string,
   ) {
     const parts = encodeTracklist(tracks);
     const revision = randomUUID();
@@ -179,7 +189,8 @@ export class HostEventPlaylist {
       await this.connections.assertPlaylistAccessCurrent(transaction, session.uid, access);
       // Detect a relink even if the host switched away and back. A competing
       // successful refresh also supersedes the revision this sync started from.
-      if (current.spotifyPlaylistLinkId !== before.spotifyPlaylistLinkId ||
+      if ((attemptId && current.spotifyPlaylistAdd?.attemptId !== attemptId) ||
+          current.spotifyPlaylistLinkId !== before.spotifyPlaylistLinkId ||
           current.spotifyPlaylist?.id !== before.spotifyPlaylist?.id || current.spotifyPlaylist?.accountId !== access.accountId ||
           current.spotifyTracklist?.revision !== before.spotifyTracklist?.revision) {
         throw new EventTracklistChanged();

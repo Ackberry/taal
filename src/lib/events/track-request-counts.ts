@@ -85,6 +85,22 @@ export function groupRequestsBySong(requests: Iterable<CountedRequest>): SongReq
 }
 
 /**
+ * The playlist row a song counts on: the earliest of its track IDs in playlist order, where `position` maps each
+ * track ID on the playlist to its first index. `null` when no ID of the song is on the playlist.
+ */
+export function playlistRow(
+  trackIds: Iterable<string>,
+  position: ReadonlyMap<string, number>,
+): { trackId: string; at: number } | null {
+  let row: { trackId: string; at: number } | null = null;
+  for (const trackId of trackIds) {
+    const at = position.get(trackId);
+    if (at !== undefined && (row === null || at < row.at)) row = { trackId, at };
+  }
+  return row;
+}
+
+/**
  * Splits songs by the synced tracklist. A song with any track ID on the playlist counts on exactly one
  * row, at the earliest of its IDs in playlist order; other copies on the playlist show no count. Any
  * other song gets one review row from its earliest request. Each account counts once per song.
@@ -101,11 +117,7 @@ export function splitByTracklist(
   const review: TrackRequestCount[] = [];
   for (const { trackIds, requests } of songs) {
     const requestCount = new Set(requests.map(({ participantId }) => participantId)).size;
-    let row: { trackId: string; at: number } | null = null;
-    for (const trackId of trackIds) {
-      const at = position.get(trackId);
-      if (at !== undefined && (row === null || at < row.at)) row = { trackId, at };
-    }
+    const row = playlistRow(trackIds, position);
     if (row) {
       onPlaylist.push({ ...row, requestCount });
       continue;
