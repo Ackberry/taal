@@ -46,6 +46,11 @@ h1 {
   margin: 0;
 }
 
+/* Out of the layout while empty, so it adds no gap, but still mounted so its next message is announced. */
+.invite-redemption-status:empty {
+  position: absolute;
+}
+
 .stack label {
   font-weight: 600;
 }

@@ -79,7 +79,7 @@ export default function RedeemInvite({ segment }: { segment: string }) {
       <div className="stack invite-redemption">
         {/* A new key on each attempt announces the message again, even when it repeats. */}
         {!retrying && <p key={attempt} className="error" role="alert">{result.message}</p>}
-        <p role="status">{retrying ? "Opening invite…" : ""}</p>
+        <p className="invite-redemption-status" role="status">{retrying ? "Opening invite…" : ""}</p>
         {/* The button stays while the retry runs, so keyboard focus stays on it. */}
         <button className="button" type="button" aria-disabled={retrying} onClick={() => {
           if (retrying) return;
