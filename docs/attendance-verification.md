@@ -8,7 +8,7 @@ Pre-pilot evidence for the attendance checks in [mvp-architecture.md](../mvp-arc
 | App commit | `aa88805` (application code under test; the suite was added on top of it) |
 | Suite | [`tests/events/attendance-scenarios.test.mjs`](../tests/events/attendance-scenarios.test.mjs), `npm run test:attendance-scenarios` |
 | Environment | Local Firebase Auth, Firestore, and Storage emulators (project `demo-taal`) with `npm run dev` on Node.js 25. CI runs the same suite on Node.js 24. |
-| Result | 17 of 17 checks passed in two consecutive runs, in 73 and 57 seconds. No gaps against the documented rules found. |
+| Result | 17 of 17 checks passed in two consecutive runs, in 73 and 57 seconds. One gap found against the architecture guide: manual guest lookups are not rate-limited. See [Findings](#findings). |
 
 ## Method
 
@@ -35,9 +35,9 @@ It reads Firestore directly for waitlist positions, stored grants, membership re
 | 7 | Manual addition to a full event | 409 `capacity_reached` until the host saves a higher capacity. Two simultaneous additions for one spot confirm one. | Pass | `manual lookup matches only a sign-in email or phone…` |
 | 8 | Re-entry after canceling | A live link and a new RSVP put the guest behind everyone waiting. Once confirmed they have standard access, and the host can grant permission again. | Pass | `a guest who cancels rejoins at the end…` |
 | 9 | Re-entry after removal | Existing links, a link created later, and manual addition all fail. Only the host can clear the block. Clearing alone gives no access. A link and a new RSVP then follow the waitlist, with standard access. | Pass | `a removed guest can't use any link…` |
-| 10 | Repeated attempts while blocked | Attempts count across links. After ten in the window, both links return 429. | Pass | `a blocked guest's repeated attempts…` |
+| 10 | Repeated attempts while blocked | Attempts count across links. After ten in the window, both links return 429. Blocked attempts queue no email. | Pass | `a blocked guest's repeated attempts…` |
 | 11 | Open editor after cancellation, removal, or revoked grants | Details, schedule, image upload, and image removal requests and the editor page return 404. Publishing returns 404 after leaving and 403 `posting_not_allowed` after a revocation. No grant stays stored. | Pass | `an open editor page can't edit or publish after…` |
-| 12 | Edit and post racing each of those changes, three rounds each | Each request is saved together with its audit entry, or refused and stores nothing. Later requests fail. Rounds covered both saved and refused requests. | Pass | `edits and posts racing…` |
+| 12 | Edit and post racing each of those changes, three rounds each | Each request is saved together with its audit entry, or refused and stores nothing. Later requests fail. Which requests won each round varies by run, and the suite logs it. | Pass | `edits and posts racing…` |
 | 13 | Swapping posting for editing | Publishing from the old page fails, editing works, and the RSVP stays confirmed. | Pass | `swapping posting for editing…` |
 | 14 | Protected views with a confirmed RSVP | Event API and page, reference image, board, and shared tracklist with its playlist link return 200. Search and pasted links pass the access check. A repeated song request returns 200. | Pass | `every protected view follows…` |
 | 15 | Protected views while waitlisted or before an RSVP | The event page and API show no private details. The reference image returns 404. The board, publishing, search, pasted links, song requests, and tracklist return 403. | Pass | `every protected view follows…` |
@@ -47,6 +47,11 @@ It reads Firestore directly for waitlist positions, stored grants, membership re
 | 19 | History | The guest's posts, edits, images, and audit entries are unchanged after they leave. | Pass | `an open editor page can't edit or publish after…` |
 | 20 | Synced playlist | The playlist link and synced tracklist are unchanged, including a track with no requests left. | Pass | `request counts drop when guests leave…` |
 | 21 | Cancellation racing a host removal | The guest ends without access. See the emulator note below. | Pass | `a cancellation racing a host removal…` |
+
+## Findings
+
+- **Gap: manual guest lookups are not rate-limited.** [mvp-architecture.md](../mvp-architecture.md) says to rate-limit the host's lookups by sign-in email or phone. `POST /api/host/events/{eventId}/guests` has no limit, so the suite does not check one.
+- **To confirm: clearing a block does not reset the invite attempt limit.** A removed guest who used all ten attempts still gets 429 after the host clears the block, until the 10-minute window ends. The acceptance check says the guest can redeem a live link after the block is cleared, and does not mention the limit.
 
 ## Detecting failures
 
@@ -71,5 +76,5 @@ On the emulator, a guest canceling at the same moment as a host removal can retu
 - **Live Spotify.** Search results, pasted-link lookups, new song requests, and the playlist on Spotify itself. Search and link checks stop at `spotify_unavailable` because the credentials are placeholders. The suite shows that Taal's synced copy is unchanged, not the playlist in Spotify.
 - **A real browser.** What an open page shows after its request fails, and focus and message behavior.
 - **Production Firestore.** Contention and transaction timing under real latency. Local races cover a few rounds and don't prove every ordering.
-- **Notifications.** Delivery of confirmation emails and approval texts after a promotion, and that blocked attempts send the host nothing. The email and text suites cover queueing and delivery rules.
+- **Notifications.** Delivery of confirmation emails and approval texts after a promotion. The email and text suites cover queueing and delivery rules.
 - **Large events.** The suite uses up to six guests per event.
