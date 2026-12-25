@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import process from "node:process";
 import test from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
@@ -294,4 +295,86 @@ test("removing waitlisted and unresponded guests does not promote anyone", async
   }
   assert.equal((await later.get()).get("rsvpStatus"), "waitlisted");
   assert.equal((await event.get()).get("capacity"), 1);
+});
+
+const lookupLimit = 60;
+const lookupAttempts = ({ uid }) =>
+  db.collection("guestLookupAttempts").doc(createHash("sha256").update(uid).digest("hex"));
+
+/** Starts the host partway through a window, so a test doesn't need to send every earlier lookup. */
+function seedLookups(host, count, resetsAt = Date.now() + 5 * 60_000) {
+  return lookupAttempts(host).set({ count, resetsAt: Timestamp.fromMillis(resetsAt) });
+}
+
+async function expectLimited(response, maxSeconds = 5 * 60) {
+  await expectResponse(response, 429, { code: "rate_limited" });
+  const retryAfter = Number(response.headers.get("retry-after"));
+  assert.ok(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= maxSeconds, String(retryAfter));
+}
+
+test("a host's failed and successful lookups share one limit across events, and other hosts keep theirs", async () => {
+  const [host, otherHost, guest, late] = await Promise.all([signIn(), signIn(), signIn(), signIn()]);
+  const [event, secondEvent, fullEvent, otherEvent] = await Promise.all([
+    createEvent(host), createEvent(host), createEvent(host, 1), createEvent(otherHost),
+  ]);
+  await addMember(fullEvent, { uid: randomUUID() }, { rsvpStatus: "confirmed" });
+
+  // Requests that never reach a lookup don't count.
+  await expectResponse(await confirm(event, host, "not an address"), 400, { code: "invalid_input" });
+  await expectResponse(await confirm(otherEvent, host, guest.email), 404, { code: "event_unavailable" });
+  assert.equal((await lookupAttempts(host).get()).exists, false);
+
+  await expectResponse(await confirm(event, host, guest.email), 200, confirmed);
+  const { count, resetsAt } = (await lookupAttempts(host).get()).data();
+  assert.equal(count, 1);
+  const windowMs = resetsAt.toMillis() - Date.now();
+  assert.ok(windowMs > 9 * 60_000 && windowMs <= 10 * 60_000, String(windowMs));
+
+  await seedLookups(host, lookupLimit - 4);
+  await expectResponse(await confirm(event, host, guest.email), 200, confirmed);
+  await expectResponse(await confirm(event, host, `${randomUUID()}@example.test`), 404, unavailable);
+  await expectResponse(await confirm(fullEvent, host, late.email), 409, full);
+  await expectResponse(await confirm(secondEvent, host, guest.email), 200, confirmed);
+  assert.equal((await lookupAttempts(host).get()).get("count"), lookupLimit);
+
+  const before = (await event.get()).data();
+  const answers = [];
+  // An eligible account and an unknown address get the same answer on every event the host owns.
+  for (const [target, address] of [[event, late.email], [secondEvent, late.email], [event, `${randomUUID()}@example.test`]]) {
+    const response = await confirm(target, host, address);
+    await expectLimited(response.clone());
+    answers.push((await response.json()).code);
+    assert.equal((await participant(target, late.uid).get()).exists, false);
+  }
+  assert.deepEqual(answers, ["rate_limited", "rate_limited", "rate_limited"]);
+  assert.deepEqual((await event.get()).data(), before);
+  assert.equal((await lookupAttempts(host).get()).get("count"), lookupLimit);
+
+  // Ownership is checked first, so a limited host learns nothing about someone else's event.
+  await expectResponse(await confirm(otherEvent, host, late.email), 404, { code: "event_unavailable" });
+  await expectResponse(await confirm(otherEvent, otherHost, late.email), 200, confirmed);
+});
+
+test("simultaneous lookups across events can't pass the limit", async () => {
+  const [host, ...guests] = await Promise.all(Array.from({ length: 6 }, () => signIn()));
+  const events = await Promise.all([createEvent(host), createEvent(host)]);
+  await seedLookups(host, lookupLimit - 2);
+  const responses = await Promise.all(guests.map(({ email }, index) => confirm(events[index % 2], host, email)));
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 200, 429, 429, 429]);
+  for (const [index, response] of responses.entries()) {
+    if (response.status === 429) await expectLimited(response);
+    assert.equal((await participant(events[index % 2], guests[index].uid).get()).exists, response.status === 200);
+  }
+  assert.equal((await lookupAttempts(host).get()).get("count"), lookupLimit);
+});
+
+test("a host can look up guests again once the window ends", async () => {
+  const [host, guest] = await Promise.all([signIn(), signIn()]);
+  const event = await createEvent(host);
+  await seedLookups(host, lookupLimit, Date.now() + 2_000);
+  const limited = await confirm(event, host, guest.email);
+  await expectLimited(limited, 2);
+  await setTimeout(Number(limited.headers.get("retry-after")) * 1_000);
+  await expectResponse(await confirm(event, host, guest.email), 200, confirmed);
+  assert.equal((await lookupAttempts(host).get()).get("count"), 1);
 });

@@ -2,14 +2,13 @@ import "server-only";
 
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
+import { checkAttempt, type AttemptWindow } from "./attempt-window";
 import { eventAccountKey, type EventParticipant } from "./event-participant";
 import { parseGuestInviteSegment } from "./invite-input";
 import { isLiveInvite, type InviteRecord } from "./invite-record";
 
 const attemptLimit = 10;
 const windowDurationMs = 10 * 60 * 1_000;
-
-type AttemptWindow = { count: number; resetsAt: Timestamp };
 
 type RedemptionResult =
   | { status: "redeemed"; eventId: string }
@@ -49,17 +48,10 @@ export class InviteRedemption {
       if (!eventSnapshot.exists) return { status: "unavailable" };
 
       const now = Timestamp.now();
-      const previous = attemptSnapshot.data() as AttemptWindow | undefined;
-      const window = previous && previous.resetsAt.toMillis() > now.toMillis()
-        ? previous
-        : { count: 0, resetsAt: Timestamp.fromMillis(now.toMillis() + windowDurationMs) };
-      if (window.count >= attemptLimit) {
-        return {
-          status: "rate_limited",
-          retryAfter: Math.ceil((window.resetsAt.toMillis() - now.toMillis()) / 1_000),
-        };
-      }
-      transaction.set(attemptRef, { ...window, count: window.count + 1 });
+      const attempt = checkAttempt(attemptSnapshot.data() as AttemptWindow | undefined, now.toMillis(),
+        { limit: attemptLimit, windowMs: windowDurationMs });
+      if (attempt.status === "rate_limited") return attempt;
+      transaction.set(attemptRef, attempt.next);
 
       const participant = participantSnapshot.data() as EventParticipant | undefined;
       if (!isLiveInvite(invite, now) || participant?.blockedAt) {

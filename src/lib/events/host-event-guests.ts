@@ -1,15 +1,23 @@
 import "server-only";
 
 import { getAuth, type UserRecord } from "firebase-admin/auth";
-import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
+import { checkAttempt, type AttemptWindow } from "./attempt-window";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { EndingAttendance, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import { isEventId, type EventRecord } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
+
+/**
+ * Account lookups one host can make in each window, across all their events. That covers adding a guest
+ * every ten seconds, while keeping the form too slow for testing lists of addresses or phone numbers.
+ */
+const guestLookupLimit = 60;
+const guestLookupWindowMs = 10 * 60 * 1_000;
 
 export class HostEventGuests {
   constructor(
@@ -38,10 +46,26 @@ export class HostEventGuests {
     }
   }
 
+  /** Checks event ownership and counts one lookup against the host's limit before Taal looks up an account. */
+  private authorizeLookup(eventRef: DocumentReference, ownerUid: string) {
+    const attemptRef = this.db.collection("guestLookupAttempts").doc(eventAccountKey(ownerUid));
+    return runFirestoreWriteTransaction(this.db, async (transaction) => {
+      const [eventSnapshot, attemptSnapshot] = await transaction.getAll(eventRef, attemptRef);
+      if ((eventSnapshot.data() as EventRecord | undefined)?.ownerUid !== ownerUid) return "event_unavailable";
+
+      const attempt = checkAttempt(attemptSnapshot.data() as AttemptWindow | undefined, Date.now(),
+        { limit: guestLookupLimit, windowMs: guestLookupWindowMs });
+      if (attempt.status === "rate_limited") return attempt;
+      transaction.set(attemptRef, attempt.next);
+      return "allowed";
+    });
+  }
+
   async confirm(eventId: string, ownerUid: string, signIn: GuestSignIn) {
     if (!isEventId(eventId)) return "event_unavailable";
     const eventRef = this.db.collection("events").doc(eventId);
-    if ((await eventRef.get()).get("ownerUid") !== ownerUid) return "event_unavailable";
+    const access = await this.authorizeLookup(eventRef, ownerUid);
+    if (access !== "allowed") return access;
 
     const user = await this.findVerifiedGuest(signIn);
     if (!user || user.uid === ownerUid) return "guest_unavailable";
