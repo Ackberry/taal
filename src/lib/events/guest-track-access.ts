@@ -1,15 +1,14 @@
 import "server-only";
 
-import { Timestamp, type Firestore } from "firebase-admin/firestore";
+import type { Firestore } from "firebase-admin/firestore";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
+import { checkAttempt, type AttemptWindow } from "./attempt-window.ts";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
 import { isEventId, type EventRecord } from "./event-record.ts";
 
 /** Spotify lookups per guest and event in each window. Searches and pasted links share this budget. */
 export const guestTrackLookupLimit = 30;
 const lookupWindowMs = 60 * 1_000;
-
-type LookupWindow = { count: number; resetsAt: Timestamp };
 
 /** The rate-limit message for searches and pasted links, which draw on the same budget. */
 export function trackLookupRateLimitMessage(retryAfter: number): string {
@@ -66,15 +65,10 @@ export class GuestTrackAccess {
       const denied = checkConfirmedGuest(event, guest, uid);
       if (denied) return denied;
 
-      const now = Date.now();
-      const previous = windowSnapshot.data() as LookupWindow | undefined;
-      const window = previous && previous.resetsAt.toMillis() > now
-        ? previous
-        : { count: 0, resetsAt: Timestamp.fromMillis(now + lookupWindowMs) };
-      if (window.count >= guestTrackLookupLimit) {
-        return { status: "rate_limited", retryAfter: Math.max(1, Math.ceil((window.resetsAt.toMillis() - now) / 1_000)) };
-      }
-      transaction.set(windowRef, { count: window.count + 1, resetsAt: window.resetsAt });
+      const attempt = checkAttempt(windowSnapshot.data() as AttemptWindow | undefined, Date.now(),
+        { limit: guestTrackLookupLimit, windowMs: lookupWindowMs });
+      if (attempt.status === "rate_limited") return attempt;
+      transaction.set(windowRef, attempt.next);
       return { status: "allowed" };
     });
   }
