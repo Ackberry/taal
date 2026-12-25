@@ -40,6 +40,8 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   const codeInput = useRef<HTMLInputElement>(null);
   const captchaContainer = useRef<HTMLDivElement>(null);
   const returnFocusToPhone = useRef(false);
+  // Buttons use aria-disabled rather than disabled while busy, so keyboard focus stays on them. Each handler
+  // returns early instead.
   const busy = pending !== null;
 
   useEffect(() => {
@@ -52,6 +54,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   }, [confirmation]);
 
   async function signInWithGoogle() {
+    if (busy) return;
     setError("");
     setPending("google");
     try {
@@ -66,6 +69,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
 
   async function sendCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setError("");
     const normalized = normalizeUsPhoneNumber(phone);
     if (!normalized) {
@@ -90,6 +94,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   }
 
   function resetCode() {
+    if (busy) return;
     returnFocusToPhone.current = true;
     setConfirmation(null);
     setCode("");
@@ -98,7 +103,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
 
   async function verifyCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!confirmation) return;
+    if (!confirmation || busy) return;
 
     setError("");
     setPending("verify");
@@ -107,7 +112,11 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
       await startBrowserSession(credential);
       window.location.replace(returnPath);
     } catch (error) {
-      if (error instanceof BrowserSessionError) resetCode();
+      if (error instanceof BrowserSessionError) {
+        returnFocusToPhone.current = true;
+        setConfirmation(null);
+        setCode("");
+      }
       setError(getErrorMessage(error, "We couldn’t verify the code. Try again."));
       setPending(null);
     }
@@ -115,7 +124,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
 
   return (
     <div className="sign-in-options">
-      <button className="button button-secondary" type="button" disabled={busy} onClick={signInWithGoogle}>
+      <button className="button button-secondary" type="button" aria-disabled={busy} onClick={signInWithGoogle}>
         {pending === "google" ? "Opening Google…" : "Continue with Google"}
       </button>
 
@@ -138,10 +147,10 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 maxLength={6}
                 required
               />
-              <button className="button" type="submit" disabled={busy}>
+              <button className="button" type="submit" aria-disabled={busy}>
                 {pending === "verify" ? "Verifying…" : "Verify code"}
               </button>
-              <button className="text-button" type="button" disabled={busy} onClick={resetCode}>
+              <button className="text-button" type="button" aria-disabled={busy} onClick={resetCode}>
                 Use a different number or request a new code
               </button>
             </form>
@@ -158,7 +167,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 maxLength={40}
                 required
               />
-              <button className="button" type="submit" disabled={busy}>
+              <button className="button" type="submit" aria-disabled={busy}>
                 {pending === "sms" ? "Sending…" : "Get a code by text"}
               </button>
             </form>

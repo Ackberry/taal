@@ -101,6 +101,7 @@ textarea {
 }
 
 button:disabled,
+.sign-in-options button[aria-disabled="true"],
 .spotify-playlist-picker button[aria-disabled="true"],
 .song-request-availability button[aria-disabled="true"],
 .host-events-page .button[aria-disabled="true"],
@@ -109,7 +110,8 @@ button:disabled,
   opacity: 0.65;
 }
 
-button:disabled {
+button:disabled,
+.sign-in-options button[aria-disabled="true"] {
   cursor: wait;
 }
 
