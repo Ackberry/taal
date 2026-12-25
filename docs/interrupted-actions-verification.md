@@ -2,7 +2,7 @@
 
 A check of what guests and hosts see, and what is stored, when a song request (#74) or a playlist approval (#85) is interrupted, and when a session ends while either page is open. Refs #112.
 
-**This pass ran locally, not on the test deployment.** There was no test deployment to use. The results below come from the dev server, local emulators, and a simulated Spotify. They don't settle #112 on their own. [Still needs the live deployment](#still-needs-the-live-deployment) lists what is left.
+**This pass ran locally, not on the test deployment.** There was no test deployment to use. The results below come from the dev server, local emulators, and a simulated Spotify. Results marked "checked separately" also come from a local production build with its local-only restrictions removed. They don't settle #112 on their own. [Still needs the live deployment](#still-needs-the-live-deployment) lists what is left.
 
 | | |
 | --- | --- |
@@ -39,7 +39,7 @@ Sessions were broken in four ways, matching how the server checks them:
 
 A missing cookie was also checked. The session steps signed in again through the phone sign-in form on the page, with the code read from the Auth emulator.
 
-After every step, the scripts read Firestore and the Spotify fake directly: the guest's stored requests, the event's pending and approved requests, the playlist contents, and any approval hold. On screen they recorded live regions, headings, buttons, and the URL. For private data, they searched API responses, page HTML, and visible text for five strings that only an authorized viewer should see: the event name, a word from its private description, a word from its announcement, the last name given to other guests who requested songs, and the street address. Screenshots were taken at each step and read. They and the scripts are not committed.
+After every step, the scripts read Firestore and the Spotify fake directly: the guest's stored requests, the event's pending and approved requests, the playlist contents, and any approval hold. On screen they recorded live regions, headings, buttons, and the URL. For private data, they searched API responses, page HTML, and visible text for five strings that only an authorized viewer should see: the event name, a word from its private description, a word from its announcement, the name another guest entered with a song request, and the street address. Screenshots were taken at each step and read. They and the scripts are not committed.
 
 The console errors were the expected failed requests from the interruptions (offline, connection reset, 409, 429, 500, and 503) and Next.js's message that it fell back to a full page load in step A1. There were no uncaught page errors.
 
@@ -99,7 +99,7 @@ When the approval request fails with a network error, the review page shows "Cou
 
 This was seen on the dev server in all three host runs, and three out of three times on both the dev server and a production build when checked separately. It happens only if the browser is still offline when the page refreshes. If only the approval request fails, the page, the selection, and Taal's message stay. Approval is the only form in the app that refreshes after a network error. The others show their message without refreshing.
 
-A guest can lose the event page the same way without pressing anything (checked separately, once on each build). At a scheduled closing time, the countdown refreshes the page. If the guest is offline then, the browser's offline page replaces it.
+The same refresh fallback can also make a guest lose the event page without pressing anything (checked separately, once on each build). At a scheduled closing time, the countdown refreshes the page. If the guest is offline then, the browser's offline page replaces it.
 
 Steps to reproduce:
 
