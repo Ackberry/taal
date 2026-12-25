@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 const ConfirmCanceledRsvp = createContext<() => void>(() => {});
 
@@ -11,14 +11,27 @@ export function useConfirmCanceledRsvp() {
 
 function CanceledRsvpMessage() {
   const heading = useRef<HTMLHeadingElement>(null);
+  const title = useRef<HTMLTitleElement>(null);
 
   useEffect(() => {
     // The cancel button is gone, so move focus to the result.
     heading.current?.focus();
   }, []);
 
+  useLayoutEffect(() => {
+    // The tab shows the first title in the head, and the refresh inserts the page's own title ahead of this one.
+    const keepFirst = () => {
+      if (title.current && document.head.querySelector("title") !== title.current) document.head.prepend(title.current);
+    };
+    keepFirst();
+    const observer = new MutationObserver(keepFirst);
+    observer.observe(document.head, { childList: true });
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <main className="page">
+      <title ref={title}>RSVP canceled | Taal</title>
       <h1 ref={heading} tabIndex={-1} aria-describedby="canceled-rsvp-result">RSVP canceled</h1>
       <p id="canceled-rsvp-result">Your RSVP is canceled. You need a live invite to rejoin.</p>
       <p><Link href="/">Discover events</Link></p>
