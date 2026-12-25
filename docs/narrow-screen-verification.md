@@ -77,7 +77,7 @@ No step showed text cut off by an ellipsis or hidden overflow, and no page threw
 
 ## Findings
 
-No action was blocked: every action was still reachable by scrolling sideways or by pressing Enter. No separate issues have been filed for these findings yet.
+No action was blocked: every action was still reachable by scrolling sideways or by pressing Enter. Findings 1 to 3 are tracked in [#158](https://github.com/Ackberry/taal/issues/158), finding 4 in [#159](https://github.com/Ackberry/taal/issues/159), and finding 5 in [#160](https://github.com/Ackberry/taal/issues/160).
 
 ### 1. Song search text without break points widens the event page
 
