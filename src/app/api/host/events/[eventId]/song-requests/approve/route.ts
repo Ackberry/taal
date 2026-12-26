@@ -8,6 +8,7 @@ import {
   parseApprovalTrackIds,
   PlaylistAddInProgress,
   PlaylistCreationInProgress,
+  SessionEndedAfterAdd,
   SongRequestsNotPending,
   TracklistChangedAfterAdd,
 } from "@/lib/events/host-song-request-approval";
@@ -65,6 +66,10 @@ function failure(error: unknown) {
   if (error instanceof SpotifyPlaylistDeadlineExceeded) {
     return approvalError(503, "playlist_read_too_slow",
       "Spotify didn’t return the whole playlist in time, so Taal added nothing. This happens with very large playlists, and trying again may not help. Link a smaller playlist to this event, or try again later if Spotify is slow.");
+  }
+  if (error instanceof SessionEndedAfterAdd) {
+    return approvalError(401, "sign_in_required",
+      "Your session ended after Taal sent the add to Spotify, so the selected songs may already be on the playlist. Sign in again and check the list before retrying.");
   }
   if (error instanceof SpotifyConnectionError) {
     if (error.code === "sign_in_required") return approvalError(401, error.code, "Sign in again to approve song requests.");
