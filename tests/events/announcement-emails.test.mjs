@@ -223,7 +223,10 @@ test("a post racing a cancellation names the guest only if the post committed fi
     const [entry] = (await event.collection("auditEntries").where("action", "==", "event_announcement_published").get()).docs;
     const guestSnapshot = await guestRef.get();
     assert.equal(guestSnapshot.get("rsvpStatus"), "none");
-    const postFirst = entry.get("createdAt").toMillis() < guestSnapshot.updateTime.toMillis();
+    // Compare Firestore's own commit times in full. The entry's `createdAt` is cut to the millisecond, so it can't
+    // order two commits within one. The post reads the record that the cancellation writes, so the times differ.
+    assert.ok(!entry.createTime.isEqual(guestSnapshot.updateTime), "the two commits need distinct times to order");
+    const postFirst = entry.createTime.valueOf() < guestSnapshot.updateTime.valueOf();
     assert.deepEqual(await recipientIds(event), postFirst ? ids(guestRef, stay) : ids(stay));
   }
 });
