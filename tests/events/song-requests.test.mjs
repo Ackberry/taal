@@ -561,7 +561,8 @@ test("the review route is owner-only and groups synced tracks separately", async
   assert.deepEqual(await expectReview(host, 200), readyReview);
 
   assert.equal((await expectReview(null, 401)).code, "sign_in_required");
-  assert.equal((await readPage(null)).headers.get("location"), "/");
+  assert.equal((await readPage(null)).headers.get("location"),
+    `/?returnTo=${encodeURIComponent(`/host/events/${encodeURIComponent(event.id)}/song-requests/review`)}`);
   for (const account of [guest, otherHost]) {
     const denied = await expectReview(account, 404);
     assert.deepEqual(denied, { code: "event_unavailable", message: "This event is unavailable." });

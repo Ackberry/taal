@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import SignInForm from "@/app/auth/sign-in-form";
+import { signInHref } from "@/lib/auth/return-path";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEventError, HostEvents } from "@/lib/events/host-events";
 import { SpotifyConnectionError, SpotifyConnections } from "@/lib/spotify/connections";
@@ -37,7 +38,7 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
   const { spotify } = await searchParams;
   const session = await getCurrentSession();
   if (!session) {
-    if (spotify !== "sign_in_required") redirect("/");
+    if (spotify !== "sign_in_required") redirect(signInHref("/host/events"));
     return (
       <main className="page">
         <h1>Sign in to Taal</h1>
