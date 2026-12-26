@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { signInHref } from "@/lib/auth/return-path";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostEventSchedule } from "@/lib/events/host-event-schedule";
 import EditEventScheduleForm from "./edit-event-schedule-form";
@@ -10,10 +11,9 @@ export const runtime = "nodejs";
 export const metadata: Metadata = { title: "Edit event start" };
 
 export default async function EditEventSchedulePage({ params }: PageProps<"/host/events/[eventId]/schedule">) {
-  const session = await getCurrentSession();
-  if (!session) redirect("/");
-
   const { eventId } = await params;
+  const session = await getCurrentSession();
+  if (!session) redirect(signInHref(`/host/events/${encodeURIComponent(eventId)}/schedule`));
   const event = await new HostEventSchedule().read(eventId, session.uid);
   if (!event) notFound();
 

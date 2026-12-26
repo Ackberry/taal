@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type ReactNode, type RefObject } from "react";
+import { signInHref } from "@/lib/auth/return-path";
 import type { SongRequestReviewTrack, HostSongSubmission } from "@/lib/events/host-song-requests";
 import { spotifyTrackUrl } from "@/lib/spotify/track";
 import ApproveSelected, { type ApprovalFeedback } from "./approve-selected";
@@ -281,6 +282,8 @@ export default function SongRequestReview({ eventId, pending, linked }: {
             {approval.message}
             {approval.code === "spotify_reconnect_required" &&
               <> <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link></>}
+            {approval.code === "sign_in_required" &&
+              <> <Link href={signInHref(`/host/events/${encodeURIComponent(eventId)}/song-requests/review`)}>Sign in again</Link></>}
           </p>
         )}
       >

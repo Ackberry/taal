@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { signInHref } from "@/lib/auth/return-path";
 import { getCurrentSession } from "@/lib/auth/session";
 import { spotifyPlaylistWarning } from "@/lib/events/event-playlist-feedback";
 import { EventPlaylistUnavailable, HostEventPlaylist } from "@/lib/events/host-event-playlist";
@@ -26,10 +27,10 @@ async function readPlaylistRequestCounts(eventId: string, uid: string): Promise<
 }
 
 export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/events/[eventId]/spotify-playlist">) {
-  const session = await getCurrentSession();
-  if (!session) redirect("/");
-
   const { eventId } = await params;
+  const signInUrl = signInHref(`/host/events/${encodeURIComponent(eventId)}/spotify-playlist`);
+  const session = await getCurrentSession();
+  if (!session) redirect(signInUrl);
   const origin = getAppOrigin();
   const config = origin ? getSpotifyConfig(origin) : null;
   const { eventName, savedPlaylist, tracklist, choices, warning } = await new HostEventPlaylist(config)
@@ -37,7 +38,7 @@ export default async function SpotifyPlaylistPage({ params }: PageProps<"/host/e
     .catch((error: unknown) => {
       if (error instanceof EventPlaylistUnavailable) notFound();
       if (error instanceof SpotifyConnectionError) {
-        if (error.code === "sign_in_required") redirect("/");
+        if (error.code === "sign_in_required") redirect(signInUrl);
         if (error.code === "host_approval_required") notFound();
       }
       throw error;
