@@ -37,6 +37,8 @@ jobs:
         run: node --test tests/events/browser-time.test.mjs
       - name: Host invitation rollout gate
         run: node --conditions=react-server --test tests/events/host-invitation-rollout.test.mjs
+      - name: RSVP transaction retries and failure log
+        run: node --conditions=react-server --test tests/events/rsvp-transaction.test.mjs
       - name: Event images
         run: npm run test:event-images
 
