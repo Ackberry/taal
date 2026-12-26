@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 export type ApprovalFeedback = { type: "status" | "error"; message: string; code?: string };
 
 const approvalFailure = "Couldn’t reach Taal. Check the refreshed list before trying again.";
+const offlineFailure = "Couldn’t reach Taal. You appear to be offline. Try again once you’re back online.";
 
 function songs(count: number) {
   return count === 1 ? "1 song" : `${count} songs`;
@@ -41,8 +42,8 @@ export default function ApproveSelected({ eventId, trackIds, disabled, onResult 
         const known = typeof result?.message === "string" && typeof result?.code === "string";
         const code: string | undefined = known ? result.code : undefined;
         // Even a refused add can sync songs that landed during an earlier attempt.
-        const refresh = !known || (response.status >= 409 &&
-          code !== "playlist_add_in_progress" && code !== "playlist_creation_in_progress");
+        const refresh = navigator.onLine && (!known || (response.status >= 409 &&
+          code !== "playlist_add_in_progress" && code !== "playlist_creation_in_progress"));
         onResult({ type: "error", message: known ? result.message : approvalFailure, code }, refresh, false);
         return;
       }
@@ -67,7 +68,9 @@ export default function ApproveSelected({ eventId, trackIds, disabled, onResult 
       }
       onResult({ type: "status", message }, true, true);
     } catch {
-      onResult({ type: "error", message: approvalFailure }, true, false);
+      // Skip router.refresh() while offline so Next.js doesn't fall back to the browser's offline error page.
+      const online = navigator.onLine;
+      onResult({ type: "error", message: online ? approvalFailure : offlineFailure }, online, false);
     } finally {
       setPending(false);
     }
