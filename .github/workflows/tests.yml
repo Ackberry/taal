@@ -35,6 +35,8 @@ jobs:
       - run: npm ci
       - name: Browser time
         run: node --test tests/events/browser-time.test.mjs
+      - name: Field error codes
+        run: node --test tests/events/field-errors.test.mjs
       - name: Host invitation rollout gate
         run: node --conditions=react-server --test tests/events/host-invitation-rollout.test.mjs
       - name: Event images
