@@ -404,6 +404,8 @@ The server-side `readEventListings` function takes a verified session (or `null`
 
 `GET /` shows the sign-in form to signed-out visitors, with a note that a first sign-in with Google or a U.S. phone number creates the account, and returns them to the homepage after verification. For verified viewers, the server renders eligible event listings using the shared listing fields and a per-viewer locked state. Owners and active guests see an unlocked card. Each card opens `/events/{eventId}`, where the server rechecks access before showing the appropriate event view. The browser loads available banners from the session-protected event image endpoint.
 
+Each homepage request examines up to 24 listed events in ascending Firestore document ID order, with one additional read to detect another page. The unique ID keeps pagination stable when listing names or dates match. The **Next page** link carries an encrypted cursor bound to the current session. A page can show fewer than 24 cards, including zero, after viewer blocks are applied. A malformed or foreign cursor returns the first page. Host profiles continue to show their own listings.
+
 With Next.js and the Auth, Firestore, and Storage emulators running, use `npm run test:host-event-media` to verify homepage eligibility, event navigation, and direct banner access.
 
 The same services run `npm run test:event-access-scenarios`, which takes one synthetic event through the pre-pilot discovery and invite checks. The results are recorded in [docs/event-access-verification.md](docs/event-access-verification.md).
