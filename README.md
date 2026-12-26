@@ -515,11 +515,11 @@ Errors return `{ code, message }`. Expect `400` for invalid input, missing expir
 
 Errors contain `{ code, message }`. Expect `400` for a missing invite value, `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable invite, `415` for a non-JSON request, and `503` when redemption is unavailable. After 10 attempts against matching links in a 10-minute window for the same event and account, further attempts return `429` with a `Retry-After` header in seconds. Attempts by a blocked account count toward the limit.
 
-The browser entry point is `GET /invite/{slug}-{token}`. It checks availability on the server before showing sign-in. An invalid, expired, or disabled link returns the default 404. After Google or SMS verification, the browser reloads that same invite and sends the redemption request. On success it navigates to `/events/{eventId}`.
+The browser entry point is `GET /invite/{slug}-{token}`. It checks availability on the server before showing sign-in. An invalid, expired, or disabled link returns Taal’s 404 page with a link to the homepage. After Google or SMS verification, the browser reloads that same invite and sends the redemption request. On success it navigates to `/events/{eventId}`.
 
 ## Event view interface
 
-`GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. Eligible verified accounts without active membership see a locked preview for listed events. A verified account without access receives the default 404. Opening the event URL does not create membership.
+`GET /events/{eventId}` asks signed-out guests to sign in and returns them to the same URL. Eligible verified accounts without active membership see a locked preview for listed events. A verified account without access receives Taal’s 404 page. Opening the event URL does not create membership.
 
 The page title is the event's name for the host, active guests, and preview viewers, the same people who see it in the heading. Signed-out visitors get "Sign in to view the event | Taal" for every event ID, real or not. Everyone else gets the default 404 with its default title, the same as for a missing event. The title and the page share one session and access read per request. Other pages use fixed titles that end in "| Taal", set through the title template in the root layout; host pages never include the event name. `npm run test:page-titles` checks the titles and that the name stays out of the HTML and the router payload for anyone without access.
 

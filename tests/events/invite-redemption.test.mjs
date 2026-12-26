@@ -115,8 +115,15 @@ test("the browser entry rejects unavailable links before exposing sign-in", asyn
   for (const invalid of ["bad", "other-party" + live.slice(-44), expired, disabled]) {
     const response = await openInvite(invalid);
     assert.equal(response.status, 404);
-    assert.doesNotMatch(await response.text(), /Continue with Google/);
+    const html = await response.text();
+    assert.match(html, /This page is unavailable/);
+    assert.match(html, /Back to homepage/);
+    assert.doesNotMatch(html, /Continue with Google|Test event/);
   }
+
+  const missingPage = await fetch(appOrigin + "/events/invalid.event");
+  assert.equal(missingPage.status, 404);
+  assert.match(await missingPage.text(), /This page is unavailable/);
 
   const page = await openInvite(live);
   assert.equal(page.status, 200);
