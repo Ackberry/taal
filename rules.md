@@ -64,7 +64,7 @@
 - To lower capacity below the confirmed guest count, the host must select enough confirmed guests to remove so the remaining count fits the new limit. Apply the selected removals and the new limit together in one atomic operation. If the remaining count would exceed the new limit, reject the change and show an error asking the host to select more guests.
 - Guests can cancel their RSVP. Immediately revoke their member access to the event and its announcement board, including through previously shared event page links. Delete their song requests for the event and remove their contributions to shared request counts. They can still read announcements on the host’s profile. A guest who cancels can redeem a live guest invite and start a fresh RSVP. Apply the usual capacity and waitlist rules, with a new place in line if they join the waitlist.
 - When a guest cancels, remove their event permission grants immediately. Keep announcements they published, event changes they made, and the corresponding audit history. The guest rejoins with standard guest access. The host can grant permissions again once the new RSVP is confirmed.
-- Keep tracks already on the linked Spotify playlist when a guest cancels, even if a track’s request count drops to zero. Implement this behavior for now. The decision about automatically removing tracks added through Taal is deferred. [GitHub issue #1](https://github.com/Ackberry/taal/issues/1)
+- Keep tracks already on the linked Spotify playlist when a guest cancels, including tracks added through Taal whose request count drops to zero. A cancellation updates Taal’s request records and counts. The host controls track removal in Spotify. [GitHub issue #1](https://github.com/Ackberry/taal/issues/1)
 
 ## Event announcements
 
