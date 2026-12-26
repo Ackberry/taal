@@ -60,6 +60,8 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState>({ status: "idle" });
+  // Counts lookups. The alert takes it as its key, so the same message is announced again on each press.
+  const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<SpotifyTrack | null>(null);
   // Kept across selections so a guest requesting several songs types their name once.
   const [requesterName, setRequesterName] = useState("");
@@ -67,6 +69,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   async function runSearch(text: string) {
     // A new lookup replaces the previous choice, so a failed or unavailable link never leaves a stale selection.
     setSelected(null);
+    setAttempt((previous) => previous + 1);
     const trimmed = text.trim();
     if (!trimmed) {
       setSearch({ status: "failed", query: text, message: "Enter a song title, artist, or Spotify link.", canRetry: false, invalid: true });
@@ -168,7 +171,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
       <p className="track-search-status" role="status">{statusText}</p>
       {search.status === "failed" && (
         <div className="stack">
-          <p id={errorId} className="error" role="alert">{search.message}</p>
+          <p key={attempt} id={errorId} className="error" role="alert">{search.message}</p>
           {search.canRetry && (
             <button className="button button-secondary" type="button" onClick={() => {
               // The retry button unmounts while searching, so keep keyboard focus on the search field.
