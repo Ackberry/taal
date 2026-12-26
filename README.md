@@ -539,7 +539,7 @@ After a successful cancellation, the event page is replaced by an “RSVP cancel
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
 
-Simultaneous RSVPs and cancellations for one event compete for the event document. Firestore retries a transaction that loses, up to 7 attempts for RSVPs instead of its default of 5, which can take about half a minute in the worst case. A `503` follows only when every attempt fails. The server then logs the Firestore error code and the attempt count, never the error message, because it can name event and participant documents.
+Simultaneous RSVPs and cancellations for one event compete for the event document. Firestore retries a transaction that loses, up to 7 attempts for RSVPs instead of its default of 5. Contention alone usually resolves in under a minute; a quota error (Firestore's `RESOURCE_EXHAUSTED`) waits much longer between attempts and can take several minutes. A `503` follows only when every attempt fails. The server then logs the Firestore error code and the attempt count, never the error message, because it can name event and participant documents.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions and cancellations, waitlist order, and re-entry.
 
