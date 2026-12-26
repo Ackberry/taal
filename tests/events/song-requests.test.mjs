@@ -686,6 +686,9 @@ test("the host review groups requests and keeps a linked track with zero request
   assert.doesNotMatch(before.pending, /Linked song/);
   assert.match(before.linked, />1 request</);
   assert.match(before.linked, /aria-label="Remove request from Jo for Linked song"/);
+  // Disclosures are named by their visible count followed by the song.
+  assert.match(before.pending, /<summary aria-label="2 requests for Song 4uLU by First artist">2 requests<\/summary>/);
+  assert.match(before.linked, /<summary aria-label="1 request for Linked song by Artist">1 request<\/summary>/);
   assert.equal(before.linked.split(`href="https://open.spotify.com/track/${otherTrackId}"`).length - 1, 1);
 
   await remove("Sam");
@@ -705,6 +708,31 @@ test("the host review groups requests and keeps a linked track with zero request
   const refused = await getPage(guest);
   assert.equal(refused.status, 404);
   assert.doesNotMatch(await refused.text(), /Linked song/);
+});
+
+test("guests who enter the same name get distinct remove buttons on the host review", async (t) => {
+  const [host, first, second] = await Promise.all([signIn(), signIn(), signIn()]);
+  const { event } = await createEvent(t, host.uid, {
+    spotifyPlaylist: { id: "playlist", name: "Playlist", accountId: "account" },
+    spotifyTracklist: { revision: randomUUID(), partCount: 1 },
+  });
+  await Promise.all([
+    addMember(event, first.uid),
+    addMember(event, second.uid),
+    event.collection("tracklistParts").doc("0").create({ data: gzipSync(JSON.stringify([])) }),
+  ]);
+  const { requests } = spotify();
+  for (const account of [first, second]) {
+    assert.equal((await requests.submit(event.id, account.uid, input({ trackId, name: "Sam" }))).status, "created");
+  }
+
+  const response = await fetch(`${appOrigin}/host/events/${event.id}/song-requests/review`, { headers: { cookie: host.cookie } });
+  assert.equal(response.status, 200);
+  const names = [...(await response.text()).matchAll(/aria-label="(Remove request from Sam for Song 4uLU[^"]*)"/g)].map(([, name]) => name);
+  assert.equal(names.length, 2);
+  assert.equal(new Set(names).size, 2);
+  // The extra detail is the request time the page already shows next to each button.
+  for (const name of names) assert.match(name, /, requested \w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT/);
 });
 
 // Screened names are built from the list so these tests never spell a term out.

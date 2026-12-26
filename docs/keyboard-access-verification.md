@@ -90,6 +90,8 @@ No action was blocked.
 
 ### 1. Canceling an RSVP loses focus and never confirms the cancellation
 
+Fixed after this review in [#165](https://github.com/Ackberry/taal/issues/165). The rest of this finding describes the reviewed commit.
+
 Moderate. Losing access after canceling is intended: [rules.md](../rules.md) revokes member access at once, and [mvp-architecture.md](../mvp-architecture.md) gives a canceled guest only the preview of a listed event. The fault is that nothing confirms the cancellation.
 
 After **Yes, cancel RSVP**, the status changes to "Canceling your RSVP…", then the page refreshes and the RSVP section is removed with it, 0.1 to 0.15 s later on the dev server. Focus falls to the body.
@@ -106,6 +108,8 @@ Steps to reproduce:
 3. Log live region changes and `document.activeElement`, then press Tab once.
 
 ### 2. Focus is lost and the outcome disappears when requests close while the form is open
+
+Fixed after this review in [#166](https://github.com/Ackberry/taal/issues/166). The rest of this finding describes the reviewed commit.
 
 Moderate. Two ways:
 

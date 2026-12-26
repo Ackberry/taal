@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostInviteError, HostInvites } from "@/lib/events/host-invites";
@@ -5,6 +6,8 @@ import { getAppOrigin } from "@/lib/http/same-origin";
 import InviteManager from "./invite-manager";
 
 export const runtime = "nodejs";
+
+export const metadata: Metadata = { title: "Guest invites" };
 
 export default async function HostInvitesPage({ params }: PageProps<"/host/events/[eventId]/invites">) {
   const session = await getCurrentSession();
