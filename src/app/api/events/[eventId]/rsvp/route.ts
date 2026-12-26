@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentSession } from "@/lib/auth/session";
 import { GuestRsvp } from "@/lib/events/guest-rsvp";
+import { rsvpFailureLog } from "@/lib/events/rsvp-failure-log";
 import { checkSameOrigin } from "@/lib/http/same-origin";
 
 export const runtime = "nodejs";
@@ -38,8 +39,8 @@ async function writeRsvp(
     if (!rsvpStatus) return rsvpError(404, "event_unavailable", "This event is unavailable.");
 
     return NextResponse.json({ rsvpStatus }, { headers });
-  } catch {
-    console.error(action === "cancel" ? "Taal could not cancel an RSVP." : "Taal could not save an RSVP.");
+  } catch (error) {
+    console.error(rsvpFailureLog(action, error));
     return rsvpError(503, "rsvp_unavailable", "RSVP is unavailable right now.");
   }
 }

@@ -62,7 +62,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 
 | Job | What runs |
 | --- | --- |
-| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
+| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
 | App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
 
@@ -538,6 +538,8 @@ Errors contain `{ code, message }`. Expect `401` for a missing or invalid sessio
 After a successful cancellation, the event page is replaced by an “RSVP canceled” heading, which takes focus, and a link to Discover events. Replacing the page is what removes the private event content from view. The page beneath also refreshes, so going Back later shows the preview or the 404 instead of the event page the browser had cached. Data that Next.js embedded in the original page’s script tags stays in the document until a reload. The message exists only in that tab’s memory. Reloading or returning to the URL shows the preview or the 404, and no URL can show the message.
 
 Errors contain `{ code, message }`. Expect `401` for a missing or invalid session, `403` for the wrong origin, `404` for an unavailable event or ineligible account, and `503` if RSVP is unavailable. Responses use `Cache-Control: no-store`.
+
+Simultaneous RSVPs and cancellations for one event compete for the event document. Firestore retries a transaction that loses, up to 7 attempts for RSVPs instead of its default of 5. Contention alone usually resolves in under a minute; a quota error (Firestore's `RESOURCE_EXHAUSTED`) waits much longer between attempts and can take several minutes. A `503` follows only when every attempt fails. The server then logs the Firestore error code and the attempt count, never the error message, because it can name event and participant documents.
 
 With Next.js and both emulators running, run `npm run test:rsvp` to verify access, capacity, duplicate submissions and cancellations, waitlist order, and re-entry.
 
