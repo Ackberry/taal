@@ -15,14 +15,16 @@ export default function EventListingControl({ eventId, name, initialListed, init
 }) {
   const [listed, setListed] = useState(initialListed);
   const [artists, setArtists] = useState(() => artistSlots.map((index) => initialFeaturedArtists[index] ?? ""));
-  const [pending, setPending] = useState(false);
+  const [saving, setSaving] = useState<"listing" | "artists" | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const action = listed ? "Hide event" : "List event";
+  const pending = saving !== null;
+  const action = saving === "listing" ? (listed ? "Hiding…" : "Listing…") : listed ? "Hide event" : "List event";
+  const progress = saving === "artists" ? "Saving featured artists…" : listed ? "Hiding event…" : "Listing event…";
 
   async function saveListing(update: EventListingUpdate) {
     if (pending) return;
-    setPending(true);
+    setSaving("listed" in update ? "listing" : "artists");
     setError("");
     setNotice("");
 
@@ -48,7 +50,7 @@ export default function EventListingControl({ eventId, name, initialListed, init
     } catch {
       setError("Couldn’t save the event listing. Try again.");
     } finally {
-      setPending(false);
+      setSaving(null);
     }
   }
 
@@ -80,10 +82,12 @@ export default function EventListingControl({ eventId, name, initialListed, init
                 }} />
             </label>
           ))}
-          <button className="button button-secondary" type="submit" aria-disabled={pending}>Save featured artists</button>
+          <button className="button button-secondary" type="submit" aria-disabled={pending}>
+            {saving === "artists" ? "Saving…" : "Save featured artists"}
+          </button>
         </form>
       </details>
-      <p className="invite-meta" role="status" hidden={!pending && !notice}>{pending ? "Saving…" : notice}</p>
+      <p className="invite-meta" role="status" hidden={!pending && !notice}>{pending ? progress : notice}</p>
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   );

@@ -106,31 +106,14 @@ textarea {
 }
 
 button:disabled,
-.sign-in-options button[aria-disabled="true"],
-.invite-redemption button[aria-disabled="true"],
-.spotify-playlist-picker button[aria-disabled="true"],
-.song-request-availability button[aria-disabled="true"],
-.host-events-page .button[aria-disabled="true"],
-.tracklist-sharing-form button[aria-disabled="true"],
-.track-search-controls button[aria-disabled="true"],
-.song-request-form button[aria-disabled="true"] {
+button[aria-disabled="true"] {
   opacity: 0.65;
-}
-
-button:disabled,
-.sign-in-options button[aria-disabled="true"],
-.invite-redemption button[aria-disabled="true"] {
   cursor: wait;
 }
 
-.spotify-playlist-picker button[aria-disabled="true"],
-.tracklist-sharing-form button[aria-disabled="true"],
-.song-request-form button[aria-disabled="true"] {
+/* Unavailable with nothing in progress to wait for, such as before anything is selected. */
+button[aria-disabled="true"][data-idle] {
   cursor: default;
-}
-
-.song-request-availability button[aria-disabled="true"] {
-  cursor: wait;
 }
 
 .spotify-playlist-picker h3 {
@@ -315,10 +298,6 @@ button:disabled,
   font-size: 1.25rem;
 }
 
-.event-page .button[aria-disabled="true"] {
-  cursor: wait;
-}
-
 .event-page dd {
   margin-inline-start: 0;
   overflow-wrap: anywhere;
@@ -379,11 +358,6 @@ button:disabled,
 .profile-announcements .button,
 .event-announcements .button {
   justify-self: start;
-}
-
-.profile-announcements .button[aria-disabled="true"],
-.event-announcements .button[aria-disabled="true"] {
-  cursor: wait;
 }
 
 .profile-announcement-list,
@@ -662,9 +636,4 @@ button:disabled,
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-}
-
-.guest-permissions-actions .button[aria-disabled="true"] {
-  opacity: 0.65;
-  cursor: wait;
 }

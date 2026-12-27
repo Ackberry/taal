@@ -104,7 +104,7 @@ export default function TracklistSharingForm({ eventId, initialMode, confirmedGu
           ))}
         </fieldset>
       )}
-      <button className="button" type="submit" aria-disabled={pending || undefined}>{saving ? "Saving…" : "Save sharing"}</button>
+      <button className="button" type="submit" aria-disabled={pending || undefined}>{pending ? "Saving…" : "Save sharing"}</button>
       {feedback?.type === "error" && <p className="error" role="alert">{feedback.message}</p>}
       <div role="status">{feedback?.type === "status" ? feedback.message : ""}</div>
     </form>

@@ -9,6 +9,8 @@ import { ambiguousStartMessage, parseLocalDateTime, useBrowserTimeZone, useLocal
 
 type AvailabilityIssue = { code: string; message: string };
 
+type AvailabilityAction = "toggle" | "schedule" | "clear";
+
 const saveFailure = { code: "song_requests_unavailable", message: "Couldn’t change song requests. Try again." };
 
 /**
@@ -19,7 +21,7 @@ export default function SongRequestAvailabilityControl(
   { eventId, initial }: { eventId: string; initial: SongRequestAvailability },
 ) {
   const [availability, setAvailability] = useState(initial);
-  const [pending, setPending] = useState(false);
+  const [saving, setSaving] = useState<AvailabilityAction | null>(null);
   const [error, setError] = useState<AvailabilityIssue | null>(null);
   const [invalidTime, setInvalidTime] = useState(false);
   const [status, setStatus] = useState("");
@@ -28,9 +30,16 @@ export default function SongRequestAvailabilityControl(
   const timeZone = useBrowserTimeZone();
   const savedLocalTime = useLocalDateTimeValue(availability.closesAt);
   const localTime = draft ?? savedLocalTime;
+  const pending = saving !== null;
+  const progress = saving === "schedule" ? "Saving closing time…" : saving === "clear" ? "Removing closing time…"
+    : availability.open ? "Closing song requests…" : "Reopening song requests…";
 
-  async function save(body: { open: boolean } | { closesAt: string | null }, success: (result: SongRequestAvailability) => string) {
-    setPending(true);
+  async function save(
+    action: AvailabilityAction,
+    body: { open: boolean } | { closesAt: string | null },
+    success: (result: SongRequestAvailability) => string,
+  ) {
+    setSaving(action);
     setError(null);
     setInvalidTime(false);
     setStatus("");
@@ -53,14 +62,14 @@ export default function SongRequestAvailabilityControl(
     } catch {
       setError(saveFailure);
     } finally {
-      setPending(false);
+      setSaving(null);
     }
   }
 
   function toggle() {
     if (pending) return;
     const open = !availability.open;
-    void save({ open }, (result) => result.open ? "Song requests reopened." : "Song requests closed.");
+    void save("toggle", { open }, (result) => result.open ? "Song requests reopened." : "Song requests closed.");
   }
 
   function schedule(submission: FormEvent<HTMLFormElement>) {
@@ -78,13 +87,13 @@ export default function SongRequestAvailabilityControl(
       return;
     }
     const wasOpen = availability.open;
-    void save({ closesAt: time.date.toISOString() }, (result) =>
+    void save("schedule", { closesAt: time.date.toISOString() }, (result) =>
       result.open && !wasOpen ? "Closing time saved. Song requests reopened." : "Closing time saved.");
   }
 
   function clearSchedule() {
     if (pending) return;
-    void save({ closesAt: null }, () => {
+    void save("clear", { closesAt: null }, () => {
       // The remove button leaves with the schedule, so keep keyboard focus in the form.
       timeInput.current?.focus();
       return "Closing time removed.";
@@ -114,7 +123,8 @@ export default function SongRequestAvailabilityControl(
       <div>
         {/* aria-disabled keeps keyboard focus on the button while the change saves. */}
         <button className="button button-secondary" type="button" aria-disabled={pending} onClick={toggle}>
-          {availability.open ? "Close song requests" : "Reopen song requests"}
+          {saving === "toggle" ? (availability.open ? "Closing…" : "Reopening…")
+            : availability.open ? "Close song requests" : "Reopen song requests"}
         </button>
       </div>
       <form className="stack" method="post" onSubmit={schedule} aria-labelledby="song-request-schedule-title">
@@ -137,15 +147,19 @@ export default function SongRequestAvailabilityControl(
           }} />
         <p id="song-request-zone" className="invite-meta">Time zone: {timeZone}</p>
         <div className="song-request-schedule-actions">
-          <button className="button button-secondary" type="submit" aria-disabled={pending}>Save closing time</button>
+          <button className="button button-secondary" type="submit" aria-disabled={pending}>
+            {saving === "schedule" ? "Saving…" : "Save closing time"}
+          </button>
           {availability.closesAt && (
-            <button className="button button-secondary" type="button" aria-disabled={pending} onClick={clearSchedule}>Remove closing time</button>
+            <button className="button button-secondary" type="button" aria-disabled={pending} onClick={clearSchedule}>
+              {saving === "clear" ? "Removing…" : "Remove closing time"}
+            </button>
           )}
         </div>
       </form>
       {error && <p id="song-request-error" className="error" role="alert">{error.message}</p>}
       {error?.code === "sign_in_required" && <Link href="/">Sign in to Taal</Link>}
-      <p className="invite-meta" role="status">{pending ? "Saving…" : status}</p>
+      <p className="invite-meta" role="status">{pending ? progress : status}</p>
     </section>
   );
 }

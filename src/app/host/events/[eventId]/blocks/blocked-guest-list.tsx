@@ -20,6 +20,14 @@ export default function BlockedGuestList({ eventId, blockedGuests }: { eventId: 
   const [refreshing, startRefresh] = useTransition();
   const pending = clearing !== null || refreshing;
 
+  function refresh() {
+    startRefresh(() => {
+      router.refresh();
+      // In the transition, so the button says "Clearing…" until the refreshed list arrives.
+      setClearing(null);
+    });
+  }
+
   async function clearBlock({ participantId, label, blockedAt }: BlockedEventGuest) {
     if (pending) return;
 
@@ -35,17 +43,17 @@ export default function BlockedGuestList({ eventId, blockedGuests }: { eventId: 
         const error = await response.json().catch(() => null);
         setFeedback({ type: "error", message: typeof error?.message === "string" ? error.message : failureMessage });
         // The account was blocked again, so show the current list.
-        if (response.status === 409) startRefresh(() => router.refresh());
+        if (response.status === 409) refresh();
+        else setClearing(null);
         return;
       }
 
       setFeedback({ type: "status", message: `Block cleared for ${label}. They can redeem a live invite to rejoin.` });
       // The cleared row disappears, so keep keyboard focus on the list heading.
       headingRef.current?.focus();
-      startRefresh(() => router.refresh());
+      refresh();
     } catch {
       setFeedback({ type: "error", message: failureMessage });
-    } finally {
       setClearing(null);
     }
   }
