@@ -23,41 +23,47 @@ export default function EventGuestRoster({ eventId, guests }: { eventId: string;
   const heading = useRef<HTMLHeadingElement>(null);
   const editToggles = useRef(new Map<string, HTMLButtonElement>());
   const [editing, setEditing] = useState<string | null>(null);
-  const [removing, setRemoving] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [refreshing, startRefresh] = useTransition();
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
-  const pending = removing || refreshing;
+  const pending = removing !== null || refreshing;
 
-  function refreshRoster() {
+  function refreshRoster(removalDone = false) {
     heading.current?.focus();
-    startRefresh(() => router.refresh());
+    startRefresh(() => {
+      router.refresh();
+      // In the transition, so the button says "Removing…" until the refreshed roster arrives.
+      if (removalDone) setRemoving(null);
+    });
   }
 
   async function removeGuest({ participantId, label }: HostGuest) {
     if (pending || !window.confirm(`Remove ${label}? They’ll lose access to this event and can’t rejoin through an invite.`)) return;
 
     setError("");
-    setStatus("");
-    setRemoving(true);
+    setStatus(`Removing ${label}…`);
+    setRemoving(participantId);
     try {
       const response = await fetch(`/api/host/events/${encodeURIComponent(eventId)}/guests/${encodeURIComponent(participantId)}`, {
         method: "DELETE",
       });
       const result = await response.json();
       if (!response.ok) {
+        setStatus("");
         setError(result.message ?? failureMessage);
-        if (response.status === 404) refreshRoster();
+        if (response.status === 404) refreshRoster(true);
+        else setRemoving(null);
         return;
       }
 
       if (editing === participantId) setEditing(null);
       setStatus(result.promotedCount ? "Guest removed. The next guest on the waitlist was confirmed." : "Guest removed.");
-      refreshRoster();
+      refreshRoster(true);
     } catch {
+      setStatus("");
       setError(failureMessage);
-    } finally {
-      setRemoving(false);
+      setRemoving(null);
     }
   }
 
@@ -92,7 +98,7 @@ export default function EventGuestRoster({ eventId, guests }: { eventId: string;
                 </div>
                 <div className="guest-permissions-actions">
                   {confirmed && (
-                    <button className="button button-secondary" type="button" aria-expanded={open}
+                    <button className="button button-secondary" type="button" aria-expanded={open} aria-disabled={pending}
                       aria-controls={open ? guestPermissionsEditorId(guest) : undefined}
                       aria-label={`Edit permissions for ${guest.label}`}
                       ref={(button) => {
@@ -100,6 +106,7 @@ export default function EventGuestRoster({ eventId, guests }: { eventId: string;
                         else editToggles.current.delete(guest.participantId);
                       }}
                       onClick={() => {
+                        if (pending) return;
                         setStatus("");
                         setError("");
                         setEditing(open ? null : guest.participantId);
@@ -108,8 +115,9 @@ export default function EventGuestRoster({ eventId, guests }: { eventId: string;
                     </button>
                   )}
                   <button className="button button-secondary" type="button" aria-disabled={pending}
-                    aria-label={`Remove ${guest.label}`} onClick={() => removeGuest(guest)}>
-                    Remove
+                    aria-label={`${removing === guest.participantId ? "Removing" : "Remove"} ${guest.label}`}
+                    onClick={() => removeGuest(guest)}>
+                    {removing === guest.participantId ? "Removing…" : "Remove"}
                   </button>
                 </div>
                 {open && (
