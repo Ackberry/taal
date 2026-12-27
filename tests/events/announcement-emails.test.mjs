@@ -35,6 +35,7 @@ const { getAuth } = await import("firebase-admin/auth");
 const { getFirestore, Timestamp } = await import("firebase-admin/firestore");
 const { AnnouncementRecipients } = await import("../../src/lib/events/announcement-email-queue.ts");
 const { EventAnnouncements } = await import("../../src/lib/events/event-announcements.ts");
+const { HostEventClosure } = await import("../../src/lib/events/host-event-closure.ts");
 const { eventAccountKey } = await import("../../src/lib/events/event-participant.ts");
 const { getFirebaseAdminApp } = await import("../../src/lib/firebase/admin.ts");
 
@@ -337,6 +338,34 @@ test("a caller who can't post never reaches Auth", async (t) => {
   assert.equal((await board(fake).publish(event.id, `stranger-${randomUUID()}`, "Not allowed")).status, "event_unavailable");
   assert.deepEqual(fake.lookups, []);
   assert.equal((await batches.where("eventId", "==", event.id).count().get()).data().count, 0);
+});
+
+test("a failed contact lookup during closure leaves it open and the retry batches the full audience", async (t) => {
+  const ownerUid = `owner-${randomUUID()}`;
+  const event = await createEvent(t, ownerUid, { listed: true });
+  await seedGuests(event, 100);
+  const fake = fakeAuth({
+    fail: (count) => count === 2,
+    async onLookup(count) {
+      if (count === 1) await seedGuests(event, 1);
+    },
+  });
+  await assert.rejects(new HostEventClosure(db, fake).close(event.id, ownerUid), /Auth is unavailable/);
+  assert.deepEqual(fake.lookups.map((chunk) => chunk.length), [100, 1]);
+  const before = await event.get();
+  assert.equal(before.get("closedAt"), undefined);
+  assert.equal(before.get("listed"), true);
+  const notices = batches.where("eventId", "==", event.id);
+  assert.equal((await notices.get()).size, 0);
+
+  const closure = new HostEventClosure(db, fakeAuth());
+  assert.equal(await closure.close(event.id, ownerUid), true);
+  assert.equal(await closure.close(event.id, ownerUid), true);
+  const queued = (await notices.get()).docs.map((doc) => doc.data());
+  assert.deepEqual(queued.map(({ recipients }) => recipients.length).sort((a, b) => a - b), [1, 100]);
+  const closedAt = (await event.get()).get("closedAt");
+  assert.ok(queued.every(({ kind, createdAt }) => kind === "event-closure" && createdAt.isEqual(closedAt)));
+  assert.equal(new Set(queued.flatMap(({ recipients }) => recipients.map(({ uid }) => uid))).size, 101);
 });
 
 const deliveries = db.collection("emailDeliveries");

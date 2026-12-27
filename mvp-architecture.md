@@ -91,9 +91,23 @@ For manual additions, use the Firebase Admin SDK on the server to look up an exa
 
 Serialize song requests, announcement publication, and delegated edits with changes to the RSVP and grants they depend on so an action ordered after revocation fails.
 
+## Event closure API
+
+`DELETE /api/host/events/{eventId}` takes an event ID in the path, a verified session, and a same-origin request. It takes no request body. The host dashboard asks the owner to confirm before calling it.
+
+| Status | Response |
+| --- | --- |
+| 204 | Empty response after closure commits or when the owner retries an already closed event. Refresh the dashboard. |
+| 401 | `sign_in_required` in a JSON error. |
+| 403 | `invalid_origin` in a JSON error. |
+| 404 | `event_unavailable` in a JSON error for an invalid or missing event or a caller who does not own it. |
+| 503 | `events_unavailable` in a JSON error. A retry is safe. |
+
+Every error includes a `message` for the frontend. The transaction rechecks ownership, reads active RSVPs and saved contact availability, sets the permanent closure timestamp, and records the closure email batches. Each email uses the name captured in the batch. Closure notices stay due across quota resets. Workers suppress older notices when they see closure, including after contact lookup and before calling the provider. A request the provider has already received may still complete. [Event closure rules](rules.md#event-closure)
+
 ## Notification delivery
 
-Record pending notifications in Firestore alongside the state change. After commit, the creation trigger enqueues work in Cloud Tasks. The task queue function claims pending deliveries in Firestore, sends them through Resend with a stable idempotency key per delivery, and records the result per recipient. Use Cloud Tasks for retry and dispatch limits. Select pending emails in Firestore priority order, with RSVP confirmations and attendee-facing event updates ahead of announcements. Reserve against the pilot's daily and monthly send budgets and keep event overflow in its original eligibility window. [Deferred quota decision](https://github.com/Ackberry/taal/issues/9)
+Record pending notifications in Firestore alongside the state change. After commit, the creation trigger enqueues work in Cloud Tasks. The task queue function claims pending deliveries in Firestore, sends them through Resend with a stable idempotency key per delivery, and records the result per recipient. Use Cloud Tasks for retry and dispatch limits. Select pending emails in Firestore priority order, with closure notices, RSVP confirmations, and attendee-facing event updates ahead of announcements. Reserve against the pilot's daily and monthly send budgets and keep overflow from confirmations, updates, and announcements in its original eligibility window. [Deferred quota decision](https://github.com/Ackberry/taal/issues/9)
 
 Record an RSVP confirmation in the same transaction as each transition to confirmed, including direct confirmation, manual addition, and waitlist promotion. The transaction records it once per transition: retried attempts discard their writes, and an already-confirmed guest records nothing. Key deliveries by notification and recipient so retried or duplicate work can skip completed sends. Start with zero minimum function instances so the worker can scale to zero when idle. [Cloud Run pricing](https://cloud.google.com/run/pricing) · [Cloud Tasks pricing](https://cloud.google.com/tasks/pricing)
 

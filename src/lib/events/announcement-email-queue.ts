@@ -2,17 +2,13 @@ import "server-only";
 
 import type { Auth } from "firebase-admin/auth";
 import { FieldValue, type DocumentReference, type Transaction } from "firebase-admin/firestore";
+import { EventEmailContacts } from "./event-email-contacts";
 import { isActiveEventGuest, type EventParticipant } from "./event-participant";
 
 /** A guest who had an email address when the announcement was published. */
 export type AnnouncementRecipient = { participantId: string; uid: string; joinedAt: unknown };
 
-/** What Firebase Auth said about an account: whether it can receive email, and whether it has its own address. */
-type AccountStatus = { enabled: boolean; hasAccountEmail: boolean };
-
 const batchSize = 100;
-// Firebase Auth's getUsers accepts at most 100 identifiers per call.
-const authLookupSize = 100;
 
 function confirmedGuests(event: DocumentReference) {
   return event.collection("participants").where("rsvpStatus", "==", "confirmed");
@@ -32,17 +28,16 @@ function confirmedGuests(event: DocumentReference) {
  * stored without its recipients and none is stored twice.
  */
 export class AnnouncementRecipients {
-  private readonly accounts = new Map<string, AccountStatus>();
-  private readonly auth: Pick<Auth, "getUsers">;
+  private readonly contacts: EventEmailContacts;
 
   constructor(auth: Pick<Auth, "getUsers">) {
-    this.auth = auth;
+    this.contacts = new EventEmailContacts(auth);
   }
 
   /** Loads the accounts of the event's currently confirmed guests. Call outside the transaction. */
   async prefetch(event: DocumentReference): Promise<void> {
     const snapshot = await confirmedGuests(event).get();
-    await this.loadAccounts(snapshot.docs.flatMap((doc) => {
+    await this.contacts.prefetch(snapshot.docs.flatMap((doc) => {
       const guest = doc.data() as EventParticipant;
       return isActiveEventGuest(guest) && typeof guest.uid === "string" ? [guest.uid] : [];
     }));
@@ -57,19 +52,8 @@ export class AnnouncementRecipients {
         ? [{ participantId: doc.id, uid: guest.uid, joinedAt: guest.joinedAt ?? null }]
         : [];
     });
-    await this.loadAccounts(guests.map(({ uid }) => uid));
-
-    const enabled = guests.filter(({ uid }) => this.accounts.get(uid)?.enabled);
-    const needContact = enabled.filter(({ uid }) => !this.accounts.get(uid)?.hasAccountEmail);
-    const contacts = event.firestore.collection("guestContacts");
-    const saved = needContact.length === 0
-      ? []
-      : await transaction.getAll(...needContact.map(({ uid }) => contacts.doc(uid)));
-    const withContact = new Set(saved.flatMap((doc) => {
-      const email: unknown = doc.get("contactEmail");
-      return typeof email === "string" && email.length > 0 ? [doc.id] : [];
-    }));
-    return enabled.filter(({ uid }) => this.accounts.get(uid)?.hasAccountEmail || withContact.has(uid));
+    const eligible = await this.contacts.readEligible(transaction, event, guests.map(({ uid }) => uid));
+    return guests.filter(({ uid }) => eligible.has(uid));
   }
 
   /**
@@ -86,19 +70,6 @@ export class AnnouncementRecipients {
         state: "pending",
         createdAt: FieldValue.serverTimestamp(),
       });
-    }
-  }
-
-  private async loadAccounts(uids: string[]) {
-    const missing = [...new Set(uids)].filter((uid) => !this.accounts.has(uid));
-    for (let index = 0; index < missing.length; index += authLookupSize) {
-      const chunk = missing.slice(index, index + authLookupSize);
-      const { users } = await this.auth.getUsers(chunk.map((uid) => ({ uid })));
-      // Accounts Auth didn't find stay disabled, like accounts that were turned off.
-      for (const uid of chunk) this.accounts.set(uid, { enabled: false, hasAccountEmail: false });
-      for (const user of users) {
-        this.accounts.set(user.uid, { enabled: !user.disabled, hasAccountEmail: Boolean(user.email) });
-      }
     }
   }
 }
