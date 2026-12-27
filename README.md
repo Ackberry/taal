@@ -117,6 +117,14 @@ After Railway marks the intended `main` revision healthy, run `npm run verify:ra
 
 The `400` shows that the same-origin POST reached token validation. To verify Firebase session creation separately, sign in with an authorized pilot account, confirm the session POST returns `204`, open `/account`, then sign out and confirm the account page requires sign-in again. Record only the revision, date and outcomes. Keep tokens, cookies and account details private.
 
+#### Pilot verification record
+
+On 2026-12-27, GitHub Actions Checks and Tests passed for [`805dfeb`](https://github.com/Ackberry/taal/commit/805dfeb18427163c5c54e423c49dfc1e1defb192). Railway built and started that revision of `main` with `next start` in the sole `production` environment. Railway watches only `main` and waits for both GitHub check suites. PR and bot previews were disabled.
+
+Railway verified the root domain and issued a valid certificate. HTTP redirected to HTTPS. All five smoke checks passed at `https://taal.wtf`, and the homepage served all 11 referenced CSS and JavaScript assets. A malformed sign-in token returned `401 invalid_sign_in` without a session cookie. A signed-out request to `/account` redirected to `/` with HTTP 307.
+
+During the pilot sign-in check, Railway recorded `POST /api/session` returning `204` and `GET /account` returning `200`. After `DELETE /api/session` returned `204`, the next `GET /account` redirected to the sign-in page with `307`. Repeat the smoke checks after the standalone build reaches `main`.
+
 ### Firebase pilot configuration
 
 Use the pilot project ID explicitly in each CLI command. Set `TAAL_APP_ORIGIN` to `https://taal.wtf` on the deployed server and `FIREBASE_STORAGE_BUCKET` to the default bucket name without `gs://`. Keep emulator variables unset on the deployment.
@@ -140,7 +148,7 @@ Use fresh random IDs and synthetic data only. Keep the event unlisted and skip i
 
 On 2026-12-24, the pilot Firebase Admin service account created and read back the event and WebP using short-lived credentials. All eight direct client requests returned HTTP 403, four anonymous and four with a verified synthetic user's ID token. The event fields and image bytes still matched the originals. After cleanup, both resources returned 404, the test account lookup failed, and the temporary impersonation grant was removed.
 
-The Railway service was not deployed during this check. After deployment under [#95](https://github.com/Ackberry/taal/issues/95), repeat the check from Railway to verify its runtime credentials and bucket configuration.
+On 2026-12-27, the access check ran locally with the Railway production service variables. Server readback matched, all eight direct client operations were denied, and cleanup of the image, event and synthetic user was verified. Repeating the check inside the deployed container remains pending under [#94](https://github.com/Ackberry/taal/issues/94).
 
 ## Event image storage
 
