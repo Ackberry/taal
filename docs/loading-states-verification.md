@@ -17,7 +17,7 @@ All 10 findings were addressed by 2026-12-27. The rest of this document describe
 | Finding | Issue | Pull request |
 | --- | --- | --- |
 | 1. Repeat song searches | #161 | #164 |
-| 2. Review list during approval | #194 | #202 |
+| 2. Review list during approval | #84, #194 | #154 (**Remove request** buttons), #202 (checkboxes) |
 | 3. Host invitation feedback | #195 | #203 |
 | 4. Guest removal progress | #196 | #204 |
 | 5. Event image removal progress | #197 | #205 |
