@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { HostEventPlaylist } from "@/lib/events/host-event-playlist";
+import { isPlaylistChoiceError } from "@/lib/forms/field-errors";
 import type { PlaylistSummary, SpotifyPlaylistTrack } from "@/lib/spotify/playlists";
 
-type PlaylistIssue = { code: string; message: string };
+/** `field` is set when the issue is about the chosen playlist, which the playlist list then links to. */
+type PlaylistIssue = { code: string; message: string; field?: "playlist" };
 type PlaylistState = Omit<Awaited<ReturnType<HostEventPlaylist["read"]>>, "eventName" | "warning"> & {
   warning: PlaylistIssue | null;
 };
@@ -54,6 +56,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
   const issue = error ?? warning;
   const needsSpotify = issue?.code === "spotify_reconnect_required";
   const needsSignIn = issue?.code === "sign_in_required";
+  const playlistError = error?.field === "playlist";
   const canSave = !pending && !needsSpotify && !needsSignIn && Boolean(selectedId) && selectedId !== savedPlaylist?.id;
 
   // When a load ends by removing its own button, move focus to the message that says what to do next, so
@@ -170,7 +173,9 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
         body: JSON.stringify({ playlistId: selectedId }),
       });
       if (!response.ok) {
-        setError(await response.json());
+        const body = await response.json();
+        // Only a chosen playlist that Spotify no longer offers is about the choice. Failures leave it valid.
+        setError(isPlaylistChoiceError(body?.code) ? { ...body, field: "playlist" } : { ...body, field: undefined });
         return;
       }
       const result: { savedPlaylist: PlaylistSummary } = await response.json();
@@ -195,7 +200,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
         <p className="invite-meta">{savedPlaylist ? savedPlaylist.name || "Untitled playlist" : "No playlist linked."}</p>
       </div>
 
-      {issue && <p className="error" role="alert" ref={issueAlert} tabIndex={-1}>{issue.message}</p>}
+      {issue && <p id="event-spotify-playlist-error" className="error" role="alert" ref={issueAlert} tabIndex={-1}>{issue.message}</p>}
       {needsSpotify && <Link href="/host/events#host-spotify-title">Manage Spotify connection</Link>}
       {needsSignIn && <Link href="/">Sign in to Taal</Link>}
 
@@ -207,6 +212,8 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
             name="playlistId"
             required
             value={selectedId}
+            aria-invalid={playlistError || undefined}
+            aria-describedby={playlistError ? "event-spotify-playlist-error" : undefined}
             disabled={pending !== null || needsSpotify || needsSignIn}
             onChange={(event) => {
               setSelectedId(event.target.value);
