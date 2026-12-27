@@ -5,7 +5,7 @@ import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import type { EventParticipant } from "./event-participant";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot } from "./event-record";
 
 /** A blocked account as the event owner sees it. */
 export type BlockedEventGuest = {
@@ -40,7 +40,7 @@ export class HostEventBlocks {
 
     const eventRef = this.db.collection("events").doc(eventId);
     const snapshot = await this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const blocked = await transaction.get(eventRef.collection("participants").where("blockedAt", "!=", null));
@@ -83,7 +83,7 @@ export class HostEventBlocks {
 
     const eventRef = this.db.collection("events").doc(eventId);
     return runFirestoreWriteTransaction(this.db, async (transaction): Promise<ClearBlockResult> => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return "event_unavailable";
       if (!participantIdPattern.test(participantId)) return "block_unavailable";
 

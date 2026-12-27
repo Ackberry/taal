@@ -19,7 +19,7 @@ import {
   type SpotifyPlaylistTrack,
 } from "../spotify/playlists.ts";
 import { isSpotifyTrackId } from "../spotify/track.ts";
-import { isEventId, type EventRecord, type SpotifyPlaylistAdd, type SpotifyPlaylistCreation } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot, type EventRecord, type SpotifyPlaylistAdd, type SpotifyPlaylistCreation } from "./event-record.ts";
 import { encodeTracklist, readTracklistParts, replaceTracklistParts } from "./event-tracklist.ts";
 import { EventPlaylistUnavailable, EventTracklistChanged, HostEventPlaylist } from "./host-event-playlist.ts";
 import { groupRequestsBySong, type CountedRequest } from "./track-request-counts.ts";
@@ -175,9 +175,13 @@ export class HostSongRequestApproval {
     return this.db.collection("events").doc(eventId);
   }
 
+  private async checkOpenEvent(ref: DocumentReference, session: VerifiedSession) {
+    await this.db.runTransaction((transaction) => this.requireOwnedEvent(transaction, ref, session), { readOnly: true });
+  }
+
   // Matches playlist linking: the owner needs a live session and current host approval.
   private async requireOwnedEvent(transaction: Transaction, ref: DocumentReference, session: VerifiedSession) {
-    const event = (await transaction.get(ref)).data() as EventRecord | undefined;
+    const event = openEventFromSnapshot(await transaction.get(ref));
     if (event?.ownerUid !== session.uid) throw new EventPlaylistUnavailable();
     await this.connections.requireHost(transaction, session);
     return event;
@@ -248,6 +252,7 @@ export class HostSongRequestApproval {
     try {
       const markers = reserved.unresolvedAttemptIds.map(playlistAttemptMarker);
       recovered = await findOwnedSpotifyPlaylistByMarker(access, markers, this.send);
+      if (!recovered) await this.checkOpenEvent(ref, session);
       playlist = recovered ?? await createOwnedSpotifyPlaylist(access, {
         name: reserved.eventName,
         description: `Song requests from Taal. ${playlistAttemptMarker(attemptId)}`,
@@ -410,6 +415,7 @@ export class HostSongRequestApproval {
         }
       }
       if (added.length) {
+        await this.checkOpenEvent(ref, session);
         addSent = true;
         await addSpotifyPlaylistTracks(access, link.id, added, this.send,
           start + playlistReadBudgetMs + spotifyRequestTimeoutMs);
@@ -497,7 +503,7 @@ export class HostSongRequestApproval {
   private async holdAdd(ref: DocumentReference, attemptId: string, fallback: Timestamp): Promise<Timestamp> {
     try {
       return await runFirestoreWriteTransaction(this.db, async (transaction) => {
-        const current = (await transaction.get(ref)).get("spotifyPlaylistAdd") as SpotifyPlaylistAdd | undefined;
+        const current = openEventFromSnapshot(await transaction.get(ref))?.spotifyPlaylistAdd;
         if (current?.attemptId !== attemptId) return current?.expiresAt ?? fallback;
         const expiresAt = Timestamp.fromMillis(Date.now() + playlistAddUnconfirmedHoldMs);
         const held: SpotifyPlaylistAdd = { attemptId, expiresAt, unconfirmed: true };
@@ -513,7 +519,7 @@ export class HostSongRequestApproval {
   private async releaseAdd(ref: DocumentReference, attemptId: string) {
     try {
       await runFirestoreWriteTransaction(this.db, async (transaction) => {
-        const current = (await transaction.get(ref)).get("spotifyPlaylistAdd") as SpotifyPlaylistAdd | undefined;
+        const current = openEventFromSnapshot(await transaction.get(ref))?.spotifyPlaylistAdd;
         if (current?.attemptId === attemptId) transaction.update(ref, { spotifyPlaylistAdd: FieldValue.delete() });
       });
     } catch {
@@ -526,7 +532,7 @@ export class HostSongRequestApproval {
   private async release(ref: DocumentReference, attemptId: string, uncertain: boolean) {
     try {
       await runFirestoreWriteTransaction(this.db, async (transaction) => {
-        const current = (await transaction.get(ref)).get("spotifyPlaylistCreation") as SpotifyPlaylistCreation | undefined;
+        const current = openEventFromSnapshot(await transaction.get(ref))?.spotifyPlaylistCreation;
         if (current?.attemptId !== attemptId) return;
         const unresolvedAttemptIds = uncertain
           ? [...current.unresolvedAttemptIds, attemptId].slice(-unresolvedAttemptLimit)

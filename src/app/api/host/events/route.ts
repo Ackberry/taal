@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       if (error.code === "host_approval_required") {
         return eventError(403, error.code, "Only approved hosts can create events.");
       }
-      return eventError(409, error.code, "This submission was already used to create a different event.");
+      return eventError(409, error.code, "This submission was already used to create an event.");
     }
 
     console.error("Taal could not create an event.");

@@ -7,7 +7,7 @@ import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transacti
 import { AnnouncementRecipients } from "./announcement-email-queue";
 import { hasEventGrant } from "./event-grants";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot, type EventRecord } from "./event-record";
 
 /** The most posts one board read returns, newest first. */
 export const eventBoardReadLimit = 100;
@@ -145,7 +145,7 @@ export class EventAnnouncements {
     const eventRef = this.db.collection("events").doc(eventId);
     const guestRef = eventRef.collection("participants").doc(eventAccountKey(uid));
     const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-    const event = eventSnapshot.data() as EventRecord | undefined;
+    const event = openEventFromSnapshot(eventSnapshot);
     if (!event) return { status: "event_unavailable" };
     if (event.ownerUid === uid) return { transaction, eventRef, event, uid, role: "owner" };
 

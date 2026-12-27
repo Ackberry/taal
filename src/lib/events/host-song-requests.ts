@@ -4,7 +4,7 @@ import { getFirestore, type Firestore, type QueryDocumentSnapshot, type Timestam
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { isSpotifyTrackId, type SpotifyTrack } from "../spotify/track.ts";
-import { isEventId, type EventRecord } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot } from "./event-record.ts";
 import { readTracklistParts } from "./event-tracklist.ts";
 import { songRequestAvailability, type SongRequestAvailability } from "./song-request-availability.ts";
 import type { SongRequestRecord } from "./song-request-record.ts";
@@ -71,7 +71,7 @@ export class HostSongRequests {
 
     const eventRef = this.db.collection("events").doc(eventId);
     return this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const snapshot = await transaction.get(
@@ -89,7 +89,7 @@ export class HostSongRequests {
 
     const eventRef = this.db.collection("events").doc(eventId);
     return this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const eventName = event.name;
@@ -152,7 +152,7 @@ export class HostSongRequests {
 
     const eventRef = this.db.collection("events").doc(eventId);
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return "event_unavailable";
 
       const ref = eventRef.collection("songRequests").doc(id);

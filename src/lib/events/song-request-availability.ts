@@ -4,7 +4,7 @@ import { FieldValue, getFirestore, Timestamp, type Firestore } from "firebase-ad
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { parseUtcTimestamp } from "../time/utc-timestamp.ts";
-import { isEventId, type EventRecord } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot, type EventRecord } from "./event-record.ts";
 import { songRequestsOpen } from "./song-request-record.ts";
 
 /**
@@ -86,7 +86,7 @@ export class HostSongRequestAvailability {
     const eventRef = this.db.collection("events").doc(eventId);
     const auditRef = eventRef.collection("auditEntries").doc();
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const now = Date.now();

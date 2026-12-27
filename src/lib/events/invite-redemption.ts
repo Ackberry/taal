@@ -4,6 +4,7 @@ import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { checkAttempt, type AttemptWindow } from "./attempt-window";
 import { eventAccountKey, type EventParticipant } from "./event-participant";
+import { openEventFromSnapshot } from "./event-record";
 import { parseGuestInviteSegment } from "./invite-input";
 import { isLiveInvite, type InviteRecord } from "./invite-record";
 
@@ -26,7 +27,7 @@ export class InviteRedemption {
     const invite = snapshot.data() as InviteRecord | undefined;
     if (!invite || invite.slug !== link.slug || !isLiveInvite(invite, Timestamp.now())) return false;
 
-    return (await this.db.collection("events").doc(invite.eventId).get()).exists;
+    return Boolean(openEventFromSnapshot(await this.db.collection("events").doc(invite.eventId).get()));
   }
 
   async redeem(segment: string, uid: string): Promise<RedemptionResult> {
@@ -45,7 +46,7 @@ export class InviteRedemption {
       const [eventSnapshot, participantSnapshot, attemptSnapshot] = await transaction.getAll(
         event, participantRef, attemptRef,
       );
-      if (!eventSnapshot.exists) return { status: "unavailable" };
+      if (!openEventFromSnapshot(eventSnapshot)) return { status: "unavailable" };
 
       const now = Timestamp.now();
       const attempt = checkAttempt(attemptSnapshot.data() as AttemptWindow | undefined, now.toMillis(),

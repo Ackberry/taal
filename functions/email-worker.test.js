@@ -71,7 +71,7 @@ async function fixture(t, name) {
     eventId: event.id, recipient: members.b, kind, priority: kind === "announcement" ? 1 : 0,
     labels: ["Old venue"], state: "queued", createdAt: timestamp("2032-01-01T23:50:00Z"), readyWindow,
   });
-  return { batches, deliveries, quota, legacyQuota, contacts, users, sendLog, queue, seedDelivery, run,
+  return { event, batches, deliveries, quota, legacyQuota, contacts, users, sendLog, queue, seedDelivery, run,
     setTime: (time) => { now = new Date(time); } };
 }
 
@@ -478,6 +478,85 @@ test("announcement batches send after pending confirmations and updates, to the 
     assert.equal(delivery.get("labels"), undefined);
     assert.doesNotMatch(JSON.stringify(delivery.data()), /@example\.test|Private location/);
   }
+});
+
+function queueClosure(f, recipients) {
+  return f.batches.doc("closure").create({
+    kind: "event-closure", eventId: f.event.id, eventName: "Original listing name",
+    recipients: recipients.map((uid) => ({ participantId: uid, uid })),
+    state: "pending", createdAt: timestamp("2032-01-01T23:58:00Z"),
+  });
+}
+
+test("closure emails use the recorded audience and listing name and supersede older notices", { skip }, async (t) => {
+  const f = await fixture(t, "email-closure");
+  await f.queue("pending-update", ["a"]);
+  const older = ["event-update", "rsvp-confirmation", "announcement"];
+  for (const kind of older) await f.seedDelivery(kind, kind, "2032-01-01");
+  await f.contacts.doc("b").create({ contactEmail: "updated-b@example.test" });
+  await f.event.collection("participants").doc("b").update({ rsvpStatus: "waitlisted" });
+
+  await f.event.update({ closedAt: timestamp("2032-01-01T23:58:00Z") });
+  await queueClosure(f, ["a", "b"]);
+  // The worker uses the name fixed at closure, even if a later administrative correction changed it.
+  await f.event.update({ name: "Different name in Firestore" });
+  await f.run({ limit: 10 });
+  await f.run({ limit: 10 });
+
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId).sort(), ["closure-a", "closure-b"]);
+  assert.deepEqual(f.sendLog.map(({ email }) => email).sort(), ["guest-a@example.test", "updated-b@example.test"]);
+  for (const { subject, textContent } of f.sendLog) {
+    assert.equal(subject, "Taal · Event closed");
+    assert.equal(textContent, "Original listing name\n\nThis event has been closed in Taal.");
+  }
+  assert.equal((await f.batches.doc("pending-update").get()).get("reason"), "event_closed");
+  assert.equal((await f.deliveries.doc("pending-update-a").get()).exists, false);
+  for (const id of older) {
+    const delivery = await f.deliveries.doc(id).get();
+    assert.deepEqual([delivery.get("state"), delivery.get("reason")], ["skipped", "event_closed"]);
+  }
+  assert.equal((await f.quota.get()).get("used"), 2);
+});
+
+test("a closure email stays due after the provider's daily quota resets", { skip }, async (t) => {
+  const f = await fixture(t, "email-closure-next-day");
+  await f.event.update({ closedAt: timestamp("2032-01-01T23:58:00Z") });
+  await queueClosure(f, ["a", "b"]);
+
+  await f.run();
+  assert.equal(f.sendLog.length, 1);
+  f.setTime("2032-01-02T00:05:00Z");
+  await f.run();
+  await f.run();
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId).sort(), ["closure-a", "closure-b"]);
+  assert.equal((await f.quota.get()).get("used"), 1);
+  assert.equal((await f.quota.get()).get("monthUsed"), 2);
+});
+
+test("a closure batch cannot send for an open event", { skip }, async (t) => {
+  const f = await fixture(t, "email-closure-open");
+  await queueClosure(f, ["a"]);
+  await f.run();
+  assert.equal((await f.deliveries.doc("closure-a").get()).get("reason"), "ineligible");
+  assert.equal(f.sendLog.length, 0);
+});
+
+test("closure during address lookup skips the claimed update and releases quota", { skip }, async (t) => {
+  const f = await fixture(t, "email-closure-during-lookup");
+  await f.seedDelivery("pending-update", "event-update", "2032-01-01");
+  const auth = {
+    async getUser(uid) {
+      await f.event.update({ closedAt: timestamp("2032-01-01T23:58:00Z") });
+      return { uid, email: f.users.get(uid) };
+    },
+  };
+  await f.run({ auth });
+
+  assert.equal(f.sendLog.length, 0);
+  const delivery = await f.deliveries.doc("pending-update").get();
+  assert.deepEqual([delivery.get("state"), delivery.get("reason")], ["skipped", "event_closed"]);
+  assert.equal((await f.quota.get()).get("used"), 0);
+  assert.equal((await f.quota.get()).get("monthUsed"), 0);
 });
 
 const resendLimits = { daily: 10, monthly: 20, requestsPerSecond: 3 };
