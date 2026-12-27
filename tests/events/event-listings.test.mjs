@@ -4,11 +4,11 @@ import process from "node:process";
 import test from "node:test";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
-import { readEventListings } from "../../src/lib/events/event-listings.ts";
+import { readDiscoveryPage, readEventListings } from "../../src/lib/events/event-listings.ts";
 import { eventAccountKey } from "../../src/lib/events/event-participant.ts";
 
 process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099";
-process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+process.env.FIRESTORE_EMULATOR_HOST ??= "127.0.0.1:8080";
 process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = "demo-taal";
 const db = getFirestore(getFirebaseAdminApp());
 
@@ -56,4 +56,41 @@ test("listing reads apply the opt-in and event block and return only discovery f
 
   await event.update({ listed: false });
   assert.deepEqual(await readEventListings(outsider, ownerUid), []);
+});
+
+test("discovery pages advance past blocked listings without exposing their IDs", async (t) => {
+  const viewer = { uid: randomUUID(), sessionKey: randomUUID() };
+  const otherViewer = { uid: randomUUID(), sessionKey: randomUUID() };
+  const session = db.collection("authSessions").doc(viewer.sessionKey);
+  const otherSession = db.collection("authSessions").doc(otherViewer.sessionKey);
+  const prefix = `test-page-${randomUUID()}`;
+  const events = Array.from({ length: 51 }, (_, index) =>
+    db.collection("events").doc(`${prefix}-${String(index).padStart(2, "0")}`),
+  );
+  t.after(() => Promise.all([...events.map((event) => db.recursiveDelete(event)), session.delete(), otherSession.delete()]));
+
+  const batch = db.batch().create(session, {}).create(otherSession, {});
+  const participantKey = eventAccountKey(viewer.uid);
+  for (const [index, event] of events.entries()) {
+    batch.create(event, { ownerUid: viewer.uid, listed: true, name: "Same display name" });
+    if (index < 24) {
+      batch.create(event.collection("participants").doc(participantKey), { blockedAt: Timestamp.now() });
+    }
+  }
+  await batch.commit();
+
+  const first = await readDiscoveryPage(viewer);
+  assert.deepEqual(first.cards, []);
+  assert.ok(first.nextCursor);
+  assert.ok(!JSON.stringify(first).includes(events[23].id));
+
+  const second = await readDiscoveryPage(viewer, first.nextCursor);
+  assert.deepEqual(second.cards.map(({ listing }) => listing.eventId), events.slice(24, 48).map(({ id }) => id));
+  assert.ok(second.nextCursor);
+  const last = await readDiscoveryPage(viewer, second.nextCursor);
+  assert.deepEqual(last.cards.map(({ listing }) => listing.eventId), events.slice(48).map(({ id }) => id));
+  assert.equal(last.nextCursor, undefined);
+
+  const foreign = await readDiscoveryPage(otherViewer, first.nextCursor);
+  assert.deepEqual(foreign.cards.map(({ listing }) => listing.eventId), events.slice(0, 24).map(({ id }) => id));
 });
