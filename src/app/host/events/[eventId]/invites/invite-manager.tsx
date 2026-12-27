@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { guestInvitePath, inviteSlugMaxLength, inviteSlugPattern, type HostInvite } from "@/lib/events/invite-input";
 import { localDateTimeValue, useBrowserTimeZone } from "@/lib/time/browser-time";
 
@@ -24,7 +24,8 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
   const [error, setError] = useState("");
   const startInFuture = startAt !== null && Date.parse(startAt) > now;
   const usesCustomExpiration = customExpiration || !startInFuture;
-  // Fields are locked without disabling them, so keyboard focus stays where it is.
+  const disablingHeading = useRef<HTMLHeadingElement>(null);
+  // Fields and buttons are locked without disabling them, so keyboard focus stays where it is.
   const creating = pending === "create";
 
   useEffect(() => {
@@ -39,6 +40,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
   }, [invites, now, startAt]);
 
   async function saveInvite(method: "POST" | "PATCH", body: object, pendingId: string) {
+    if (pending) return false;
     setStatus(method === "POST" ? "Creating invite…" : "Disabling invite…");
     setError("");
     setPending(pendingId);
@@ -61,6 +63,12 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
         : current.map((item) => item.token === invite.token ? invite : item));
       setNow(Date.now());
       setStatus(method === "POST" ? "Invite created." : "Invite disabled.");
+      if (method === "PATCH") {
+        // The invite's buttons disappear, so keep keyboard focus on the invite, unless the user moved to another control.
+        const heading = disablingHeading.current;
+        const focused = document.activeElement;
+        if (focused === document.body || heading?.parentElement?.contains(focused)) heading?.focus();
+      }
       return true;
     } catch {
       setStatus("");
@@ -73,6 +81,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
 
   async function createInvite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pending) return;
     const form = event.currentTarget;
     const slug = new FormData(form).get("slug");
     if (usesCustomExpiration) {
@@ -149,7 +158,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
             </div>
           )}
         </fieldset>
-        <button className="button" type="submit" disabled={pending !== null}>
+        <button className="button" type="submit" aria-disabled={pending !== null}>
           {creating ? "Creating…" : "Create invite"}
         </button>
       </form>
@@ -168,7 +177,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
               const active = !invite.disabledAt && !expired;
               return (
                 <li key={invite.token} className="stack invite-panel">
-                  <h3>{invite.slug}</h3>
+                  <h3 ref={pending === invite.token ? disablingHeading : undefined} tabIndex={-1}>{invite.slug}</h3>
                   <p className="invite-meta">
                     {invite.disabledAt ? "Disabled" : expired ? "Expired" : "Active"} ·{" "}
                     {expired ? "Expiration" : "Expires"}{" "}
@@ -182,7 +191,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
                         <button type="button" className="button button-secondary" onClick={() => copyLink(url)}>
                           Copy link
                         </button>
-                        <button type="button" className="text-button" disabled={pending !== null}
+                        <button type="button" className="text-button" aria-disabled={pending !== null}
                           onClick={() => saveInvite("PATCH", { token: invite.token }, invite.token)}>
                           {pending === invite.token ? "Disabling…" : "Disable"}
                         </button>
