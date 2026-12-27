@@ -45,7 +45,9 @@
     "test:track-request-counts": "node --conditions=react-server --test tests/events/track-request-counts.test.mjs",
     "test:event-access-scenarios": "node --test tests/events/event-access-scenarios.test.mjs",
     "test:attendance-scenarios": "node --test tests/events/attendance-scenarios.test.mjs",
-    "test:page-titles": "node --test tests/events/page-titles.test.mjs"
+    "test:page-titles": "node --test tests/events/page-titles.test.mjs",
+    "verify:firebase-pilot": "node --conditions=react-server scripts/verify-firebase-pilot.mjs",
+    "test:firebase-pilot": "node --conditions=react-server --test tests/firebase-pilot.test.mjs"
   },
   "dependencies": {
     "firebase": "^13.4.0",

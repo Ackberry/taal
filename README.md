@@ -104,11 +104,15 @@ Recheck session cleanup with `gcloud firestore fields ttls list --project="$PROJ
 
 #### Verify pilot access
 
-Use fresh random IDs and synthetic data only. Keep the event unlisted and skip invitations and notifications.
+Run `npm run verify:firebase-pilot -- "$PROJECT_ID"` inside the deployed Railway service with Node.js 24. Set `PROJECT_ID` independently to the intended pilot project. The script requires a matching `NEXT_PUBLIC_FIREBASE_PROJECT_ID`, the project's default `FIREBASE_STORAGE_BUCKET`, and `NEXT_PUBLIC_FIREBASE_API_KEY`. It refuses emulator settings. Use the service's existing Firebase Admin credentials. They must also support creating and deleting a temporary Auth user and signing a custom token.
+
+This live check creates temporary resources. Use fresh random IDs and synthetic data only. Keep the event unlisted and skip invitations and notifications.
 
 1. With the deployed server identity, create an event at `events/{eventId}` and a private WebP at `events/{eventId}/{imageId}.webp`. Require both paths to be unused. Read back the fields and image bytes and compare them with the originals.
 2. Against those same paths, try a Firestore read and update and a Firebase Storage download and upload. Use the Firebase client endpoints first without credentials and then with a disposable signed-in user's Firebase ID token. Expect permission denied for every operation. A missing resource or invalid token does not demonstrate rule enforcement.
 3. Read both resources again as the server to confirm they are unchanged. Even if a check fails, delete the synthetic resources and temporary user and verify cleanup.
+
+Expect a matching server readback, eight explicit permission denials, unchanged data, and three verified deletions. A failed check exits nonzero. Check for leftover synthetic resources if cleanup fails or the process is interrupted. Record only sanitized outcomes. Run `npm run test:firebase-pilot` locally to test the script with simulated services.
 
 On 2026-12-24, the pilot Firebase Admin service account created and read back the event and WebP using short-lived credentials. All eight direct client requests returned HTTP 403, four anonymous and four with a verified synthetic user's ID token. The event fields and image bytes still matched the originals. After cleanup, both resources returned 404, the test account lookup failed, and the temporary impersonation grant was removed.
 
