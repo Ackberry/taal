@@ -12,7 +12,7 @@ import type { EventRecord } from "./event-record.ts";
 import { checkConfirmedGuest, GuestTrackAccess, type GuestTrackAccessDenied } from "./guest-track-access.ts";
 import { checkSongRequestBurst, songRequestBurstKey, type SongRequestBurst } from "./song-request-burst.ts";
 import type { SongRequestInput } from "./song-request-input.ts";
-import { songRequestId, songRequestsOpen, type SongRequestRecord } from "./song-request-record.ts";
+import { songRequestGuestLimit, songRequestId, songRequestsOpen, type SongRequestRecord } from "./song-request-record.ts";
 
 /** What the requesting guest gets back: their own request, never other guests' names. */
 export type GuestSongRequest = { track: SpotifyTrack; name: string; createdAt: string };
@@ -21,6 +21,7 @@ export type GuestSongRequestResult =
   | { status: "created" | "existing"; request: GuestSongRequest }
   | { status: "track_unavailable" }
   | { status: "song_requests_closed" }
+  | { status: "guest_limit_reached" }
   | { status: "burst_limited"; retryAfter: number }
   | GuestTrackAccessDenied;
 
@@ -91,19 +92,28 @@ export class GuestSongRequests {
     // Spotify can relink a track to a playable copy, so key the request by the ID it returned.
     const requestRef = requests.doc(songRequestId(participantId, track.id));
     const relinked = track.id !== trackId && { requestedTrackId: trackId };
-    return this.record({ ...target, requestRef }, { uid, participantId, trackId: track.id, ...relinked, track, name });
+    // Counted outside the transaction, where reading every request would make guests' simultaneous submissions
+    // block each other. Requests sent at the same moment can pass the limit slightly, which is harmless.
+    const total = await requests.where("participantId", "==", participantId).count().get();
+    return this.record(
+      { ...target, requestRef },
+      { uid, participantId, trackId: track.id, ...relinked, track, name },
+      total.data().count >= songRequestGuestLimit,
+    );
   }
 
   /**
    * Rechecks access and availability, then returns the account's existing request for the track or,
    * given `request`, creates it and counts it against the browser's burst limit. Without `request`,
-   * a missing record returns `missing` unless the browser is already at its limit.
+   * a missing record returns `missing` unless the browser is already at its limit. `atGuestLimit` refuses a
+   * new request but still returns an existing one.
    */
   private record(target: RecordTarget): Promise<GuestSongRequestResult | { status: "missing" }>;
-  private record(target: RecordTarget, request: NewSongRequest): Promise<GuestSongRequestResult>;
+  private record(target: RecordTarget, request: NewSongRequest, atGuestLimit: boolean): Promise<GuestSongRequestResult>;
   private record(
     { eventRef, uid, requestRef, burstRef }: RecordTarget,
     request?: NewSongRequest,
+    atGuestLimit = false,
   ): Promise<GuestSongRequestResult | { status: "missing" }> {
     const guestRef = eventRef.collection("participants").doc(eventAccountKey(uid));
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
@@ -121,6 +131,7 @@ export class GuestSongRequests {
       const burst = checkSongRequestBurst(burstSnapshot.data() as SongRequestBurst | undefined, Date.now());
       if (burst.status === "limited") return { status: "burst_limited" as const, retryAfter: burst.retryAfter };
       if (!request) return { status: "missing" as const };
+      if (atGuestLimit) return { status: "guest_limit_reached" as const };
 
       const record: SongRequestRecord = { ...request, createdAt: Timestamp.now() };
       transaction.create(requestRef, record);

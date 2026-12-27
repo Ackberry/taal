@@ -14,6 +14,7 @@ import { HostSongRequests, hostSongRequestLimit } from "../../src/lib/events/hos
 import { screenedTerms } from "../../src/lib/events/requester-name-screening.ts";
 import { songRequestBurstKey, songRequestBurstLimit, songRequestBurstWindowMs } from "../../src/lib/events/song-request-burst.ts";
 import { parseSongRequestInput } from "../../src/lib/events/song-request-input.ts";
+import { songRequestGuestLimit } from "../../src/lib/events/song-request-record.ts";
 import { getFirebaseAdminApp } from "../../src/lib/firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../../src/lib/firebase/firestore-transaction.ts";
 import { SpotifyAppTokens } from "../../src/lib/spotify/app-token.ts";
@@ -924,6 +925,47 @@ test("each browser and each event has its own window", async (t) => {
   assert.equal((await burstDoc(event, "phone").get()).get("count"), 1);
   assert.equal((await burstDoc(otherEvent, "laptop").get()).get("count"), 1);
   assert.equal((await burstDoc(event, "laptop").get()).get("count"), songRequestBurstLimit);
+});
+
+/** Saves `count` requests for a guest directly, each for its own track. */
+async function fillRequests(event, uid, count) {
+  const batch = db.batch();
+  for (let index = 0; index < count; index++) {
+    const id = `F${String(index).padStart(3, "0")}${"B".repeat(18)}`;
+    batch.create(requestDoc(event, uid, id), {
+      uid, participantId: eventAccountKey(uid), trackId: id, name: "Sam", createdAt: Timestamp.now(),
+      track: { id, name: `Song ${index}`, artists: ["First artist"], album: "Album", durationMs: 200_000 },
+    });
+  }
+  await batch.commit();
+}
+
+test("a guest at the event limit can repeat requests but not add new ones", async (t) => {
+  const { event } = await createEvent(t);
+  const [uid, other] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
+  await Promise.all([addMember(event, uid), addMember(event, other), fillRequests(event, uid, songRequestGuestLimit - 2)]);
+  // Spotify answers a request for tracks[1] with its playable copy.
+  const { requests } = spotify({
+    lookup: (id) => globalThis.Response.json(id === tracks[1]
+      ? catalogTrack(relinkedId, { linked_from: { id } })
+      : catalogTrack(id)),
+  });
+  const submit = (id, account = uid) => requests.submit(event.id, account, input({ trackId: id, name: "Sam" }));
+
+  assert.equal((await submit(tracks[0])).status, "created");
+  assert.equal((await submit(tracks[1])).status, "created");
+  assert.equal(await requestCount(event), songRequestGuestLimit);
+
+  assert.deepEqual(await submit(tracks[2]), { status: "guest_limit_reached" });
+  assert.equal(await requestCount(event), songRequestGuestLimit);
+  assert.equal((await burstDoc(event, `session-${uid}`).get()).get("count"), 2, "a refusal uses no burst");
+
+  assert.equal((await submit(tracks[0])).status, "existing");
+  assert.equal((await submit(tracks[1])).status, "existing", "a relinked repeat is still recognized");
+  assert.equal((await submit(tracks[2], other)).status, "created", "other guests have their own limit");
+
+  await requestDoc(event, uid, tracks[0]).delete();
+  assert.equal((await submit(tracks[2])).status, "created", "a removed request frees its place");
 });
 
 test("the request route answers a limited browser with its own 429 message", async (t) => {
