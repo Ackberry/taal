@@ -108,6 +108,17 @@ test("only the event owner can start a write", async (t) => {
   assert.equal(state.calls, 0);
 });
 
+test("closure during the playlist read stops approval before it adds tracks", async (t) => {
+  const { event, session, approvals, state } = await linkedFixture(t, {}, {
+    onRead: async () => {
+      await event.update({ closedAt: Timestamp.now() });
+    },
+  });
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), EventPlaylistUnavailable);
+  assert.deepEqual(state.adds, []);
+  assert.deepEqual((await event.get()).get("spotifyPlaylist"), { ...playlist, accountId });
+});
+
 test("songs already on the playlist get no second copy, and a stale tracklist is refreshed", async (t) => {
   // The host added the first track in Spotify after the last sync.
   const { event, session, approvals, state } = await linkedFixture(t, { items: [thirdId, firstId], saved: [song(thirdId)] });

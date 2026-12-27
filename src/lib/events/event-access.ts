@@ -7,7 +7,7 @@ import { canDiscoverEvent, projectEventListing, type EventListing } from "./even
 import { eventImageSummary, eventPhotoDocumentId, isEventImageId, type EventImageRecord, type EventImageSummary } from "./event-media-record";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
 import type { PrivateEventDetails } from "./event-details-input";
-import { isEventId, selectPrivateEventDetails, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot, selectPrivateEventDetails, type EventRecord } from "./event-record";
 import { hasEventGrant } from "./event-grants";
 import { songRequestAvailability } from "./song-request-availability";
 
@@ -39,7 +39,7 @@ async function readEventContext(transaction: Transaction, eventRef: DocumentRefe
   const [eventSnapshot, participantSnapshot] = await transaction.getAll(eventRef, participantRef);
 
   return {
-    event: eventSnapshot.data() as EventRecord | undefined,
+    event: openEventFromSnapshot(eventSnapshot),
     guest: participantSnapshot.data() as EventParticipant | undefined,
   };
 }

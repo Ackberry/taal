@@ -8,7 +8,7 @@ import type { SpotifyAppCredentials } from "../spotify/client.ts";
 import type { SpotifyTrack } from "../spotify/track.ts";
 import { getSpotifyTrack } from "../spotify/track-lookup.ts";
 import { eventAccountKey, type EventParticipant } from "./event-participant.ts";
-import type { EventRecord } from "./event-record.ts";
+import { openEventFromSnapshot } from "./event-record.ts";
 import { checkConfirmedGuest, GuestTrackAccess, type GuestTrackAccessDenied } from "./guest-track-access.ts";
 import { checkSongRequestBurst, songRequestBurstKey, type SongRequestBurst } from "./song-request-burst.ts";
 import type { SongRequestInput } from "./song-request-input.ts";
@@ -124,7 +124,7 @@ export class GuestSongRequests {
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot, requestSnapshot, burstSnapshot] =
         await transaction.getAll(eventRef, guestRef, requestRef, burstRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       const denied = checkConfirmedGuest(event, guest, uid);
       if (denied || !event) return denied ?? { status: "event_unavailable" as const };

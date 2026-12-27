@@ -4,7 +4,7 @@
 //
 // State changes go through the real APIs as the host. Firestore is written directly only where the
 // API cannot act, and each place says so: approving the host account (trusted provisioning) and moving
-// an invite's expiration into the past (the API refuses past expirations, and waiting is impractical).
+// an invite's expiration into the past (the API refuses past expirations).
 import assert from "node:assert/strict";
 import { Blob } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
@@ -14,7 +14,7 @@ import { initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import sharp from "sharp";
-import { appOrigin, signIn } from "./emulator-session.mjs";
+import { appOrigin, signIn, signInByPhone } from "./emulator-session.mjs";
 
 process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
 process.env.FIREBASE_STORAGE_EMULATOR_HOST = "127.0.0.1:9199";
@@ -22,6 +22,7 @@ process.env.STORAGE_EMULATOR_HOST = "http://127.0.0.1:9199";
 const app = initializeApp({ projectId: "demo-taal", storageBucket: "demo-taal.appspot.com" });
 const db = getFirestore(app);
 const bucket = getStorage(app).bucket();
+const emailBatches = (eventId) => db.collection("eventEmailBatches").where("eventId", "==", eventId);
 
 const eventName = "Access scenario event";
 const privateVenue = "Private scenario venue";
@@ -34,10 +35,14 @@ const s = { links: {} };
 after(async () => {
   if (s.host) await db.collection("hostAccounts").doc(s.host.uid).delete();
   if (!s.eventId) return;
-  const invites = await db.collection("eventInvites").where("eventId", "==", s.eventId).get();
+  const [invites, batches] = await Promise.all([
+    db.collection("eventInvites").where("eventId", "==", s.eventId).get(),
+    emailBatches(s.eventId).get(),
+  ]);
   await Promise.all([
     db.recursiveDelete(db.collection("events").doc(s.eventId)),
-    ...invites.docs.map((doc) => doc.ref.delete()),
+    ...[...invites.docs, ...batches.docs].map((doc) => doc.ref.delete()),
+    ...(s.waitlisted ? [db.collection("guestContacts").doc(s.waitlisted.uid).delete()] : []),
     bucket.deleteFiles({ prefix: `events/${s.eventId}/` }),
   ]);
 });
@@ -115,8 +120,8 @@ test("setup: an approved host creates a TBA event with a photo, a reference imag
   // Direct write: host approval is provisioned by trusted administration and has no API.
   await db.collection("hostAccounts").doc(s.host.uid).create({ profileId: s.profileId, displayName: "Scenario Host" });
 
-  const created = await json(await send("POST", "/api/host/events", s.host,
-    { requestId: randomUUID(), name: eventName, startAt: null, capacity: null }), 201);
+  s.creation = { requestId: randomUUID(), name: eventName, startAt: null, capacity: null };
+  const created = await json(await send("POST", "/api/host/events", s.host, s.creation), 201);
   s.eventId = created.eventId;
   assert.equal(created.startAt, null);
   await json(await send("PATCH", `/api/host/events/${s.eventId}/details`, s.host, { location: privateVenue }), 200);
@@ -359,4 +364,110 @@ test("the blocked account still can't redeem a newly created live link", async (
   assert.ok(record.blockedAt);
   const view = await reach(s.blocked);
   assert.deepEqual([view.pageStatus, view.apiStatus, view.profileStatus], [404, 404, 200]);
+});
+
+test("only the owner can permanently close the event and queue the active RSVP audience once", async () => {
+  const path = `/api/host/events/${s.eventId}`;
+  const eventRef = db.collection("events").doc(s.eventId);
+  const rsvp = (account) => send("POST", `/api/events/${s.eventId}/rsvp`, account);
+
+  assert.equal((await fetch(appOrigin + path, {
+    method: "DELETE", headers: { origin: appOrigin },
+  })).status, 401);
+  assert.equal((await fetch(appOrigin + path, {
+    method: "DELETE", headers: { origin: "https://another.example.test", cookie: s.host.cookie },
+  })).status, 403);
+  assert.equal((await send("DELETE", `${path}-missing`, s.host)).status, 404);
+  // Both guests have grants. Neither can close the event.
+  for (const guest of [s.lateGuest, s.member]) {
+    assert.equal((await json(await send("DELETE", path, guest), 404)).code, "event_unavailable");
+  }
+  assert.equal((await eventRef.get()).get("closedAt"), undefined);
+
+  await json(await send("PATCH", `${path}/listing`, s.host, { listed: true }), 200);
+  await json(await send("PATCH", `${path}/capacity`, s.host, { capacity: 2 }), 200);
+  s.waitlisted = await signInByPhone({ line: "0234" });
+  const noEmail = await signInByPhone({ line: "0235" });
+  const lateRsvp = await signIn();
+  const noRsvp = await signIn();
+  await json(await send("PATCH", "/api/account/contact-email", s.waitlisted,
+    { contactEmail: "waitlisted@example.test" }), 200);
+  for (const guest of [s.waitlisted, noEmail, lateRsvp, noRsvp]) {
+    assert.equal((await redeem(s.links.b, guest)).status, 200);
+  }
+  for (const guest of [s.waitlisted, noEmail]) {
+    assert.deepEqual(await json(await rsvp(guest), 200), { rsvpStatus: "waitlisted" });
+  }
+
+  const [first, second, attendance] = await Promise.all([
+    send("DELETE", path, s.host), send("DELETE", path, s.host), rsvp(lateRsvp),
+  ]);
+  for (const response of [first, second, await send("DELETE", path, s.host)]) {
+    assert.equal(response.status, 204, await response.text());
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
+  const event = await eventRef.get();
+  assert.ok(event.get("closedAt") instanceof Timestamp);
+  assert.equal(event.get("listed"), false);
+
+  const expected = [s.member, s.lateGuest, s.waitlisted];
+  if (attendance.status === 200) {
+    assert.deepEqual(await json(attendance, 200), { rsvpStatus: "waitlisted" });
+    expected.push(lateRsvp);
+  } else {
+    assert.equal((await json(attendance, 404)).code, "event_unavailable");
+  }
+  const notices = (await emailBatches(s.eventId).get()).docs.filter((batch) => batch.get("kind") === "event-closure");
+  assert.equal(notices.length, 1);
+  const notice = notices[0].data();
+  assert.deepEqual(Object.keys(notice).sort(), ["createdAt", "eventId", "eventName", "kind", "recipients", "state"]);
+  assert.equal(notice.eventName, eventName);
+  assert.equal(notice.state, "pending");
+  assert.ok(notice.createdAt.isEqual(event.get("closedAt")), "closure and notice share the commit timestamp");
+  assert.deepEqual(notice.recipients.sort((a, b) => a.uid.localeCompare(b.uid)),
+    expected.map((guest) => ({ uid: guest.uid, participantId: participantId(guest) })).sort((a, b) => a.uid.localeCompare(b.uid)));
+});
+
+test("a closed event is unavailable through listings, private links, and live invites", async () => {
+  const newGuest = await signIn();
+  for (const viewer of [s.host, s.lateGuest, newGuest]) {
+    const view = await reach(viewer);
+    assert.deepEqual([view.homeListed, view.profileListed], [false, false]);
+    assert.deepEqual([view.pageStatus, view.apiStatus, view.bannerStatus, view.referenceStatus], [404, 404, 404, 404]);
+    assertNothingProtected(view, "closed event");
+  }
+
+  const invitePage = await get(`/invite/${segment(s.links.b)}`);
+  assert.equal(invitePage.status, 404);
+  assert.doesNotMatch(await invitePage.text(), /Continue with Google|Get a code by text/);
+  assert.equal((await json(await redeem(s.links.b, newGuest), 404)).code, "invite_unavailable");
+  assert.equal(await membership(newGuest), undefined);
+
+  const hostEvents = await get("/host/events", s.host);
+  assert.equal(hostEvents.status, 200);
+  assert.ok(!(await hostEvents.text()).includes(eventName));
+  assert.equal((await json(await send("POST", "/api/host/events", s.host, s.creation), 409)).code, "request_conflict");
+});
+
+test("closure blocks attendance, delegated permissions, announcements, requests, and sharing", async () => {
+  const event = `/api/events/${s.eventId}`;
+  const hostEvent = `/api/host/events/${s.eventId}`;
+  const before = await membership(s.lateGuest);
+  const updates = [
+    ["POST", `${event}/rsvp`, s.lateGuest],
+    ["DELETE", `${event}/rsvp`, s.lateGuest],
+    ["PATCH", `${hostEvent}/capacity`, s.host, { capacity: 5 }],
+    ["PATCH", `${hostEvent}/details`, s.lateGuest, { location: "Replacement venue" }],
+    ["PUT", `${hostEvent}/guests/${participantId(s.lateGuest)}/permissions`, s.host, { grants: [] }],
+    ["POST", `${event}/announcements`, s.member, { text: "Closed event announcement" }],
+    ["POST", `${event}/song-requests`, s.member, { trackId: "4uLU6hMCjMI75M1A2tKUQC", name: "Sam" }],
+    ["PUT", `${hostEvent}/tracklist-sharing`, s.host, { mode: "confirmed" }],
+  ];
+  for (const [method, path, account, body] of updates) {
+    assert.equal((await json(await send(method, path, account, body), 404)).code, "event_unavailable", path);
+  }
+  for (const path of [`${event}/announcements`, `${event}/tracklist`]) {
+    assert.equal((await json(await get(path, s.member), 404)).code, "event_unavailable", path);
+  }
+  assert.deepEqual(await membership(s.lateGuest), before);
 });

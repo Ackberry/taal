@@ -3,7 +3,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { getFirestore, Timestamp, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot } from "./event-record";
 import type { HostInvite, InviteInput } from "./invite-input";
 import type { InviteRecord } from "./invite-record";
 
@@ -36,7 +36,7 @@ export class HostInvites {
     if (!isEventId(eventId)) {
       throw new HostInviteError("not_found");
     }
-    const event = (await transaction.get(this.events.doc(eventId))).data() as EventRecord | undefined;
+    const event = openEventFromSnapshot(await transaction.get(this.events.doc(eventId)));
     if (!event || event.ownerUid !== uid) throw new HostInviteError("not_found");
     return event;
   }

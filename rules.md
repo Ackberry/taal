@@ -32,6 +32,13 @@
 - The event owner with current host approval can enter up to three featured artist names in Taal, choose their order, and clear them. Show the saved names in that order to everyone eligible to see the listing, including on locked cards and limited previews. Omit the section when the owner leaves it empty. Use the owner's input as the source for these names.
 - Verified accounts can open an approved host's profile at its ordinary URL. The profile shows the host's display name, host-level announcements, and only the host's events the viewer can discover. Keep host sign-in identifiers private. Event removal and RSVP status do not affect the viewer's access to the host profile itself.
 
+## Event closure
+
+- The event owner can choose **Delete event** from the host event controls and confirm permanent closure. The confirmation explains that confirmed and waitlisted guests with an email address will be emailed. Only the owner can close the event.
+- Remove a closed event from discovery, the host profile’s event list, and the host dashboard. Show an unavailable response for existing invite links and for signed-in visits to the ordinary event URL. Keep private details out of those responses. End event membership access, RSVPs, waitlist promotions, invite use and management, delegated permissions, event announcements, song requests, tracklist sharing, and playlist sync. Keep the linked playlist in the host’s Spotify account.
+- Capture active confirmed and waitlisted guests with an email address at closure. Save the closure and its notification batches together. Queue one email per eligible guest, including across repeated or concurrent close requests. Use the listing name at closure and say that the event has closed. Omit private details and links. Resolve the guest’s current address at delivery and keep closure notices due when a quota window resets.
+- Supersede unsent event updates, event announcements, RSVP confirmations, and waitlist approval notifications when the event closes.
+
 ## Guest song submissions
 
 - Song requests are open as soon as the event invite link is shared. Guests can submit once they verify, redeem the invite, and have a confirmed RSVP. Guests on the waitlist can start submitting when their RSVP is confirmed, while requests are open.

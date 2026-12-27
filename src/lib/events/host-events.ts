@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import type { EventListingUpdate } from "./event-listing-input";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot, type EventRecord } from "./event-record";
 import { assertFutureEventStart } from "./event-start";
 import type { EventCreationInput, HostEvent } from "./host-event-input";
 
@@ -44,17 +44,18 @@ export class HostEvents {
 
       const snapshot = await transaction.get(this.events.where("ownerUid", "==", uid));
       return snapshot.docs
-        .map((doc) => {
-          const event = doc.data() as EventRecord;
-          return { ...toHostEvent(doc.id, event), listed: event.listed === true, featuredArtists: event.featuredArtists ?? [] };
+        .flatMap((doc) => {
+          const event = openEventFromSnapshot(doc);
+          return event ? [{ ...toHostEvent(doc.id, event), listed: event.listed === true, featuredArtists: event.featuredArtists ?? [] }] : [];
         })
         .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
     }, { readOnly: true });
   }
 
   async listOwnedDiscoverableEvents(uid: string) {
-    const snapshot = await this.events.where("ownerUid", "==", uid).where("listed", "==", true).select("name").get();
+    const snapshot = await this.events.where("ownerUid", "==", uid).where("listed", "==", true).select("name", "closedAt").get();
     return snapshot.docs
+      .filter((doc) => !doc.get("closedAt"))
       .map((doc) => ({ eventId: doc.id, name: (doc.data() as Pick<EventRecord, "name">).name }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
   }
@@ -67,7 +68,7 @@ export class HostEvents {
     const isHiding = "listed" in update && !update.listed;
     return this.db.runTransaction(async (transaction) => {
       const [snapshot, host] = await transaction.getAll(ref, this.hosts.doc(uid));
-      const event = snapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(snapshot);
       if (event?.ownerUid !== uid || (!isHiding && !host.exists)) return null;
 
       if ("listed" in update) {
@@ -107,7 +108,7 @@ export class HostEvents {
 
       const existing = (await transaction.get(ref)).data() as EventRecord | undefined;
       if (existing) {
-        if (existing.ownerUid !== uid || existing.creationFingerprint !== creationFingerprint) {
+        if (existing.closedAt || existing.ownerUid !== uid || existing.creationFingerprint !== creationFingerprint) {
           throw new HostEventError("request_conflict");
         }
         return { event: toHostEvent(eventId, existing), created: false };

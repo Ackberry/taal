@@ -4,7 +4,7 @@ import { getFirestore, type DocumentReference, type Query, type Transaction } fr
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { eventImageSummary, eventPhotoDocumentId, type EventImageRecord, type EventImageSummary } from "./event-media-record.ts";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
-import type { EventRecord } from "./event-record";
+import { openEventFromSnapshot, type EventRecord } from "./event-record.ts";
 import { isHostProfileId, readHostDisplayName } from "./host-profile-record.ts";
 
 type ListingViewer = { uid: string } | null;
@@ -21,7 +21,7 @@ export type EventListing = {
 export type EventListingCard = { listing: EventListing; locked: boolean };
 
 export function canDiscoverEvent(event: EventRecord, participant: EventParticipant | undefined) {
-  return event.listed === true && !participant?.blockedAt;
+  return !event.closedAt && event.listed === true && !participant?.blockedAt;
 }
 
 export async function projectEventListing(
@@ -76,7 +76,8 @@ export async function projectEventListingCards(
   const participantKey = eventAccountKey(viewerUid);
   const snapshot = await transaction.get(query);
   const cards = await Promise.all(snapshot.docs.map(async (doc) => {
-    const event = doc.data() as EventRecord;
+    const event = openEventFromSnapshot(doc);
+    if (!event) return null;
     const guestSnapshot = await transaction.get(doc.ref.collection("participants").doc(participantKey));
     const guest = guestSnapshot.data() as EventParticipant | undefined;
     const listing = await projectEventListing(transaction, doc.ref, event, guest);

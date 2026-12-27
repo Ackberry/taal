@@ -5,7 +5,7 @@ import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { diffEventGrants, isConfirmedEventGuest, storedEventGrants, type EventGrant } from "./event-grants";
 import type { EventParticipant } from "./event-participant";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot } from "./event-record";
 
 export type GuestPermissions = { participantId: string; grants: EventGrant[] };
 
@@ -31,7 +31,7 @@ export class HostGuestPermissions {
     const { eventRef, guestRef } = this.refs(eventId, participantId);
     return this.db.runTransaction(async (transaction) => {
       const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-      if ((eventSnapshot.data() as EventRecord | undefined)?.ownerUid !== ownerUid) return "event_unavailable";
+      if (openEventFromSnapshot(eventSnapshot)?.ownerUid !== ownerUid) return "event_unavailable";
 
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       if (!isConfirmedEventGuest(guest)) return "guest_unavailable";
@@ -48,7 +48,7 @@ export class HostGuestPermissions {
     const { eventRef, guestRef } = this.refs(eventId, participantId);
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-      if ((eventSnapshot.data() as EventRecord | undefined)?.ownerUid !== ownerUid) return "event_unavailable";
+      if (openEventFromSnapshot(eventSnapshot)?.ownerUid !== ownerUid) return "event_unavailable";
 
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       if (!isConfirmedEventGuest(guest)) return "guest_unavailable";

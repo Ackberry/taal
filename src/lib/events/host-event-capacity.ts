@@ -7,7 +7,7 @@ import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transacti
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { storedEventGrants } from "./event-grants";
 import { EndingAttendance, isActiveEventGuest, type EventParticipant } from "./event-participant";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 import type { CapacityChange, HostCapacityView } from "./host-capacity-input";
@@ -26,7 +26,7 @@ export class HostEventCapacity {
 
     const eventRef = this.db.collection("events").doc(eventId);
     const snapshot = await this.db.runTransaction(async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const roster = await transaction.get(eventRef.collection("participants").where("membershipStatus", "==", "active"));
@@ -64,7 +64,7 @@ export class HostEventCapacity {
 
     const eventRef = this.db.collection("events").doc(eventId);
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const { confirmed, waitlisted } = await readEventAttendance(transaction, eventRef.collection("participants"));

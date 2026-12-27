@@ -3,7 +3,7 @@ import "server-only";
 import type { DocumentReference, DocumentSnapshot } from "firebase-admin/firestore";
 import { hasEventGrant } from "./event-grants";
 import { eventAccountKey, type EventParticipant } from "./event-participant";
-import type { EventRecord } from "./event-record";
+import { openEventFromSnapshot, type EventRecord } from "./event-record";
 
 /** A Firestore transaction, or the database itself for a check that a later transaction repeats. */
 type DocumentReader = { getAll(...refs: DocumentReference[]): Promise<DocumentSnapshot[]> };
@@ -23,7 +23,7 @@ export type EventEditor = { event: EventRecord; role: "owner" | "editor" };
 export async function readEventEditor(reader: DocumentReader, eventRef: DocumentReference, uid: string): Promise<EventEditor | null> {
   const guestRef = eventRef.collection("participants").doc(eventAccountKey(uid));
   const [eventSnapshot, guestSnapshot] = await reader.getAll(eventRef, guestRef);
-  const event = eventSnapshot.data() as EventRecord | undefined;
+  const event = openEventFromSnapshot(eventSnapshot);
   if (!event) return null;
   if (event.ownerUid === uid) return { event, role: "owner" };
   return hasEventGrant(guestSnapshot.data() as EventParticipant | undefined, "editDetails") ? { event, role: "editor" } : null;

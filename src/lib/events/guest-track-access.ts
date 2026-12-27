@@ -4,7 +4,7 @@ import type { Firestore } from "firebase-admin/firestore";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { checkAttempt, type AttemptWindow } from "./attempt-window.ts";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
-import { isEventId, type EventRecord } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot, type EventRecord } from "./event-record.ts";
 
 /** Spotify lookups per guest and event in each window. Searches and pasted links share this budget. */
 export const guestTrackLookupLimit = 30;
@@ -60,7 +60,7 @@ export class GuestTrackAccess {
 
     return runFirestoreWriteTransaction(this.db, async (transaction): Promise<GuestTrackAccessResult> => {
       const [eventSnapshot, guestSnapshot, windowSnapshot] = await transaction.getAll(eventRef, guestRef, windowRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       const denied = checkConfirmedGuest(event, guest, uid);
       if (denied) return denied;

@@ -1,4 +1,4 @@
-import type { Timestamp } from "firebase-admin/firestore";
+import type { DocumentSnapshot, Timestamp } from "firebase-admin/firestore";
 import { privateDetailKeys, type PrivateEventDetails } from "./event-details-input.ts";
 
 export type EventRecord = {
@@ -6,6 +6,8 @@ export type EventRecord = {
   name: string;
   startAt: Timestamp | null;
   listed?: boolean;
+  /** Permanently ends access and activity for this event. Legacy records have no timestamp. */
+  closedAt?: Timestamp;
   featuredArtists?: string[];
   capacity?: number | null;
   rsvpSequence?: number;
@@ -42,6 +44,12 @@ export type SpotifyPlaylistCreation = {
   /** Earlier attempts that may have created a playlist Taal never saved. Each has a description marker. */
   unresolvedAttemptIds: string[];
 };
+
+/** Read through the operation's transaction so closure also invalidates concurrent writes. */
+export function openEventFromSnapshot(snapshot: DocumentSnapshot): EventRecord | undefined {
+  const event = snapshot.data() as EventRecord | undefined;
+  return event?.closedAt ? undefined : event;
+}
 
 export function selectPrivateEventDetails(event: EventRecord): PrivateEventDetails {
   const details: PrivateEventDetails = {};
