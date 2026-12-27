@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
@@ -344,17 +344,27 @@ const emailOrigin = "https://taal.example.test";
 // The worker sends only within the day a batch was written, so pick a zone whose midnight is far away.
 const timeZone = new Date().getUTCHours() === 23 ? "Asia/Tokyo" : "UTC";
 
+// Use the worker's SDK instance so its Timestamp and FieldValue objects match the Firestore client.
+const requireFromWorker = createRequire(new URL("../../functions/email-worker.js", import.meta.url));
+const { initializeApp: initializeWorkerApp, deleteApp: deleteWorkerApp } = requireFromWorker("firebase-admin/app");
+const { getFirestore: getWorkerFirestore } = requireFromWorker("firebase-admin/firestore");
+
 /** Runs the real email worker on the app's data until this event has nothing left to send. */
 async function drain(t, event, sendEmail = async () => "sent") {
+  const workerApp = initializeWorkerApp({ projectId: app.options.projectId }, randomUUID());
+  t.after(() => deleteWorkerApp(workerApp));
+  const workerDb = getWorkerFirestore(workerApp);
   const sent = [];
   t.after(async () => {
     for (const doc of (await deliveries.where("eventId", "==", event.id).get()).docs) await doc.ref.delete();
-    await db.collection("emailDeliveryControl").doc("brevo").delete();
+    await db.collection("emailDeliveryControl").doc("resend").delete();
   });
   let offset = 0;
   for (let run = 0; run < 40; run += 1) {
     await runEmailQueue({
-      db, auth, appOrigin: emailOrigin, timeZone, limit: 10_000, clock: () => new Date(Date.now() + offset),
+      db: workerDb, auth, appOrigin: emailOrigin, timeZone, clock: () => new Date(Date.now() + offset),
+      resendLimits: { daily: 10_000, monthly: 10_000, requestsPerSecond: 10 },
+      sleep: async () => {},
       sendEmail: async (message) => {
         const outcome = await sendEmail(message);
         if (outcome === "sent" && message.textContent.includes(event.id)) sent.push(message);
@@ -407,7 +417,8 @@ test("the worker emails only the guests fixed at publication, whatever changed b
   assert.deepEqual(announcedTo(sent), [author.email, "new-address@example.test"].sort());
   assert.deepEqual(sent.filter(({ subject }) => /RSVP confirmed/.test(subject)).map(({ email }) => email).sort(),
     [promoted.email, rejoined.email].sort());
-  for (const message of sent.filter(({ subject }) => /announcement/.test(subject))) {
+  for (const { deliveryId, ...message } of sent.filter(({ subject }) => /announcement/.test(subject))) {
+    assert.equal((await deliveries.doc(deliveryId).get()).get("state"), "sent");
     assert.deepEqual(message, {
       email: message.email,
       subject: "Taal · New event announcement",
