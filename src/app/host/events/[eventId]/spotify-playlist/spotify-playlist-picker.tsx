@@ -124,7 +124,12 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
     }
   }
 
-  async function syncTracklist(playlistId: string, successMessage: string) {
+  /** `failurePrefix` keeps an earlier success, such as a saved playlist, in the same message as a failed sync. */
+  async function syncTracklist(playlistId: string, successMessage: string, failurePrefix = "") {
+    const fail = ({ code, message }: PlaylistIssue) => {
+      setStatus("");
+      setError({ code, message: failurePrefix + message });
+    };
     setPending("refresh");
     try {
       const response = await fetch(endpoint, {
@@ -133,7 +138,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
         body: JSON.stringify({ playlistId }),
       });
       if (!response.ok) {
-        setError(await response.json());
+        fail(await response.json());
         return;
       }
       const result: { tracklist: SpotifyPlaylistTrack[] } = await response.json();
@@ -142,7 +147,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
       setStatus(successMessage);
       void reloadRequestCounts();
     } catch {
-      setError(refreshFailure);
+      fail(refreshFailure);
     }
   }
 
@@ -180,7 +185,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
       setSelectedId("");
       setWarning(null);
       setStatus("Playlist saved.");
-      await syncTracklist(result.savedPlaylist.id, "Playlist saved and tracklist synced.");
+      await syncTracklist(result.savedPlaylist.id, "Playlist saved and tracklist synced.", "Playlist saved. ");
     } catch {
       setError(saveFailure);
     } finally {
