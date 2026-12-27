@@ -140,15 +140,21 @@ Recheck session cleanup with `gcloud firestore fields ttls list --project="$PROJ
 
 #### Verify pilot access
 
-Use fresh random IDs and synthetic data only. Keep the event unlisted and skip invitations and notifications.
+Run `npm run verify:firebase-pilot -- "$PROJECT_ID"` inside the deployed Railway service with Node.js 24. Set `PROJECT_ID` independently to the intended pilot project. The script requires a matching `NEXT_PUBLIC_FIREBASE_PROJECT_ID`, the project's default `FIREBASE_STORAGE_BUCKET`, and `NEXT_PUBLIC_FIREBASE_API_KEY`. It refuses emulator settings. Use the service's existing Firebase Admin credentials. They must also support creating and deleting a temporary Auth user and signing a custom token.
+
+This live check creates temporary resources. Use fresh random IDs and synthetic data only. Keep the event unlisted and skip invitations and notifications.
 
 1. With the deployed server identity, create an event at `events/{eventId}` and a private WebP at `events/{eventId}/{imageId}.webp`. Require both paths to be unused. Read back the fields and image bytes and compare them with the originals.
 2. Against those same paths, try a Firestore read and update and a Firebase Storage download and upload. Use the Firebase client endpoints first without credentials and then with a disposable signed-in user's Firebase ID token. Expect permission denied for every operation. A missing resource or invalid token does not demonstrate rule enforcement.
 3. Read both resources again as the server to confirm they are unchanged. Even if a check fails, delete the synthetic resources and temporary user and verify cleanup.
 
+Expect a matching server readback, eight explicit permission denials, unchanged data, and three verified deletions. A failed check exits nonzero. Check for leftover synthetic resources if cleanup fails or the process is interrupted. Record only sanitized outcomes. Run `npm run test:firebase-pilot` locally to test the script with simulated services.
+
 On 2026-12-24, the pilot Firebase Admin service account created and read back the event and WebP using short-lived credentials. All eight direct client requests returned HTTP 403, four anonymous and four with a verified synthetic user's ID token. The event fields and image bytes still matched the originals. After cleanup, both resources returned 404, the test account lookup failed, and the temporary impersonation grant was removed.
 
-On 2026-12-27, the access check ran locally with the Railway production service variables. Server readback matched, all eight direct client operations were denied, and cleanup of the image, event and synthetic user was verified. Repeating the check inside the deployed container remains pending under [#94](https://github.com/Ackberry/taal/issues/94).
+On 2026-12-27, the access check passed locally with Railway production variables and then inside Railway’s production `web` container running [`9eded9e`](https://github.com/Ackberry/taal/commit/9eded9efd0683f0be39211eadce4282dad7b17b2). The container ran a temporary copy of the verifier from [`d9eef2a`](https://github.com/Ackberry/taal/commit/d9eef2aac8a95377ce5c32a7bda0ac7cada0e716) with the deployed Firebase Admin and image storage modules. The server created and read back the unlisted event and private WebP. Firestore and Storage denied all four operations for each client identity. The event fields and image bytes stayed unchanged. Cleanup checks confirmed deletion of the image, event and synthetic user. The temporary Railway SSH key was removed.
+
+The same day, a read-only check confirmed that Firebase Auth authorized `taal.wtf`, the `authSessions.expiresAt` TTL policy was `ACTIVE`, and both deployed rules matched the repository. The default bucket enforced public access prevention and uniform bucket-level access.
 
 ## Event image storage
 
