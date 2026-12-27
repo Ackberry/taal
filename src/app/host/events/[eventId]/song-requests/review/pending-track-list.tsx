@@ -67,7 +67,7 @@ function RequestTrackList({
   removal: Removal;
   /** Remove button names by request ID, distinct across the page. */
   removeNames: ReadonlyMap<string, string>;
-  selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void };
+  selection?: { selected: ReadonlySet<string>; toggle: (id: string, checked: boolean) => void; busy: boolean };
   /** Shown right below the heading, even when the list is empty. */
   intro?: ReactNode;
   /** Shown after the list and `children`, even when the list is empty. */
@@ -91,6 +91,7 @@ function RequestTrackList({
                   <input
                     type="checkbox"
                     checked={selection.selected.has(track.id)}
+                    disabled={selection.busy}
                     onChange={(event) => selection.toggle(track.id, event.target.checked)}
                   />
                   <span>
@@ -265,7 +266,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
       <RequestTrackList
         removeNames={removeNames}
         id="pending-requests" title="Pending tracks" emptyMessage="No pending song requests."
-        tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack }}
+        tracks={pending} headingRef={pendingHeading} selection={{ selected, toggle: toggleTrack, busy }}
         // Focus moves to this heading after a removal from this list, so the result shows right below it. The
         // region stays mounted so the result is announced once.
         intro={<p ref={pendingNotice} role="status" className={pendingResult?.type === "error" ? "error" : "invite-meta"}>
