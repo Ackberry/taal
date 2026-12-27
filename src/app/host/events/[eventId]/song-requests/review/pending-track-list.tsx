@@ -239,6 +239,7 @@ export default function SongRequestReview({ eventId, pending, linked }: {
         // Only a changed request refreshes the list. Otherwise the button stays, so focus stays on it to retry.
         if (response.status !== 409) {
           result("error", message, "button");
+          setRemoving(null);
           return;
         }
         result("error", message, "heading");
@@ -246,10 +247,13 @@ export default function SongRequestReview({ eventId, pending, linked }: {
 
       // The focused button may disappear or belong to a newer submission after the refresh.
       heading?.focus();
-      startRefresh(() => router.refresh());
+      startRefresh(() => {
+        router.refresh();
+        // In the transition, so the button says "Removing…" until the refreshed lists arrive.
+        setRemoving(null);
+      });
     } catch {
       result("error", failureMessage, "button");
-    } finally {
       setRemoving(null);
     }
   }

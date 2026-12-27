@@ -79,7 +79,8 @@ export default function ApproveSelected({ eventId, trackIds, disabled, onResult 
         Add sends the selected songs to the event’s Spotify playlist. If no playlist is linked, Taal creates one named
         after the event. The playlist may be public on Spotify, revealing the event name.
       </p>
-      <button className="button" type="submit" aria-disabled={blocked}>
+      <button className="button" type="submit" aria-disabled={blocked}
+        data-idle={!(pending || disabled) || undefined}>
         {pending ? "Adding…" : "Add selected"}
       </button>
     </form>

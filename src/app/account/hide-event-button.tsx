@@ -34,7 +34,7 @@ export default function HideEventButton({ eventId, name }: { eventId: string; na
   return (
     <>
       <button className="button button-secondary" type="button" aria-label={`Hide event: ${name}`}
-        aria-disabled={pending || hidden} onClick={hideEvent}>
+        aria-disabled={pending || hidden} data-idle={hidden || undefined} onClick={hideEvent}>
         Hide event
       </button>
       <p role="status">{hidden ? "Hidden from discovery." : pending ? "Hiding event…" : ""}</p>

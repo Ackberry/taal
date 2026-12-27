@@ -219,7 +219,7 @@ export default function SpotifyPlaylistPicker({ eventId, initial, initialRequest
               <option key={id} value={id}>{name || "Untitled playlist"}{id === savedPlaylist?.id ? " (linked)" : ""}</option>
             ))}
           </select>
-          <button className="button" type="submit" aria-disabled={!canSave}>
+          <button className="button" type="submit" aria-disabled={!canSave} data-idle={!pending || undefined}>
             {pending === "save" ? "Saving…" : "Save playlist"}
           </button>
         </form>
