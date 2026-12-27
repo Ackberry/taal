@@ -50,12 +50,22 @@ export default function SongRequestCountdown({ closesAt }: { closesAt: string })
     let timer: ReturnType<typeof setTimeout>;
     let wait = firstRecheckMs;
     const recheck = () => {
-      router.refresh();
+      // Skip router.refresh() while offline so Next.js doesn't replace the event page with the browser error page.
+      if (navigator.onLine) router.refresh();
       timer = setTimeout(recheck, wait);
       wait = Math.min(wait * 2, minuteMs);
     };
+    const onOnline = () => {
+      clearTimeout(timer);
+      wait = firstRecheckMs;
+      recheck();
+    };
+    window.addEventListener("online", onOnline);
     recheck();
-    return () => clearTimeout(timer);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      clearTimeout(timer);
+    };
   }, [due, router]);
 
   if (due) return <p className="invite-meta">Checking whether song requests have closed…</p>;
