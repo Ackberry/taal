@@ -16,34 +16,43 @@ export default function EventMediaManager({ eventId, photo, references }: {
   const router = useRouter();
   const referenceHeading = useRef<HTMLHeadingElement>(null);
   const [refreshing, startRefresh] = useTransition();
-  const [action, setAction] = useState<MediaAction | null>(null);
+  /** The upload kind in progress, or the ID of the image being removed. */
+  const [active, setActive] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const pending = action !== null || refreshing;
+  const pending = active !== null || refreshing;
   const imageCount = references.length + (photo ? 1 : 0);
   const atLimit = imageCount >= eventImageLimit;
   const endpoint = `/api/host/events/${eventId}/media`;
 
-  async function changeMedia(nextAction: MediaAction, url: string, options: RequestInit, success: string, form?: HTMLFormElement) {
+  function refresh() {
+    startRefresh(() => {
+      router.refresh();
+      // In the transition, so the pending label stays until the refreshed images arrive.
+      setActive(null);
+    });
+  }
+
+  async function changeMedia(nextAction: MediaAction, url: string, options: RequestInit, success: string, target: { form?: HTMLFormElement; imageId?: string }) {
     if (pending) return;
-    setAction(nextAction);
-    setFeedback(null);
+    setActive(target.imageId ?? nextAction);
+    setFeedback(nextAction === "remove" ? { action: nextAction, message: "Removing image…" } : null);
     try {
       const response = await fetch(url, options);
       if (!response.ok) {
         const result = await response.json().catch(() => null);
         setFeedback({ action: nextAction, message: result?.message ?? "Couldn’t update event images.", error: true });
-        if (response.status === 404 || response.status === 409) startRefresh(() => router.refresh());
+        if (response.status === 404 || response.status === 409) refresh();
+        else setActive(null);
         return;
       }
 
-      form?.reset();
+      target.form?.reset();
       if (nextAction === "remove") referenceHeading.current?.focus();
       setFeedback({ action: nextAction, message: success });
-      startRefresh(() => router.refresh());
+      refresh();
     } catch {
       setFeedback({ action: nextAction, message: "Couldn’t update event images. Try again.", error: true });
-    } finally {
-      setAction(null);
+      setActive(null);
     }
   }
 
@@ -53,7 +62,7 @@ export default function EventMediaManager({ eventId, photo, references }: {
     const body = new FormData(form);
     body.set("kind", kind);
     const success = kind === "photo" ? "Event photo saved." : "Reference image added.";
-    void changeMedia(kind, endpoint, { method: "POST", body }, success, form);
+    void changeMedia(kind, endpoint, { method: "POST", body }, success, { form });
   }
 
   return (
@@ -67,7 +76,7 @@ export default function EventMediaManager({ eventId, photo, references }: {
         <h2 id="event-photo-heading">Event photo</h2>
         {photo && <EventMediaImage eventId={eventId} image={photo} eager />}
         <ImageUploadForm kind="photo" label={photo ? "Replace event photo" : "Add event photo"}
-          disabled={pending || (atLimit && !photo)} uploading={action === "photo"} onSubmit={upload} />
+          disabled={pending || (atLimit && !photo)} uploading={active === "photo"} onSubmit={upload} />
         <MediaFeedback feedback={feedback?.action === "photo" ? feedback : null} />
       </section>
 
@@ -80,20 +89,19 @@ export default function EventMediaManager({ eventId, photo, references }: {
               <li className="stack invite-panel" key={image.id}>
                 <EventMediaImage eventId={eventId} image={image} />
                 <p className="invite-meta">{image.alt || `Reference image ${index + 1}`}</p>
-                <button className="button button-secondary" type="button" disabled={pending}
-                  aria-label={`Remove image ${index + 1}${image.alt ? ` (${image.alt})` : ""}`}
-                  onClick={() => void changeMedia("remove", `${endpoint}?imageId=${image.id}`, { method: "DELETE" }, "Reference image removed.")}>
-                  Remove image
+                {/* aria-disabled keeps keyboard focus on the button while a removal runs; changeMedia ignores clicks. */}
+                <button className="button button-secondary" type="button" aria-disabled={pending || undefined}
+                  aria-label={`${active === image.id ? "Removing" : "Remove"} image ${index + 1}${image.alt ? ` (${image.alt})` : ""}`}
+                  onClick={() => void changeMedia("remove", `${endpoint}?imageId=${image.id}`, { method: "DELETE" }, "Reference image removed.", { imageId: image.id })}>
+                  {active === image.id ? "Removing…" : "Remove image"}
                 </button>
               </li>
             ))}
           </ul>
         )}
-        <div aria-busy={action === "remove"}>
-          <MediaFeedback feedback={feedback?.action === "remove" ? feedback : null} />
-        </div>
+        <MediaFeedback feedback={feedback?.action === "remove" ? feedback : null} />
         <ImageUploadForm kind="reference" label="Add reference image" disabled={pending || atLimit}
-          uploading={action === "reference"} onSubmit={upload} />
+          uploading={active === "reference"} onSubmit={upload} />
         <MediaFeedback feedback={feedback?.action === "reference" ? feedback : null} />
       </section>
     </>
