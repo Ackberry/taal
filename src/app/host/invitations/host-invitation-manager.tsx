@@ -55,7 +55,7 @@ export default function HostInvitationManager({ initialInvitations, issuanceEnab
         <form className="stack invite-panel host-invitation-form" onSubmit={issue}>
           <label htmlFor="host-invite-email">Recipient email</label>
           <input id="host-invite-email" type="email" autoComplete="email" maxLength={254}
-            value={email} onChange={(event) => setEmail(event.target.value)} readOnly={pending === "send"} required />
+            value={email} onChange={(event) => setEmail(event.target.value)} readOnly={pending !== null} required />
           <p>The invitation expires in seven days.</p>
           <button type="submit" className="button" aria-disabled={pending !== null}>
             {pending === "send" ? "Sending…" : "Send host invitation"}
