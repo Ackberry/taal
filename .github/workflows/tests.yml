@@ -116,11 +116,13 @@ jobs:
 
       - name: Start Firebase emulators
         run: |
+          firebase_started_at=$SECONDS
           npx -y "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:start --only auth,firestore,storage \
             --project demo-taal > "$RUNNER_TEMP/emulators.log" 2>&1 &
           for port in 9099 8080 9199; do
             timeout 180 bash -c "until curl -s -o /dev/null http://127.0.0.1:$port; do sleep 2; done"
           done
+          printf 'Firebase emulator startup (launch to ready): %s seconds\n' "$((SECONDS - firebase_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Create the synthetic project owner
         run: echo "TAAL_PROJECT_OWNER_UID=$(node scripts/ci-owner-session.mjs uid)" >> "$GITHUB_ENV"
       - name: Start Next.js
