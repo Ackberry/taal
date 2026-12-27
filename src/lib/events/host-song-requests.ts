@@ -4,6 +4,7 @@ import { getFirestore, type Firestore, type QueryDocumentSnapshot, type Timestam
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { isSpotifyTrackId, type SpotifyTrack } from "../spotify/track.ts";
+import type { EventParticipant } from "./event-participant.ts";
 import { isEventId, type EventRecord } from "./event-record.ts";
 import { readTracklistParts } from "./event-tracklist.ts";
 import { songRequestAvailability, type SongRequestAvailability } from "./song-request-availability.ts";
@@ -155,13 +156,22 @@ export class HostSongRequests {
       const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
       if (event?.ownerUid !== uid) return "event_unavailable";
 
-      const ref = eventRef.collection("songRequests").doc(id);
+      const requests = eventRef.collection("songRequests");
+      const ref = requests.doc(id);
       const request = await transaction.get(ref);
       if (!request.createTime) return "removed";
       // A guest can submit the same track again under the same document ID.
       if (requestVersion(request.createTime) !== version) return "request_changed";
 
+      const guestRef = eventRef.collection("participants").doc(id.slice(0, 64));
+      const guest = (await transaction.get(guestRef)).data() as EventParticipant | undefined;
+      // A guest without a count gets one here. Otherwise a submission that counted their requests before this
+      // removal would store a total that is one too high.
+      const count = guest && (guest.songRequestCount ??
+        (await transaction.get(requests.where("participantId", "==", guestRef.id).count())).data().count);
       transaction.delete(ref);
+      // Frees a place under the guest's limit.
+      if (count) transaction.update(guestRef, { songRequestCount: count - 1 });
       return "removed";
     });
   }

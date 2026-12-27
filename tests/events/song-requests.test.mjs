@@ -940,8 +940,12 @@ async function fillRequests(event, uid, count) {
   await batch.commit();
 }
 
+const savedCount = async (event, uid) => (
+  (await event.collection("participants").doc(eventAccountKey(uid)).get()).get("songRequestCount")
+);
+
 test("a guest at the event limit can repeat requests but not add new ones", async (t) => {
-  const { event } = await createEvent(t);
+  const { event, ownerUid } = await createEvent(t);
   const [uid, other] = [`guest-${randomUUID()}`, `guest-${randomUUID()}`];
   await Promise.all([addMember(event, uid), addMember(event, other), fillRequests(event, uid, songRequestGuestLimit - 2)]);
   // Spotify answers a request for tracks[1] with its playable copy.
@@ -964,9 +968,63 @@ test("a guest at the event limit can repeat requests but not add new ones", asyn
   assert.equal((await submit(tracks[1])).status, "existing", "a relinked repeat is still recognized");
   assert.equal((await submit(tracks[2], other)).status, "created", "other guests have their own limit");
 
-  await requestDoc(event, uid, tracks[0]).delete();
+  assert.equal(await savedCount(event, uid), songRequestGuestLimit);
+  const host = new HostSongRequests(db);
+  const id = requestDoc(event, uid, tracks[0]).id;
+  const { version } = (await host.list(event.id, ownerUid)).requests.find((request) => request.id === id);
+  // Removing the same request twice frees only one place.
+  assert.equal(await host.remove(event.id, ownerUid, id, version), "removed");
+  assert.equal(await host.remove(event.id, ownerUid, id, version), "removed");
+  assert.equal(await savedCount(event, uid), songRequestGuestLimit - 1);
   assert.equal((await submit(tracks[2])).status, "created", "a removed request frees its place");
+  assert.deepEqual(await submit(tracks[3]), { status: "guest_limit_reached" });
 });
+
+test("a host removal while an uncounted guest's submission is in progress keeps their count right", async (t) => {
+  const { event, ownerUid } = await createEvent(t);
+  const uid = `guest-${randomUUID()}`;
+  await Promise.all([addMember(event, uid), fillRequests(event, uid, 3)]);
+  const host = new HostSongRequests(db);
+  const [{ id, version }] = (await host.list(event.id, ownerUid)).requests;
+  // A submission checks access, looks for a repeat, counts the guest's three requests, then stores the new one.
+  const storing = 3;
+  let seen = 0;
+  const firestore = new Proxy(db, {
+    get(target, key) {
+      if (key === "runTransaction") {
+        return async (update, options) => {
+          if ((seen += 1) === storing) assert.equal(await host.remove(event.id, ownerUid, id, version), "removed");
+          return db.runTransaction(update, options);
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const { requests } = spotify({ firestore });
+  assert.equal((await requests.submit(event.id, uid, input({ trackId, name: "Sam" }))).status, "created");
+  assert.equal(seen, storing);
+  assert.equal(await requestCount(event), 3);
+  assert.equal(await savedCount(event, uid), 3);
+});
+
+for (const [name, details] of [["a counted guest", { songRequestCount: songRequestGuestLimit - 2 }], ["a guest without a count", {}]]) {
+  test(`simultaneous submissions from ${name} cannot pass the event limit`, async (t) => {
+    const { event } = await createEvent(t);
+    const uid = `guest-${randomUUID()}`;
+    await Promise.all([addMember(event, uid, details), fillRequests(event, uid, songRequestGuestLimit - 2)]);
+    const { requests } = spotify();
+
+    // Each from its own browser, so the per-browser limit doesn't apply.
+    const results = await Promise.all(tracks.slice(0, 5).map((id, index) => (
+      requests.submit(event.id, uid, input({ trackId: id, name: "Sam" }), `browser-${index}`)
+    )));
+    const statuses = results.map(({ status }) => status).sort();
+    assert.deepEqual(statuses, ["created", "created", ...Array(3).fill("guest_limit_reached")]);
+    assert.equal(await requestCount(event), songRequestGuestLimit);
+    assert.equal(await savedCount(event, uid), songRequestGuestLimit);
+  });
+}
 
 test("the request route answers a limited browser with its own 429 message", async (t) => {
   const [host, guest] = await Promise.all([signIn(), signIn()]);
@@ -1125,6 +1183,7 @@ for (const { name, status, membership, end } of endings) {
 
     assert.equal((await end(event, host, guest)).status, status);
     assert.deepEqual((await burst.get()).data(), burstBefore);
+    assert.equal(await savedCount(event, guest.uid), undefined);
     const { blockedAt } = (await guestRef.get()).data();
     if (blockedAt) {
       const path = `/api/host/events/${event.id}/blocks/${guestRef.id}`;
@@ -1137,6 +1196,7 @@ for (const { name, status, membership, end } of endings) {
     await submitAs(requests, event, guest);
     assert.deepEqual(await requestIds(event), requestIdsFor([guest, trackId]));
     assert.equal((await burst.get()).get("count"), burstBefore.count + 1);
+    assert.equal(await savedCount(event, guest.uid), 1);
   });
 
   test(`${name} while a submission waits on Spotify stops that submission`, async (t) => {
