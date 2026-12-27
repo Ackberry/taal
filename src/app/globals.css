@@ -286,6 +286,10 @@ button:disabled,
   cursor: pointer;
 }
 
+.song-request-review-list .invite-choice:has(input:disabled) {
+  cursor: wait;
+}
+
 .song-request-review-list summary {
   width: fit-content;
   cursor: pointer;
