@@ -2,12 +2,13 @@ import console from "node:console";
 import { setTimeout as wait } from "node:timers/promises";
 import { URL } from "node:url";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
-import { isCurrentRecipient } from "./event-recipient.js";
+import { checkEventBeforeSend, isCurrentRecipient } from "./event-recipient.js";
 
 const priorities = [0, 1];
-// RSVP confirmations and event updates share the first priority, ahead of announcements.
-const kindPriorities = { "event-update": 0, "rsvp-confirmation": 0, announcement: 1 };
-const hostInviteWindow = "0000-00-00";
+// Closure notices, RSVP confirmations, and event updates precede announcements.
+const kindPriorities = { "event-closure": 0, "event-update": 0, "rsvp-confirmation": 0, announcement: 1 };
+// Closure notices and host invitations remain due across daily quota resets.
+const alwaysReadyWindow = "0000-00-00";
 const staleClaimMs = 5 * 60_000;
 
 const templates = {
@@ -50,7 +51,7 @@ async function expandBatch(db, auth, timeZone) {
     .orderBy("createdAt").limit(1).get()).docs;
   if (!batch) return false;
   // Batches written before confirmation emails carry no kind and are event updates.
-  const { kind = "event-update", eventId, labels, recipients, createdAt } = batch.data();
+  const { kind = "event-update", eventId, eventName, labels, recipients, createdAt } = batch.data();
   if (!Object.hasOwn(kindPriorities, kind)) {
     // A kind this worker can't send (for example, written by a newer app before the worker is deployed)
     // is set aside so it can't hold every later batch. Set it back to pending after deploying a worker
@@ -62,24 +63,34 @@ async function expandBatch(db, auth, timeZone) {
     report({ operation: "email_batch_unsupported", batchId: batch.id, kind: String(kind) });
     return true;
   }
-  const { users } = await auth.getUsers(recipients.map(({ uid }) => ({ uid })));
+  const closure = kind === "event-closure";
+  // The closure transaction already selected recipients with an address.
+  const { users } = closure ? { users: [] } : await auth.getUsers(recipients.map(({ uid }) => ({ uid })));
   const accounts = new Map(users.map((user) => [user.uid, user]));
   const contacts = db.collection("guestContacts");
   const contactRefs = users.filter((user) => !user.disabled && !user.email).map(({ uid }) => contacts.doc(uid));
   const savedContacts = contactRefs.length > 0 ? await db.getAll(...contactRefs) : [];
   const hasSavedEmail = new Set(savedContacts.filter(savedContactEmail).map(({ id }) => id));
-  const readyWindow = windowFor(createdAt.toDate(), timeZone);
+  const readyWindow = closure ? alwaysReadyWindow : windowFor(createdAt.toDate(), timeZone);
 
   await db.runTransaction(async (transaction) => {
     if ((await transaction.get(batch.ref)).get("state") !== "pending") return;
+    if (!closure && (await transaction.get(db.collection("events").doc(eventId))).get("closedAt")) {
+      transaction.update(batch.ref, {
+        state: "skipped", reason: "event_closed", recipients: FieldValue.delete(),
+        deliveryCount: 0, skippedCount: recipients.length,
+      });
+      return;
+    }
     let deliveryCount = 0;
     for (const recipient of recipients) {
       const account = accounts.get(recipient.uid);
       const ref = db.collection("emailDeliveries").doc(`${batch.id}-${recipient.participantId}`);
       const delivery = {
         kind, priority: kindPriorities[kind], eventId, ...(labels && { labels }), recipient, createdAt,
+        ...(closure && { eventName: eventName ?? null }),
       };
-      if (!account || account.disabled || (!account.email && !hasSavedEmail.has(recipient.uid))) {
+      if (!closure && (!account || account.disabled || (!account.email && !hasSavedEmail.has(recipient.uid)))) {
         transaction.create(ref, {
           ...delivery, state: "skipped", reason: !account || account.disabled ? "ineligible" : "no_email",
           finishedAt: FieldValue.serverTimestamp(),
@@ -124,10 +135,10 @@ async function findDelivery(db, window, allowAnnouncements) {
   for (const priority of allowAnnouncements ? priorities : [0]) {
     const queued = db.collection("emailDeliveries").where("state", "==", "queued").where("priority", "==", priority);
     // Older invitation workers replaced the sentinel with a date after quota exhaustion.
-    // Only invitations may be looked up from an earlier window; event overflow stays held.
+    // Only legacy invitation rows may be looked up from an earlier window.
     const [current, legacy] = await Promise.all([
-      queued.where("readyWindow", "in", [hostInviteWindow, window]).orderBy("createdAt").limit(1).get(),
-      queued.where("kind", "==", "host-invite").where("readyWindow", ">", hostInviteWindow)
+      queued.where("readyWindow", "in", [alwaysReadyWindow, window]).orderBy("createdAt").limit(1).get(),
+      queued.where("kind", "==", "host-invite").where("readyWindow", ">", alwaysReadyWindow)
         .where("readyWindow", "<", window).orderBy("readyWindow").orderBy("createdAt").limit(1).get(),
     ]);
     const [ready] = current.docs;
@@ -143,7 +154,7 @@ async function findDelivery(db, window, allowAnnouncements) {
 async function reportHeldDeliveries(db, window, exhausted) {
   let held = db.collection("emailDeliveries").where("state", "==", "queued")
     .where("readyWindow", exhausted ? "<=" : "<", window);
-  // Due host invitations use their own seven-day expiry, not the deferred event-overflow rules.
+  // Report ordinary event overflow separately from work that stays due across windows.
   if (!exhausted) held = held.where("kind", "in", Object.keys(templates));
   const { count } = (await held.count().get()).data();
   if (count) report({ operation: "email_queue_held", window, count });
@@ -163,13 +174,14 @@ async function claimDelivery(db, ref, quotaRef, { eventWindow, quotaWindow, time
     const quota = quotaDoc.data();
     if (delivery?.state !== "queued") return { status: "changed" };
     const hostInvite = delivery.kind === "host-invite";
+    const closure = delivery.kind === "event-closure";
     const ready = hostInvite
       ? typeof delivery.readyWindow === "string" && delivery.readyWindow <= eventWindow
-      : delivery.readyWindow === eventWindow;
+      : delivery.readyWindow === (closure ? alwaysReadyWindow : eventWindow);
     if (!ready) return { status: "changed" };
     if (quota?.window !== quotaWindow || quota.pauseUntil?.toMillis() > now.getTime()) return { status: "paused" };
 
-    if (!hostInvite) {
+    if (!hostInvite && !closure) {
       // Older builds could move readyWindow forward. Restore the originating window
       // so legacy deferred event records cannot be sent under a fresh quota.
       const originalWindow = windowFor(delivery.createdAt.toDate(), timeZone);
@@ -188,16 +200,23 @@ async function claimDelivery(db, ref, quotaRef, { eventWindow, quotaWindow, time
         return skip(transaction, ref, "invitation_unavailable");
       }
       target = { email: invite.email };
+    } else if (closure) {
+      const event = await transaction.get(db.collection("events").doc(delivery.eventId));
+      if (!event.get("closedAt") || typeof delivery.eventName !== "string" || !delivery.eventName) {
+        return skip(transaction, ref, "ineligible");
+      }
+      target = { eventName: delivery.eventName };
     } else {
       const eventRef = db.collection("events").doc(delivery.eventId);
       const [eventDoc, guestDoc] = await transaction.getAll(
         eventRef, eventRef.collection("participants").doc(delivery.recipient.participantId),
       );
       const event = eventDoc.data();
+      if (event?.closedAt) return skip(transaction, ref, "event_closed");
       if (!event || !isCurrentRecipient(guestDoc.data(), delivery.recipient)) {
         return skip(transaction, ref, "ineligible");
       }
-      target = { eventName: event.name };
+      target = { eventName: event.name, eventRef };
     }
 
     const reserved = { used: quota.used + 1, monthUsed: quota.monthUsed + 1 };
@@ -230,6 +249,13 @@ function prepareMessage(appOrigin, claim, email) {
       textContent: `You’ve been invited to host events on Taal. Sign in with the invited Google account to accept.\n\n${url.href}`,
     };
   }
+  if (delivery.kind === "event-closure") {
+    return {
+      email,
+      subject: "Taal · Event closed",
+      textContent: `${target.eventName}\n\nThis event has been closed in Taal.`,
+    };
+  }
   const template = templates[delivery.kind];
   const eventUrl = new URL(`/events/${delivery.eventId}`, appOrigin);
   return {
@@ -249,7 +275,7 @@ async function finishDelivery(db, ref, quotaRef, window, result, now) {
     const sameDay = quota?.window === window;
     const sameMonth = quota?.window.slice(0, 7) === window.slice(0, 7);
     const requeue = requeueOutcomes.has(result);
-    const skipped = result === "no_email" || result === "rejected";
+    const skipped = result === "no_email" || result === "rejected" || result === "event_closed" || result === "ineligible";
     const changes = {};
 
     if (requeue || skipped) {
@@ -343,8 +369,14 @@ export async function runEmailQueue({
     if (claim.status === "claimed") {
       let submitted = false;
       const email = claim.target.email ?? await currentContact(db, auth, claim.delivery.recipient.uid);
+      // An event can close while the worker is resolving a recipient's email address.
+      const unavailable = email && email !== "retry" && claim.target.eventRef
+        ? await checkEventBeforeSend(claim.target.eventRef)
+        : null;
       const boundaryCheck = new Date(clock().getTime() + 15_000);
-      if (windowFor(boundaryCheck, timeZone) !== eventWindow ||
+      if (unavailable) {
+        outcome = unavailable;
+      } else if (windowFor(boundaryCheck, timeZone) !== eventWindow ||
           windowFor(boundaryCheck, quotaTimeZone) !== quotaWindow) {
         outcome = "boundary";
       } else if (email === "retry") {

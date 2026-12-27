@@ -7,3 +7,14 @@ export function isCurrentRecipient(guest, recipient) {
     guest.rsvpStatus === "confirmed" && !guest.blockedAt &&
     (guest.joinedAt?.toMillis() ?? null) === (recipient.joinedAt?.toMillis() ?? null);
 }
+
+/** Check again after the recipient lookup, immediately before calling the provider. */
+export async function checkEventBeforeSend(eventRef) {
+  try {
+    const event = await eventRef.get();
+    if (!event.exists) return "ineligible";
+    return event.get("closedAt") ? "event_closed" : null;
+  } catch {
+    return "retry";
+  }
+}

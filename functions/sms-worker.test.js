@@ -218,3 +218,25 @@ test("a deleted event skips its queued texts", { skip }, async (t) => {
   assert.equal((await f.deliveries.doc("orphan").get()).get("reason"), "ineligible");
   assert.equal(f.sendLog.length, 0);
 });
+
+test("a closed event skips queued texts and texts claimed before the phone lookup", { skip }, async (t) => {
+  const f = await fixture(t, "sms-closed-event");
+  await f.queue("first", "phone");
+  await f.run({
+    auth: {
+      async getUser(uid) {
+        await f.event.update({ closedAt: Timestamp.now() });
+        return phoneUser(uid, "+12015550123");
+      },
+    },
+  });
+
+  await f.queue("second", "phone");
+  await f.run({ auth: { getUser: () => assert.fail("closed event attempted a phone lookup") } });
+
+  for (const id of ["first", "second"]) {
+    const delivery = await f.deliveries.doc(id).get();
+    assert.deepEqual([delivery.get("state"), delivery.get("reason")], ["skipped", "event_closed"]);
+  }
+  assert.equal(f.sendLog.length, 0);
+});

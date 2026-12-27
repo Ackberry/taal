@@ -2,7 +2,7 @@ import console from "node:console";
 import { URL } from "node:url";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { parsePhoneNumberFromString } from "libphonenumber-js/max";
-import { isCurrentRecipient } from "./event-recipient.js";
+import { checkEventBeforeSend, isCurrentRecipient } from "./event-recipient.js";
 
 const staleClaimMs = 5 * 60_000;
 
@@ -53,13 +53,14 @@ async function claimDelivery(db, ref, now) {
       eventRef, eventRef.collection("participants").doc(delivery.recipient.participantId),
     );
     const event = eventDoc.data();
-    if (!event || !isCurrentRecipient(guestDoc.data(), delivery.recipient)) {
-      transaction.update(ref, finished("skipped", "ineligible"));
-      return { status: "skipped", reason: "ineligible" };
+    if (!event || event.closedAt || !isCurrentRecipient(guestDoc.data(), delivery.recipient)) {
+      const reason = event?.closedAt ? "event_closed" : "ineligible";
+      transaction.update(ref, finished("skipped", reason));
+      return { status: "skipped", reason };
     }
 
     transaction.update(ref, { state: "submitting", claimedAt: Timestamp.fromDate(now) });
-    return { status: "claimed", delivery, eventName: event.name };
+    return { status: "claimed", delivery, eventName: event.name, eventRef };
   });
 }
 
@@ -128,10 +129,9 @@ export async function runSmsQueue({ db, auth, appOrigin, sendSms, limit = 24, cl
 
     let outcome = claim.reason;
     if (claim.status === "claimed") {
-      const { phoneNumber, outcome: unavailable } = await currentPhoneNumber(auth, claim.delivery.recipient.uid);
-      outcome = phoneNumber
-        ? await sendSms({ phoneNumber, content: approvalText(appOrigin, claim.delivery, claim.eventName) })
-        : unavailable;
+      const { phoneNumber, outcome: noPhone } = await currentPhoneNumber(auth, claim.delivery.recipient.uid);
+      const unavailable = phoneNumber ? await checkEventBeforeSend(claim.eventRef) : noPhone;
+      outcome = unavailable ?? await sendSms({ phoneNumber, content: approvalText(appOrigin, claim.delivery, claim.eventName) });
       await finishDelivery(db, next.ref, outcome);
     }
     counts[outcome] = (counts[outcome] ?? 0) + 1;
