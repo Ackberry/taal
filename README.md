@@ -712,6 +712,38 @@ The worker looks up the recipient's current address, preferring the saved contac
 
 Run the app and Firebase emulators for `node --test tests/events/event-update-queue.test.mjs`, `npm run test:rsvp-confirmation-email`, and `npm run test:announcement-emails`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to test the worker with provider stubs.
 
+### Deploy and verify the notification queue
+
+Use the exact revision under test and set `PROJECT_ID` to the Firebase project used by the deployed pilot. Verify [pilot access](#verify-pilot-access) first. Before deploying in a project that has recorded notifications, inspect pending `eventEmailBatches`, queued or submitting `emailDeliveries` and `smsDeliveries`, and pending `hostInvitations`. The scheduled worker can pick up existing records across events as soon as it starts. Resolve any backlog that must stay unsent before enabling delivery. Use an unlisted synthetic event, disposable host and guest accounts, and a guest inbox you control.
+
+Set the Functions runtime parameters in `functions/.env.${PROJECT_ID}` and store `RESEND_API_KEY` as a Firebase Functions secret, keeping credentials out of Git. Deploy the indexes first, compare the live definitions with [firestore.indexes.json](firestore.indexes.json), and wait for the required composite indexes to become ready. Preserve unrelated live indexes and field settings. Then deploy the Node.js 22 notification functions before releasing app changes that add new notification types.
+
+```sh
+firebase deploy --only firestore:indexes --project "$PROJECT_ID"
+gcloud firestore indexes composite list --project="$PROJECT_ID" --database='(default)'
+firebase deploy --only functions --project "$PROJECT_ID"
+```
+
+Check the deployed `deliverEventEmails` Cloud Tasks queue in `us-central1`. Inspect the actual runtime identities used by the Firestore triggers and scheduled functions. Each enqueuer needs `cloudtasks.tasks.create` and permission to act as the task's request identity. That request identity needs Cloud Run Invoker on the corresponding second-generation worker. Verify that the worker can read Firebase Auth, transact in Firestore, and access `RESEND_API_KEY`. Keep the worker endpoint private. [Firebase task functions](https://firebase.google.com/docs/functions/task-functions) · [Cloud Run invocation permissions](https://cloud.google.com/run/docs/authenticating/service-to-service)
+
+1. **Prepare the fixture.** Allow quota for two test messages in the current Resend window. Create the unlisted event and seed one active, confirmed synthetic participant with a Firestore timestamp for `joinedAt`. Store the guest’s Firebase Auth UID in `uid` and use its SHA-256 hex digest as the participant document ID. Set the guest’s Auth email to the controlled inbox. Seeding the participant directly avoids creating an RSVP confirmation that would obscure the test. Pause the Cloud Scheduler job for `resumeEventEmail` and let any scheduled invocation and outstanding email tasks finish. Record task creation and dispatch in Cloud Tasks logs. If you change the queue's log sampling for the check, record the previous setting.
+2. **Check the rejected edit.** Using the synthetic guest’s session and no edit grant, send a same-origin `PATCH /api/host/events/{eventId}/details` with a JSON `location` value. Expect the details route to return `404`. Compare the event and its `eventEmailBatches` records before and after. The venue should be unchanged and there should be no new batch, delivery record, or task from that edit.
+3. **Check the committed edit.** Make the same venue change as the host and expect `200`. With the scheduler still paused, match the new `event-update` batch to the `queueEventUpdateEmail` invocation and the Cloud Tasks creation and successful dispatch to `deliverEventEmails`. The batch should become `expanded` and its one delivery should become `sent`. Confirm one message arrived with the changed field label and ordinary event URL.
+4. **Check scheduled recovery.** With the scheduler still paused, create a second synthetic batch using the same kind, event, field labels, and recipient, a new ID, a current Firestore timestamp, and `state: "unsupported"` so the worker ignores it initially. Wait for its creation trigger and task to finish. Confirm it has no delivery record, then update only its state to `pending`. This update leaves the creation trigger idle. Resume the scheduler and observe its next scheduled run enqueuing the worker. Verify that the second batch expands and sends one message.
+5. **Check a repeated dispatch.** After the recovery delivery is `sent`, observe a second successful worker dispatch with the same empty payload. Verify both deliveries retain their state and `finishedAt`, and the controlled inbox or Resend dashboard shows no further submission for either delivery.
+6. **Clean up and record results.** Remove the synthetic event, participant, accounts, batches, and deliveries. Restore any temporary scheduler or log settings even if a check fails. Record the revision, date, and result of each check for [#96](https://github.com/Ackberry/taal/issues/96). Keep account identifiers, addresses, raw logs, and credentials out of the record.
+
+[Cloud Scheduler job controls](https://cloud.google.com/scheduler/docs/creating) · [Cloud Tasks logs](https://cloud.google.com/tasks/docs/monitor)
+
+On December 27, 2026, the notification queue was deployed from `53fcdb8` and verified on `taal-ackberry` (`us-central1`) for [#96](https://github.com/Ackberry/taal/issues/96) using an unlisted synthetic event and controlled inbox:
+
+- All 8 composite indexes were ready and all 4 Node.js 22 email functions (`queueEventUpdateEmail`, `queueHostInvitationEmail`, `resumeEventEmail`, `deliverEventEmails`) deployed and became active, with only `deliverEventEmails` binding `RESEND_API_KEY` and `BREVO_API_KEY` retired.
+- Rejected guest `PATCH /api/host/events/{eventId}/details` returned `404` with no `eventEmailBatches` record, `emailDeliveries` record, or queued task.
+- Committed host `PATCH /api/host/events/{eventId}/details` returned `200`, expanded the `event-update` batch, and dispatched `deliverEventEmails` (`204`) with the scheduler paused, finishing one delivery as `sent`.
+- Resuming `resumeEventEmail` picked up a `pending` batch without a fresh creation event and sent one delivery (`sent`).
+- A subsequent `deliverEventEmails` (`204`) dispatch after completion produced no additional `email_queue` send.
+- Synthetic event, participant, batch, delivery, contact, and Auth records were removed, and the scheduler (`ENABLED`) and queue logging settings were restored.
+
 ## Waitlist approval texts
 
 Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation, a host’s guest removal, or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
