@@ -6,7 +6,7 @@ import type { VerifiedSession } from "../auth/session.ts";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { SpotifyPlaylistError, type SpotifyConfig } from "../spotify/client.ts";
-import { SpotifyConnections, type SpotifyPlaylistAccess } from "../spotify/connections.ts";
+import { SpotifyConnectionError, SpotifyConnections, type SpotifyPlaylistAccess } from "../spotify/connections.ts";
 import {
   addSpotifyPlaylistTracks,
   createOwnedSpotifyPlaylist,
@@ -81,6 +81,12 @@ export class PlaylistAddInProgress extends Error {
  * newer state was kept. The next sync or approval reads the playlist again.
  */
 export class TracklistChangedAfterAdd extends Error {}
+
+/**
+ * The host's session ended after Taal sent the add request to Spotify, so the selected songs may already be on
+ * the playlist until the host signs in again and checks the list.
+ */
+export class SessionEndedAfterAdd extends Error {}
 
 /** Another approval is creating the event playlist. `retryAfter` is in seconds. */
 export class PlaylistCreationInProgress extends Error {
@@ -384,6 +390,7 @@ export class HostSongRequestApproval {
     let tracklist: SpotifyPlaylistTrack[];
     let confirmedBeforeAdd: SpotifyPlaylistTrack[] | undefined;
     let refused: SpotifyPlaylistError | undefined;
+    let addSent = false;
     const added: string[] = [];
     const alreadyPresent: string[] = [];
     try {
@@ -403,6 +410,7 @@ export class HostSongRequestApproval {
         }
       }
       if (added.length) {
+        addSent = true;
         await addSpotifyPlaylistTracks(access, link.id, added, this.send,
           start + playlistReadBudgetMs + spotifyRequestTimeoutMs);
       }
@@ -420,6 +428,9 @@ export class HostSongRequestApproval {
           connectionId: access.connectionId, attemptId,
         }, trackIds, { deadline, songs: selected }).catch((readError) => {
           if (readError instanceof SpotifyPlaylistError) return null;
+          if (addSent && readError instanceof SpotifyConnectionError && readError.code === "sign_in_required") {
+            throw new SessionEndedAfterAdd();
+          }
           throw readError;
         });
         const retryAfter = retryAfterSeconds({ expiresAt });
@@ -469,6 +480,9 @@ export class HostSongRequestApproval {
       });
     } catch (error) {
       if (!(error instanceof TracklistChangedAfterAdd)) await this.releaseAdd(ref, attemptId);
+      if (addSent && error instanceof SpotifyConnectionError && error.code === "sign_in_required") {
+        throw new SessionEndedAfterAdd();
+      }
       throw error;
     }
     if (refused) throw refused;

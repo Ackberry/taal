@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { isTrackQueryError } from "@/lib/forms/field-errors";
 import type { SpotifyTrack } from "@/lib/spotify/track";
 import {
   looksLikeTrackLink, maxTrackLinkLength, parseSpotifyTrackLink, trackLinkProblemMessages,
@@ -19,7 +20,9 @@ type SearchState =
   | { status: "loading"; query: string; source: LookupSource }
   // `linkTrackId` is the ID in a pasted link. Spotify can answer it with a copy under another ID.
   | { status: "results"; query: string; source: LookupSource; tracks: SpotifyTrack[]; linkTrackId?: string }
-  | { status: "failed"; query: string; message: string; canRetry: boolean };
+  // `invalid` marks errors about the text itself, which the search field links to. Service failures, rate
+  // limits, and songs Spotify doesn't have leave the field valid.
+  | { status: "failed"; query: string; message: string; canRetry: boolean; invalid: boolean };
 
 type LookupRequest = { source: LookupSource; path: string; linkTrackId?: string };
 
@@ -52,6 +55,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   const router = useRouter();
   const inputId = useId();
   const hintId = useId();
+  const errorId = useId();
   const latestRequest = useRef<{ controller: AbortController; query: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -61,6 +65,8 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   const pendingScroll = useRef<"status" | "error" | "results" | "selection" | null>(null);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState>({ status: "idle" });
+  // Counts lookups. The alert takes it as its key, so the same message is announced again on each press.
+  const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<SpotifyTrack | null>(null);
   // Kept across selections so a guest requesting several songs types their name once.
   const [requesterName, setRequesterName] = useState("");
@@ -85,9 +91,10 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
 
     // A new lookup replaces the previous choice, so a failed or unavailable link never leaves a stale selection.
     setSelected(null);
+    setAttempt((previous) => previous + 1);
     if (!trimmed) {
       pendingScroll.current = "error";
-      setSearch({ status: "failed", query: text, message: "Enter a song title, artist, or Spotify link.", canRetry: false });
+      setSearch({ status: "failed", query: text, message: "Enter a song title, artist, or Spotify link.", canRetry: false, invalid: true });
       return;
     }
 
@@ -96,7 +103,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
     if ("error" in request) {
       latestRequest.current = null;
       pendingScroll.current = "error";
-      setSearch({ status: "failed", query: trimmed, message: request.error, canRetry: false });
+      setSearch({ status: "failed", query: trimmed, message: request.error, canRetry: false, invalid: true });
       return;
     }
     const { source, linkTrackId } = request;
@@ -114,7 +121,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
           linkedTrack = body?.track ?? null;
           next = linkedTrack
             ? { status: "results", query: trimmed, source, tracks: [linkedTrack], linkTrackId }
-            : { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true };
+            : { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true, invalid: false };
         } else {
           next = { status: "results", query: trimmed, source, tracks: Array.isArray(body?.tracks) ? body.tracks : [] };
         }
@@ -132,11 +139,12 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
           query: trimmed,
           message: message ?? "Song search is unavailable right now. Try again.",
           canRetry: response.status === 429 || response.status >= 500,
+          invalid: isTrackQueryError(response.status, body?.code),
         };
       }
     } catch {
       if (controller.signal.aborted) return;
-      next = { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true };
+      next = { status: "failed", query: trimmed, message: "Song search is unavailable right now. Try again.", canRetry: true, invalid: false };
     }
     if (latestRequest.current?.controller !== controller) return;
     latestRequest.current = null;
@@ -155,6 +163,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
   }
 
   const loading = search.status === "loading";
+  const queryError = search.status === "failed" && search.invalid;
   const tracks = search.status === "results" ? search.tracks : [];
   let statusText = "";
   if (search.status === "loading") {
@@ -179,7 +188,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
         <p id={hintId} className="track-search-hint">Paste a track link from Spotify’s Share menu to pick that song.</p>
         <div className="track-search-controls">
           <input ref={inputRef} id={inputId} type="search" name="q" value={query} maxLength={maxTrackLinkLength}
-            aria-describedby={hintId} autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search"
+            aria-describedby={queryError ? `${hintId} ${errorId}` : hintId} aria-invalid={queryError || undefined} autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="search"
             onChange={(event) => setQuery(event.target.value)} />
           <button className="button" type="submit" aria-disabled={loading || undefined}>
             {loading ? "Searching…" : "Search"}
@@ -189,7 +198,7 @@ export default function TrackSearchSection({ eventId, closesAt }: { eventId: str
       <p ref={statusRef} className="track-search-status" role="status">{statusText}</p>
       {search.status === "failed" && (
         <div ref={errorRef} className="stack">
-          <p className="error" role="alert">{search.message}</p>
+          <p key={attempt} id={errorId} className="error" role="alert">{search.message}</p>
           {search.canRetry && (
             <button className="button button-secondary" type="button" onClick={() => {
               // The retry button unmounts while searching, so keep keyboard focus on the search field.

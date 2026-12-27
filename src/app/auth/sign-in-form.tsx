@@ -8,9 +8,10 @@ import {
   signInWithPopup,
   type ConfirmationResult,
 } from "firebase/auth";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { BrowserSessionError, startBrowserSession } from "@/lib/auth/browser-session";
 import { normalizeUsPhoneNumber } from "@/lib/auth/phone";
+import { isPhoneNumberError, isVerificationCodeError } from "@/lib/forms/field-errors";
 import { getFirebaseBrowserAuth } from "@/lib/firebase/browser";
 
 const firebaseMessages: Record<string, string> = {
@@ -38,6 +39,9 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   const [error, setError] = useState("");
   // A new key on each shown error mounts a new alert, so a repeated message is announced again.
   const [errorKey, setErrorKey] = useState(0);
+  // The field the error is about, if any. That field links the message and is marked invalid.
+  const [errorField, setErrorField] = useState<"phone" | "code" | null>(null);
+  const errorId = useId();
   const phoneInput = useRef<HTMLInputElement>(null);
   const codeInput = useRef<HTMLInputElement>(null);
   const captchaContainer = useRef<HTMLDivElement>(null);
@@ -55,8 +59,9 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     }
   }, [confirmation]);
 
-  function showError(message: string) {
+  function showError(message: string, field: "phone" | "code" | null = null) {
     setError(message);
+    setErrorField(message ? field : null);
     if (message) setErrorKey((key) => key + 1);
   }
 
@@ -80,7 +85,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     showError("");
     const normalized = normalizeUsPhoneNumber(phone);
     if (!normalized) {
-      showError("Enter a valid U.S. phone number.");
+      showError("Enter a valid U.S. phone number.", "phone");
       return;
     }
 
@@ -93,7 +98,8 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
       verifier = new RecaptchaVerifier(auth, captchaContainer.current, { size: "invisible" });
       setConfirmation(await signInWithPhoneNumber(auth, normalized, verifier));
     } catch (error) {
-      showError(getErrorMessage(error, "We couldn’t send a text. Check your number and try again."));
+      showError(getErrorMessage(error, "We couldn’t send a text. Check your number and try again."),
+        error instanceof FirebaseError && isPhoneNumberError(error.code) ? "phone" : null);
     } finally {
       verifier?.clear();
       setPending(null);
@@ -124,7 +130,8 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
         setConfirmation(null);
         setCode("");
       }
-      showError(getErrorMessage(error, "We couldn’t verify the code. Try again."));
+      showError(getErrorMessage(error, "We couldn’t verify the code. Try again."),
+        error instanceof FirebaseError && isVerificationCodeError(error.code) ? "code" : null);
       setPending(null);
     }
   }
@@ -150,6 +157,8 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 onChange={(event) => setCode(event.target.value)}
                 autoComplete="one-time-code"
                 inputMode="numeric"
+                aria-invalid={errorField === "code" || undefined}
+                aria-describedby={errorField === "code" ? errorId : undefined}
                 pattern="[0-9]{6}"
                 maxLength={6}
                 required
@@ -171,6 +180,8 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 value={phone}
                 onChange={(event) => setPhone(event.target.value)}
                 autoComplete="tel"
+                aria-invalid={errorField === "phone" || undefined}
+                aria-describedby={errorField === "phone" ? errorId : undefined}
                 maxLength={40}
                 required
               />
@@ -181,7 +192,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
           )}
         </>
       )}
-      {error && <p key={errorKey} className="error" role="alert">{error}</p>}
+      {error && <p key={errorKey} id={errorId} className="error" role="alert">{error}</p>}
       {!googleOnly && <div ref={captchaContainer} />}
     </div>
   );

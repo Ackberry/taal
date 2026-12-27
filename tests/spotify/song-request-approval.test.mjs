@@ -12,6 +12,7 @@ import {
   parseApprovalTrackIds,
   PlaylistCreationInProgress,
   PlaylistAddInProgress,
+  SessionEndedAfterAdd,
   SongRequestsNotPending,
 } from "../../src/lib/events/host-song-request-approval.ts";
 import { HostSongRequests } from "../../src/lib/events/host-song-requests.ts";
@@ -411,4 +412,53 @@ test("the approval route checks the session, origin, owner, and input", async (t
   await Promise.all(parts.map((data, index) => event.collection("tracklistParts").doc(String(index)).set({ data })));
   await expectError(await post(owner, { trackIds: [firstId, secondId] }), 409, "playlist_unavailable");
   assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined);
+});
+
+test("an ended session before approval starts fails with sign_in_required without adding tracks", async (t) => {
+  const { event, session } = await fixture(t);
+  await db.collection("authSessions").doc(session.sessionKey).delete();
+  const { state, approvals } = spotify();
+  await assert.rejects(approvals.approve(event.id, session, [firstId]),
+    (error) => error instanceof SpotifyConnectionError && error.code === "sign_in_required");
+  assert.equal(state.adds.length, 0);
+});
+
+test("an ended session after Spotify accepts an add reports SessionEndedAfterAdd and retrying adds no duplicate", async (t) => {
+  const { owner, event, session } = await fixture(t);
+  const { state, approvals } = spotify({
+    onAdd: async () => {
+      await db.collection("authSessions").doc(session.sessionKey).delete();
+    },
+  });
+
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), SessionEndedAfterAdd);
+  assert.equal(state.adds.length, 1);
+  assert.deepEqual(state.playlists[0].items.map(({ id }) => id), [firstId]);
+  assert.equal((await event.get()).get("spotifyPlaylistAdd"), undefined);
+
+  // Signing in again and approving the same song sees it on the playlist and adds no second copy.
+  const nextSession = { uid: owner.uid, sessionKey: `fresh-${randomUUID()}` };
+  await db.collection("authSessions").doc(nextSession.sessionKey).create({
+    uid: owner.uid, expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+  });
+  t.after(() => db.collection("authSessions").doc(nextSession.sessionKey).delete());
+  const result = await approvals.approve(event.id, nextSession, [firstId]);
+  assert.deepEqual(result, approved({ id: "created1", name: eventName }, false, [], [firstId]));
+  assert.equal(state.adds.length, 1);
+  assert.deepEqual(state.playlists[0].items.map(({ id }) => id), [firstId]);
+});
+
+test("an ended session while reconciling an uncertain add reports SessionEndedAfterAdd and keeps the hold", async (t) => {
+  const { event, session } = await fixture(t);
+  const { state, approvals } = spotify({
+    onAdd: async (_ids, { applyAdd }) => {
+      applyAdd();
+      await db.collection("authSessions").doc(session.sessionKey).delete();
+      return new globalThis.Response(null, { status: 500 });
+    },
+  });
+
+  await assert.rejects(approvals.approve(event.id, session, [firstId]), SessionEndedAfterAdd);
+  assert.equal(state.adds.length, 1);
+  assert.equal((await event.get()).get("spotifyPlaylistAdd")?.unconfirmed, true);
 });
