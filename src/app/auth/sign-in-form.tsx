@@ -146,7 +146,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   return (
     <div className="sign-in-options">
       <button className="button button-secondary" type="button" aria-disabled={busy} onClick={signInWithGoogle}>
-        {pending === "google" ? "Opening Google…" : "Continue with Google"}
+        Continue with Google
       </button>
 
       {!googleOnly && (
@@ -172,7 +172,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 required
               />
               <button className="button" type="submit" aria-disabled={busy}>
-                {pending === "verify" ? "Verifying…" : "Verify code"}
+                Verify code
               </button>
               <button className="text-button" type="button" aria-disabled={busy} onClick={resetCode}>
                 Use a different number or request a new code
@@ -195,7 +195,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 required
               />
               <button className="button" type="submit" aria-disabled={busy}>
-                {pending === "sms" ? "Sending…" : "Get a code by text"}
+                Get a code by text
               </button>
             </form>
           )}
