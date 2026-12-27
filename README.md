@@ -76,6 +76,18 @@ Coverage that CI skips or cannot reach:
 - The Spotify suites simulate Spotify in the test process. The app server's own Spotify requests use the placeholder credentials and fail, which the guest search checks expect as `503 spotify_unavailable`.
 - The email worker runs with stubbed provider requests. CI deploys no functions, so recorded event emails and invitations are never delivered.
 
+### Firebase startup benchmark
+
+These three post-merge runs on `main` each passed with 472 tests reported, including one existing skip.
+
+| Run | Firebase startup | App install and Firebase ready | App tests job |
+| --- | ---: | ---: | ---: |
+| [#219 · Original workflow](https://github.com/Ackberry/taal/actions/runs/52080009620) | ~24s | 31s | 8m 38s |
+| [#220 · Timing added](https://github.com/Ackberry/taal/actions/runs/52081293850) | 29s | 40s | 9m 09s |
+| [#222 · Cached CLI and parallel setup](https://github.com/Ackberry/taal/actions/runs/52082895228) | 22s | 23s | 7m 35s |
+
+Combined setup time comes from the step logs and includes the CLI cache lookup when present. The original workflow's Firebase startup time was estimated from step timestamps. The optimized run started with a cold CLI cache and populated it on `main`. Warm-cache performance is unmeasured. Suite runtimes varied across runs, so combined setup time is the more direct measure of the change.
+
 ### Live-only checks
 
 These need real services or the pilot deployment and are verified by hand, never in CI:
