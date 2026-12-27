@@ -4,11 +4,11 @@ import { useState } from "react";
 
 export default function AcceptHostInvitation({ invite }: { invite: string }) {
   const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
 
   async function accept() {
     setPending(true);
-    setMessage("");
+    setError("");
     try {
       const response = await fetch("/api/host/invitations/accept", {
         method: "POST",
@@ -20,10 +20,9 @@ export default function AcceptHostInvitation({ invite }: { invite: string }) {
         return;
       }
 
-      const error = await response.json();
-      setMessage(error.message);
+      setError((await response.json()).message);
     } catch {
-      setMessage("Couldn’t accept the host invitation. Try again.");
+      setError("Couldn’t accept the host invitation. Try again.");
     }
     setPending(false);
   }
@@ -34,7 +33,7 @@ export default function AcceptHostInvitation({ invite }: { invite: string }) {
       <button type="button" className="button" onClick={accept} disabled={pending}>
         {pending ? "Accepting invitation…" : "Accept host invitation"}
       </button>
-      <p role="status">{message}</p>
+      {error && <p className="error" role="alert">{error}</p>}
     </div>
   );
 }
