@@ -19,7 +19,7 @@ export function parseReturnPath(value: unknown): string {
   }
   try {
     const url = new URL(value, fallbackOrigin);
-    if (url.origin !== fallbackOrigin) return "/";
+    if (url.origin !== fallbackOrigin || url.pathname.startsWith("//")) return "/";
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
     return "/";

@@ -16,6 +16,8 @@ test("parseReturnPath allows only same-origin relative paths", () => {
     "https://evil.example/host/events",
     "http://localhost/host/events",
     "//evil.example/host/events",
+    "/host/..//evil.example",
+    "/%2e%2e//evil.example",
     "/\\evil.example",
     "/host/events\\other",
     "javascript:alert(1)",
