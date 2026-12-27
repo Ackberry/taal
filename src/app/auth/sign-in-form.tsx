@@ -11,6 +11,7 @@ import {
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { BrowserSessionError, startBrowserSession } from "@/lib/auth/browser-session";
 import { normalizeUsPhoneNumber } from "@/lib/auth/phone";
+import { parseReturnPath } from "@/lib/auth/return-path";
 import { isPhoneNumberError, isVerificationCodeError } from "@/lib/forms/field-errors";
 import { getFirebaseBrowserAuth } from "@/lib/firebase/browser";
 
@@ -72,7 +73,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     try {
       const credential = await signInWithPopup(getFirebaseBrowserAuth(), new GoogleAuthProvider());
       await startBrowserSession(credential);
-      window.location.replace(returnPath);
+      window.location.replace(parseReturnPath(returnPath));
     } catch (error) {
       showError(getErrorMessage(error, "We couldn’t sign you in with Google. Try again."));
       setPending(null);
@@ -123,7 +124,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
     try {
       const credential = await confirmation.confirm(code);
       await startBrowserSession(credential);
-      window.location.replace(returnPath);
+      window.location.replace(parseReturnPath(returnPath));
     } catch (error) {
       if (error instanceof BrowserSessionError) {
         returnFocusToPhone.current = true;

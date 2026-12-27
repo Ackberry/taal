@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { signInHref } from "@/lib/auth/return-path";
 import { getCurrentSession } from "@/lib/auth/session";
 import { isHostInvitationIssuanceEnabled } from "@/lib/events/host-invitation-rollout";
 import { HostInvitations } from "@/lib/events/host-invitations";
@@ -13,7 +14,7 @@ export const metadata: Metadata = { title: "Host invitations" };
 
 export default async function HostInvitationsPage() {
   const session = await getCurrentSession();
-  if (!session) redirect("/");
+  if (!session) redirect(signInHref("/host/invitations"));
   const invitations = await new HostInvitations().list(session.uid);
   if (!invitations) notFound();
 

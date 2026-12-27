@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { signInHref } from "@/lib/auth/return-path";
 import { getCurrentSession } from "@/lib/auth/session";
 import { HostSongRequests } from "@/lib/events/host-song-requests";
 import SongRequestAvailabilityControl from "./song-request-availability-control";
@@ -10,10 +11,9 @@ export const runtime = "nodejs";
 export const metadata: Metadata = { title: "Song request settings" };
 
 export default async function HostSongRequestsPage({ params }: PageProps<"/host/events/[eventId]/song-requests">) {
-  const session = await getCurrentSession();
-  if (!session) redirect("/");
-
   const { eventId } = await params;
+  const session = await getCurrentSession();
+  if (!session) redirect(signInHref(`/host/events/${encodeURIComponent(eventId)}/song-requests`));
   const list = await new HostSongRequests().list(eventId, session.uid);
   if (!list) notFound();
 
