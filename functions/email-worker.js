@@ -1,4 +1,5 @@
 import console from "node:console";
+import { setTimeout as wait } from "node:timers/promises";
 import { URL } from "node:url";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { isCurrentRecipient } from "./event-recipient.js";
@@ -27,6 +28,12 @@ function windowFor(date, timeZone) {
 
 function nextWindow(window) {
   return new Date(Date.parse(`${window}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+}
+
+function nextMonthWindow(window) {
+  const date = new Date(`${window.slice(0, 7)}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() + 1);
+  return date.toISOString().slice(0, 10);
 }
 
 function report(entry) {
@@ -89,15 +96,28 @@ async function expandBatch(db, auth, timeZone) {
   return true;
 }
 
-async function synchronizeQuota(db, quota, window, timeZone, limit) {
+function quotaExhaustion(control, limits) {
+  if (limits.monthly && (control.monthlyExhausted || control.monthUsed >= limits.monthly)) return "monthly_quota";
+  if (control.dailyExhausted || control.used >= limits.daily) return "daily_quota";
+  return null;
+}
+
+async function synchronizeQuota(db, quota, window, timeZone, limits) {
   const control = await db.runTransaction(async (transaction) => {
     const current = (await transaction.get(quota)).data();
     if (current && current.window >= window) return { ...current, opened: false };
-    transaction.set(quota, { window, used: 0 });
-    return { window, used: 0, opened: true, reset: !!current };
+    const next = { window, used: 0 };
+    if (limits.monthly) {
+      const sameMonth = current?.window.slice(0, 7) === window.slice(0, 7);
+      next.monthUsed = sameMonth ? current.monthUsed ?? 0 : 0;
+      next.monthlyExhausted = sameMonth && current.monthlyExhausted === true;
+      if (current?.pauseUntil) next.pauseUntil = current.pauseUntil;
+    }
+    transaction.set(quota, next);
+    return { ...next, opened: true, reset: !!current };
   });
 
-  if (control.reset) report({ operation: "email_quota_reset", window, nextWindow: nextWindow(window), timeZone, limit });
+  if (control.reset) report({ operation: "email_quota_reset", window, nextWindow: nextWindow(window), timeZone, limit: limits.daily });
   return control;
 }
 
@@ -137,7 +157,7 @@ function skip(transaction, ref, reason) {
   return { status: "skipped", reason };
 }
 
-async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
+async function claimDelivery(db, ref, quotaRef, { eventWindow, quotaWindow, timeZone, limits, now }) {
   return db.runTransaction(async (transaction) => {
     const [deliveryDoc, quotaDoc] = await transaction.getAll(ref, quotaRef);
     const delivery = deliveryDoc.data();
@@ -145,21 +165,22 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
     if (delivery?.state !== "queued") return { status: "changed" };
     const hostInvite = delivery.kind === "host-invite";
     const ready = hostInvite
-      ? typeof delivery.readyWindow === "string" && delivery.readyWindow <= window
-      : delivery.readyWindow === window;
+      ? typeof delivery.readyWindow === "string" && delivery.readyWindow <= eventWindow
+      : delivery.readyWindow === eventWindow;
     if (!ready) return { status: "changed" };
-    if (quota?.window !== window || quota.pauseUntil?.toMillis() > now.getTime()) return { status: "paused" };
+    if (quota?.window !== quotaWindow || quota.pauseUntil?.toMillis() > now.getTime()) return { status: "paused" };
 
     if (!hostInvite) {
       // Older builds could move readyWindow forward. Restore the originating window
       // so legacy deferred event records cannot be sent under a fresh quota.
       const originalWindow = windowFor(delivery.createdAt.toDate(), timeZone);
-      if (originalWindow !== window) {
+      if (originalWindow !== eventWindow) {
         transaction.update(ref, { readyWindow: originalWindow });
         return { status: "held" };
       }
     }
-    if (quota.used >= limit) return { status: "exhausted" };
+    const exhausted = quotaExhaustion(quota, limits);
+    if (exhausted) return { status: "exhausted", reason: exhausted };
 
     let target;
     if (hostInvite) {
@@ -180,9 +201,10 @@ async function claimDelivery(db, ref, quotaRef, window, timeZone, limit, now) {
       target = { eventName: event.name };
     }
 
-    transaction.update(quotaRef, { used: quota.used + 1 });
+    const reserved = { used: quota.used + 1, ...(limits.monthly && { monthUsed: quota.monthUsed + 1 }) };
+    transaction.update(quotaRef, reserved);
     transaction.update(ref, { state: "submitting", claimedAt: Timestamp.fromDate(now) });
-    return { status: "claimed", delivery, target, used: quota.used + 1 };
+    return { status: "claimed", delivery, target, exhausted: quotaExhaustion(reserved, limits) };
   });
 }
 
@@ -218,33 +240,38 @@ function prepareMessage(appOrigin, claim, email) {
   };
 }
 
-async function finishDelivery(db, ref, quotaRef, window, limit, result, now) {
+const requeueOutcomes = new Set(["quota", "daily_quota", "monthly_quota", "retry", "unauthorized", "boundary"]);
+
+async function finishDelivery(db, ref, quotaRef, window, limits, result, now) {
   await db.runTransaction(async (transaction) => {
     const [deliveryDoc, quotaDoc] = await transaction.getAll(ref, quotaRef);
-    const delivery = deliveryDoc.data();
-    if (delivery?.state !== "submitting") return false;
+    if (deliveryDoc.get("state") !== "submitting") return;
     const quota = quotaDoc.data();
-    const sameWindow = quota?.window === window;
+    const sameDay = quota?.window === window;
+    const sameMonth = limits.monthly && quota?.window.slice(0, 7) === window.slice(0, 7);
+    const requeue = requeueOutcomes.has(result);
+    const skipped = result === "no_email" || result === "rejected";
+    const changes = {};
 
-    if (result === "quota") {
-      if (sameWindow) transaction.update(quotaRef, { used: limit });
-      transaction.update(ref, { state: "queued", reason: "quota" });
-    } else if (result === "retry" || result === "boundary") {
-      if (sameWindow) {
-        transaction.update(quotaRef, {
-          used: Math.max(0, quota.used - 1),
-          ...(result === "retry" && { pauseUntil: Timestamp.fromMillis(now.getTime() + 60_000) }),
-        });
-      }
-      transaction.update(ref, { state: "queued", reason: result });
-    } else {
-      if (sameWindow && (result === "no_email" || result === "rejected")) {
-        transaction.update(quotaRef, { used: Math.max(0, quota.used - 1) });
-      }
-      const state = result === "no_email" || result === "rejected" ? "skipped" : result;
-      transaction.update(ref, { state, reason: result, finishedAt: FieldValue.serverTimestamp(), token: FieldValue.delete() });
+    if (requeue || skipped) {
+      if (sameDay) changes.used = result === "quota" ? limits.daily : Math.max(0, quota.used - 1);
+      if (sameMonth) changes.monthUsed = Math.max(0, quota.monthUsed - 1);
     }
-    return true;
+    if (sameDay && result === "daily_quota") changes.dailyExhausted = true;
+    if (sameMonth && result === "monthly_quota") changes.monthlyExhausted = true;
+    if ((sameDay || limits.monthly) && (result === "retry" || result === "unauthorized")) {
+      changes.pauseUntil = Timestamp.fromMillis(Math.max(quota.pauseUntil?.toMillis() ?? 0, now.getTime() + 60_000));
+    }
+    if (Object.keys(changes).length) transaction.update(quotaRef, changes);
+
+    if (requeue) {
+      transaction.update(ref, { state: "queued", reason: result, claimedAt: FieldValue.delete() });
+    } else {
+      transaction.update(ref, {
+        state: skipped ? "skipped" : result, reason: result,
+        finishedAt: FieldValue.serverTimestamp(), token: FieldValue.delete(),
+      });
+    }
   });
 }
 
@@ -263,8 +290,17 @@ async function resolveInterruptedClaims(db, now) {
 }
 
 export async function runEmailQueue({
-  db, auth, appOrigin, sendEmail, timeZone, limit = 300, clock = () => new Date(),
+  db, auth, appOrigin, sendEmail, timeZone, limit = 300, resendLimits, clock = () => new Date(), sleep = wait,
 }) {
+  if (resendLimits && ![resendLimits.daily, resendLimits.monthly, resendLimits.requestsPerSecond]
+    .every((value) => Number.isSafeInteger(value) && value > 0)) {
+    throw new Error("Resend requires positive daily, monthly, and per-second email limits.");
+  }
+  const limits = resendLimits ?? { daily: limit };
+  // Keep the original event window for eligibility. Resend's send budget resets in UTC.
+  const quotaTimeZone = resendLimits ? "UTC" : timeZone;
+  const quota = db.collection("emailDeliveryControl").doc(resendLimits ? "resend" : "brevo");
+
   const started = clock();
   await resolveInterruptedClaims(db, started);
   let reportBacklog = false;
@@ -274,28 +310,27 @@ export async function runEmailQueue({
   }
   const pendingBatches = await db.collection("eventEmailBatches").where("state", "==", "pending").limit(1).get();
 
-  const quota = db.collection("emailDeliveryControl").doc("brevo");
   let syncedWindow;
-  let exhausted = false;
+  let eventWindow;
+  let exhausted;
   const counts = {};
   for (let index = 0; index < 24; index++) {
     const now = clock();
     if (now.getTime() - started.getTime() > 65_000) break;
-    const window = windowFor(now, timeZone);
-    if (window !== syncedWindow) {
-      const control = await synchronizeQuota(db, quota, window, timeZone, limit);
-      syncedWindow = window;
+    eventWindow = windowFor(now, timeZone);
+    const quotaWindow = windowFor(now, quotaTimeZone);
+    if (quotaWindow !== syncedWindow) {
+      const control = await synchronizeQuota(db, quota, quotaWindow, quotaTimeZone, limits);
+      syncedWindow = quotaWindow;
       reportBacklog ||= control.opened;
-      if (control.window !== window || control.pauseUntil?.toMillis() > now.getTime()) break;
-      if (control.used >= limit) {
-        exhausted = true;
-        break;
-      }
+      if (control.window !== quotaWindow || control.pauseUntil?.toMillis() > now.getTime()) break;
+      exhausted = quotaExhaustion(control, limits);
+      if (exhausted) break;
     }
 
-    const ref = await findDelivery(db, window, pendingBatches.empty);
+    const ref = await findDelivery(db, eventWindow, pendingBatches.empty);
     if (!ref) break;
-    const claim = await claimDelivery(db, ref, quota, window, timeZone, limit, now);
+    const claim = await claimDelivery(db, ref, quota, { eventWindow, quotaWindow, timeZone, limits, now });
     if (claim.status === "paused") break;
     if (claim.status === "changed") continue;
     if (claim.status === "held") {
@@ -303,29 +338,48 @@ export async function runEmailQueue({
       continue;
     }
     if (claim.status === "exhausted") {
-      exhausted = true;
+      exhausted = claim.reason;
       reportBacklog = true;
       break;
     }
     let outcome = claim.reason;
     if (claim.status === "claimed") {
+      let submitted = false;
       const email = claim.target.email ?? await currentContact(db, auth, claim.delivery.recipient.uid);
-      if (windowFor(new Date(clock().getTime() + 15_000), timeZone) !== window) outcome = "boundary";
-      else if (email === "retry") outcome = "retry";
-      else outcome = email ? await sendEmail(prepareMessage(appOrigin, claim, email)) : "no_email";
-      await finishDelivery(db, ref, quota, window, limit, outcome, clock());
+      const boundaryCheck = new Date(clock().getTime() + 15_000);
+      if (windowFor(boundaryCheck, timeZone) !== eventWindow ||
+          windowFor(boundaryCheck, quotaTimeZone) !== quotaWindow) {
+        outcome = "boundary";
+      } else if (email === "retry") {
+        outcome = "retry";
+      } else if (!email) {
+        outcome = "no_email";
+      } else {
+        outcome = await sendEmail({ ...prepareMessage(appOrigin, claim, email), deliveryId: ref.id });
+        submitted = true;
+      }
+      await finishDelivery(db, ref, quota, quotaWindow, limits, outcome, clock());
+      // The task queue dispatches one worker at a time. Space sends within a task and across task boundaries.
+      if (submitted && resendLimits) await sleep(Math.ceil(1000 / resendLimits.requestsPerSecond));
     }
     counts[outcome] = (counts[outcome] ?? 0) + 1;
 
-    if (outcome === "quota" || ((outcome === "sent" || outcome === "unknown") && claim.used === limit)) {
-      exhausted = true;
+    if (outcome === "quota" || outcome === "daily_quota") exhausted = "daily_quota";
+    else if (outcome === "monthly_quota") exhausted = outcome;
+    else if (outcome === "sent" || outcome === "unknown") exhausted = claim.exhausted;
+    if (exhausted) {
       reportBacklog = true;
-      report({ operation: "email_quota_exhausted", window, nextWindow: nextWindow(window), timeZone, limit });
+      const monthly = exhausted === "monthly_quota";
+      report({
+        operation: "email_quota_exhausted", window: quotaWindow, timeZone: quotaTimeZone,
+        nextWindow: monthly ? nextMonthWindow(quotaWindow) : nextWindow(quotaWindow),
+        limit: monthly ? limits.monthly : limits.daily, ...(resendLimits && { reason: exhausted }),
+      });
       break;
     }
-    if (outcome === "retry" || outcome === "boundary") break;
+    if (requeueOutcomes.has(outcome)) break;
   }
 
   if (Object.keys(counts).length) report({ operation: "email_queue", window: syncedWindow, outcomes: counts });
-  if (reportBacklog && syncedWindow) await reportHeldDeliveries(db, syncedWindow, exhausted);
+  if (reportBacklog && eventWindow) await reportHeldDeliveries(db, eventWindow, exhausted);
 }
