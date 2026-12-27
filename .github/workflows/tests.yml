@@ -112,17 +112,36 @@ jobs:
         with:
           path: ~/.cache/firebase/emulators
           key: firebase-emulators-${{ runner.os }}-${{ env.FIREBASE_TOOLS_VERSION }}
-      - run: npm ci
+      - name: Cache Firebase CLI
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/firebase-cli
+          key: firebase-cli-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ env.FIREBASE_TOOLS_VERSION }}
 
-      - name: Start Firebase emulators
+      - name: Install app dependencies and start Firebase emulators
         run: |
-          firebase_started_at=$SECONDS
-          npx -y "firebase-tools@$FIREBASE_TOOLS_VERSION" emulators:start --only auth,firestore,storage \
-            --project demo-taal > "$RUNNER_TEMP/emulators.log" 2>&1 &
-          for port in 9099 8080 9199; do
-            timeout 180 bash -c "until curl -s -o /dev/null http://127.0.0.1:$port; do sleep 2; done"
-          done
-          printf 'Firebase emulator startup (launch to ready): %s seconds\n' "$((SECONDS - firebase_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
+          setup_started_at=$SECONDS
+          (
+            firebase_cli_dir="$RUNNER_TEMP/firebase-cli"
+            firebase_cli="$firebase_cli_dir/node_modules/.bin/firebase"
+            if [[ ! -x "$firebase_cli" ]]; then
+              mkdir -p "$firebase_cli_dir"
+              npm install --prefix "$firebase_cli_dir" --no-package-lock --no-audit --no-fund \
+                "firebase-tools@$FIREBASE_TOOLS_VERSION"
+            fi
+            "$firebase_cli" emulators:start --only auth,firestore,storage \
+              --project demo-taal > "$RUNNER_TEMP/emulators.log" 2>&1 &
+            for port in 9099 8080 9199; do
+              timeout 180 bash -c "until curl -s -o /dev/null http://127.0.0.1:$port; do sleep 2; done"
+            done
+            printf 'Firebase emulator startup (CLI preparation and launch to ready): %s seconds\n' \
+              "$((SECONDS - setup_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
+          ) &
+          firebase_setup_pid=$!
+          npm ci
+          wait "$firebase_setup_pid"
+          printf 'App dependencies and Firebase ready (after cache restore): %s seconds\n' \
+            "$((SECONDS - setup_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Create the synthetic project owner
         run: echo "TAAL_PROJECT_OWNER_UID=$(node scripts/ci-owner-session.mjs uid)" >> "$GITHUB_ENV"
       - name: Start Next.js

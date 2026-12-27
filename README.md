@@ -68,7 +68,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 
 The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
 
-The runner installs Java 21 for the emulators and runs `firebase-tools` 14.27.0 through `npx`. The app job uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite runs after the services start, even when an earlier suite fails. If any step fails, the job prints the end of the emulator and Next.js logs.
+The runners use Java 21 and `firebase-tools` 14.27.0. App tests caches the installed Firebase CLI and starts the emulators while installing app dependencies. Its job summary reports startup and setup times. The app job uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite runs after the services start, even when an earlier suite fails. If any step fails, the job prints the end of the emulator and Next.js logs.
 
 Coverage that CI skips or cannot reach:
 
