@@ -744,6 +744,23 @@ On December 27, 2026, the notification queue was deployed from `53fcdb8` and ver
 - A subsequent `deliverEventEmails` (`204`) dispatch after completion produced no additional `email_queue` send.
 - Synthetic event, participant, batch, delivery, contact, and Auth records were removed, and the scheduler (`ENABLED`) and queue logging settings were restored.
 
+### Verify live Resend email delivery
+
+After deploying and verifying the [notification queue](#deploy-and-verify-the-notification-queue), run this controlled check against the live pilot (`taal-ackberry` and `taal.wtf`) for [#97](https://github.com/Ackberry/taal/issues/97). Use an unlisted synthetic event, a disposable host account, a disposable confirmed guest account whose Auth email is an inbox you control, and a disposable signed-in account without a confirmed RSVP (for the negative link-access check). Allow quota for one message in the current Resend UTC day and month.
+
+1. **Check sender, limits, and quota state.** Inspect the non-secret runtime parameters on `deliverEventEmails` (`TAAL_APP_ORIGIN`, `TAAL_EMAIL_EVENT_TIME_ZONE`, `RESEND_SENDER_EMAIL`, `RESEND_DAILY_EMAIL_LIMIT`, `RESEND_MONTHLY_EMAIL_LIMIT`, `RESEND_REQUESTS_PER_SECOND`) and confirm `RESEND_API_KEY` is bound as a secret (sending access restricted to the verified domain). Compare the caps against the pilot Resend team's Usage page and rate limit, allowing for any shared traffic. Note the baseline `window`, `used`, and `monthUsed` in `emailDeliveryControl/resend` (if present); the worker resets counters in UTC when it runs, while `TAAL_EMAIL_EVENT_TIME_ZONE` remains unchanged for event eligibility windows. Do not print or record secret values.
+2. **Send one controlled event update.** Save an initial synthetic `location` value on the unlisted event before seeding the confirmed guest, so the fixture creates no extra edit email. Seed one active, confirmed participant record using the guest UID's SHA-256 hex digest as the document ID, with `uid` and a Firestore timestamp `joinedAt` (avoiding an RSVP confirmation email). Send one same-origin host `PATCH /api/host/events/{eventId}/details` changing `location` to a second distinct sentinel value. Wait for the `event-update` batch to become `expanded` and its single `emailDeliveries` record to become `sent`.
+3. **Inspect the delivered email.** In the controlled inbox (and Resend's email log if needed), confirm exactly one message arrived:
+   - The `From` address matches `Taal <${RESEND_SENDER_EMAIL}>` on the verified domain.
+   - The subject is `Taal · Event details changed`.
+   - The body includes the event listing name, the changed label (`Updated: Venue or address.`), and the ordinary event URL (`{TAAL_APP_ORIGIN}/events/{eventId}`).
+   - Neither the old nor new synthetic `location` values, invite tokens, nor sign-in links appear in the subject, body, or URL.
+4. **Verify link access after sign-in.** Open the exact URL copied from the email in three states:
+   - Signed out: prompts for sign-in and exposes no private event details.
+   - Signed in as the disposable account without a confirmed RSVP: exposes no private event details for the unlisted event.
+   - Signed in as the confirmed guest account: loads the event page and shows the updated venue or address.
+5. **Confirm quota accounting and cleanup.** Re-read `emailDeliveryControl/resend` and verify `window` is the current UTC `YYYY-MM-DD` date, `used` and `monthUsed` reflect the send (incremented by `1` within the same UTC day/month, or `1` after a rollover), and no unexpected `dailyExhausted`, `monthlyExhausted`, or `pauseUntil` flag is set. Remove the synthetic event, participant, batch, delivery, any contact document, and disposable Auth accounts. Keep `emailDeliveryControl/resend` intact so its counters reflect the real send. Record the date, revision, and sanitized outcomes for [#97](https://github.com/Ackberry/taal/issues/97), keeping email addresses, account identifiers, invite links, raw logs, and credentials out of the repository. Keep quota overflow deferred under [#9](https://github.com/Ackberry/taal/issues/9).
+
 ## Waitlist approval texts
 
 Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation, a host’s guest removal, or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
