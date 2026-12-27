@@ -69,7 +69,8 @@ export default function EventGuestRoster({ eventId, guests }: { eventId: string;
 
   function closeEditor(participantId: string, saved: boolean) {
     setEditing(null);
-    setStatus(saved ? "Permissions saved." : "");
+    if (saved) setStatus("Permissions saved.");
+    else if (removing === null) setStatus("");
     editToggles.current.get(participantId)?.focus();
     if (saved) startRefresh(() => router.refresh());
   }
