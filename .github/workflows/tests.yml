@@ -83,9 +83,13 @@ jobs:
           "npm test --prefix functions"
 
   app:
-    name: App tests
+    name: App tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
       FIRESTORE_EMULATOR_HOST: 127.0.0.1:8080
@@ -138,14 +142,14 @@ jobs:
             for port in 9099 8080 9199; do
               timeout 180 bash -c "until curl -s -o /dev/null http://127.0.0.1:$port; do sleep 2; done"
             done
-            printf 'Firebase emulator startup (CLI preparation and launch to ready): %s seconds\n' \
-              "$((SECONDS - setup_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
+            printf 'Shard %s Firebase emulator startup (CLI preparation and launch to ready): %s seconds\n' \
+              "${{ matrix.shard }}" "$((SECONDS - setup_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
           ) &
           firebase_setup_pid=$!
           npm ci
           wait "$firebase_setup_pid"
-          printf 'App dependencies and Firebase ready (after cache restore): %s seconds\n' \
-            "$((SECONDS - setup_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Shard %s app dependencies and Firebase ready (after cache restore): %s seconds\n' \
+            "${{ matrix.shard }}" "$((SECONDS - setup_started_at))" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Create the synthetic project owner
         run: echo "TAAL_PROJECT_OWNER_UID=$(node scripts/ci-owner-session.mjs uid)" >> "$GITHUB_ENV"
       - name: Start Next.js
@@ -158,106 +162,113 @@ jobs:
           node scripts/ci-owner-session.mjs session "$RUNNER_TEMP/owner-session.json"
           echo "TAAL_TEST_PROJECT_OWNER_SESSION_FILE=$RUNNER_TEMP/owner-session.json" >> "$GITHUB_ENV"
 
-      # Each suite runs once the services are up, even if an earlier suite failed.
-      - name: Sessions
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:auth
-      - name: Contact email
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:contact-email
-      - name: Spotify
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:spotify
-      - name: Host guests
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:host-guests
-      - name: Host events
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:host-events
-      - name: Host profile
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:host-profile
-      - name: Profile announcements
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:profile-announcements
-      - name: Event announcements
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-announcements
-      - name: Announcement emails
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:announcement-emails
-      - name: Event details
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-details
-      - name: Event schedule
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-schedule
-      - name: Event capacity
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-capacity
-      - name: Event blocks
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-blocks
-      - name: Event listings
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-listings
-      - name: Event image storage
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-image-storage
-      - name: Host event media
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:host-event-media
-      - name: Guest event editing
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:guest-event-editing
-      - name: Invites
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:invites
-      - name: Invite redemption
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:redemption
-      - name: Event access scenarios
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:event-access-scenarios
+      # Each suite runs once its shard's services are up, even if an earlier suite failed.
+      # Shards are balanced by suite runtime (~144s each on PR #226), with isolated emulators per runner.
+
+      # Shard 1
       - name: Attendance scenarios
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
         run: npm run test:attendance-scenarios
-      - name: Page titles
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:page-titles
+      - name: Spotify
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:spotify
       - name: RSVP
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
         run: npm run test:rsvp
-      - name: RSVP confirmation emails
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:rsvp-confirmation-email
-      - name: Waitlist texts
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:waitlist-texts
-      - name: Song requests
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:song-requests
-      - name: Song request event details
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:song-request-details
-      - name: Event update emails
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: node --test tests/events/event-update-queue.test.mjs
-      - name: Host invitations and activation
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs
-      - name: Guest permissions
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:guest-permissions
-      - name: Song request closure
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
-        run: npm run test:song-request-closure
+      - name: Host events
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:host-events
       - name: Track request counts
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
         run: npm run test:track-request-counts
+      - name: Event capacity
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:event-capacity
+      - name: Event details
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:event-details
+      - name: Invites
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:invites
+      - name: Song request event details
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:song-request-details
+      - name: Event listings
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 1 }}
+        run: npm run test:event-listings
+
+      # Shard 2
+      - name: Guest event editing
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:guest-event-editing
+      - name: Song requests
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:song-requests
+      - name: Host event media
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:host-event-media
+      - name: Page titles
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:page-titles
+      - name: Song request closure
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:song-request-closure
+      - name: Event schedule
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:event-schedule
+      - name: Announcement emails
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:announcement-emails
+      - name: Invite redemption
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:redemption
+      - name: Host profile
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:host-profile
+      - name: Host invitations and activation
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: node --test tests/events/host-invitations.test.mjs tests/events/host-activation.test.mjs
+      - name: Event image storage
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 2 }}
+        run: npm run test:event-image-storage
+
+      # Shard 3
+      - name: Guest permissions
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:guest-permissions
+      - name: Event announcements
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:event-announcements
+      - name: Host guests
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:host-guests
+      - name: Event blocks
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:event-blocks
+      - name: Event access scenarios
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:event-access-scenarios
+      - name: RSVP confirmation emails
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:rsvp-confirmation-email
       - name: Tracklist sharing
-        if: ${{ !cancelled() && steps.services.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
         run: npm run test:tracklist-sharing
+      - name: Waitlist texts
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:waitlist-texts
+      - name: Profile announcements
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:profile-announcements
+      - name: Contact email
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:contact-email
+      - name: Sessions
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: npm run test:auth
+      - name: Event update emails
+        if: ${{ !cancelled() && steps.services.outcome == 'success' && matrix.shard == 3 }}
+        run: node --test tests/events/event-update-queue.test.mjs
 
       - name: Show service logs
         if: failure()
