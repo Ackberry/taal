@@ -4,7 +4,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { getFirestore, type DocumentReference, type Transaction } from "firebase-admin/firestore";
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import type { SpotifyPlaylistTrack } from "../spotify/playlists.ts";
-import { isEventId, type EventRecord } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot, type EventRecord } from "./event-record.ts";
 
 // Keep playlist data out of the event document and leave room under Firestore's
 // 1 MiB document limit for each part's metadata.
@@ -60,7 +60,7 @@ export async function readEventTracklist(
   if (!isEventId(eventId)) return null;
   const ref = db.collection("events").doc(eventId);
   return db.runTransaction(async (transaction) => {
-    const event = (await transaction.get(ref)).data() as EventRecord | undefined;
+    const event = openEventFromSnapshot(await transaction.get(ref));
     return readTracklistParts(transaction, ref, event?.spotifyTracklist);
   }, { readOnly: true });
 }

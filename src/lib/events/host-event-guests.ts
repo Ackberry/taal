@@ -7,7 +7,7 @@ import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transacti
 import { checkAttempt, type AttemptWindow } from "./attempt-window";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { EndingAttendance, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot } from "./event-record";
 import type { GuestSignIn } from "./host-guest-input";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
@@ -51,7 +51,7 @@ export class HostEventGuests {
     const attemptRef = this.db.collection("guestLookupAttempts").doc(eventAccountKey(ownerUid));
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, attemptSnapshot] = await transaction.getAll(eventRef, attemptRef);
-      if ((eventSnapshot.data() as EventRecord | undefined)?.ownerUid !== ownerUid) return "event_unavailable";
+      if (openEventFromSnapshot(eventSnapshot)?.ownerUid !== ownerUid) return "event_unavailable";
 
       const attempt = checkAttempt(attemptSnapshot.data() as AttemptWindow | undefined, Date.now(),
         { limit: guestLookupLimit, windowMs: guestLookupWindowMs });
@@ -74,7 +74,7 @@ export class HostEventGuests {
     const guestRef = participants.doc(eventAccountKey(user.uid));
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       if (event?.ownerUid !== ownerUid) return "event_unavailable";
       if (guest?.blockedAt) return "guest_unavailable";
@@ -124,7 +124,7 @@ export class HostEventGuests {
 
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       if (event?.ownerUid !== ownerUid) return "event_unavailable";
       if (!guest || guest.uid === ownerUid) return "guest_unavailable";

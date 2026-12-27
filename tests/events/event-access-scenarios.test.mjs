@@ -4,7 +4,7 @@
 //
 // State changes go through the real APIs as the host. Firestore is written directly only where the
 // API cannot act, and each place says so: approving the host account (trusted provisioning) and moving
-// an invite's expiration into the past (the API refuses past expirations, and waiting is impractical).
+// an invite's expiration into the past (the API refuses past expirations), and seeding a closed event.
 import assert from "node:assert/strict";
 import { Blob } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
@@ -115,8 +115,8 @@ test("setup: an approved host creates a TBA event with a photo, a reference imag
   // Direct write: host approval is provisioned by trusted administration and has no API.
   await db.collection("hostAccounts").doc(s.host.uid).create({ profileId: s.profileId, displayName: "Scenario Host" });
 
-  const created = await json(await send("POST", "/api/host/events", s.host,
-    { requestId: randomUUID(), name: eventName, startAt: null, capacity: null }), 201);
+  s.creation = { requestId: randomUUID(), name: eventName, startAt: null, capacity: null };
+  const created = await json(await send("POST", "/api/host/events", s.host, s.creation), 201);
   s.eventId = created.eventId;
   assert.equal(created.startAt, null);
   await json(await send("PATCH", `/api/host/events/${s.eventId}/details`, s.host, { location: privateVenue }), 200);
@@ -359,4 +359,53 @@ test("the blocked account still can't redeem a newly created live link", async (
   assert.ok(record.blockedAt);
   const view = await reach(s.blocked);
   assert.deepEqual([view.pageStatus, view.apiStatus, view.profileStatus], [404, 404, 200]);
+});
+
+test("a closed event is unavailable through listings, private links, and live invites", async () => {
+  const eventRef = db.collection("events").doc(s.eventId);
+  await json(await send("PATCH", `/api/host/events/${s.eventId}/listing`, s.host, { listed: true }), 200);
+  // Seed closure directly while leaving the listing, live invite, and memberships in place.
+  await eventRef.update({ closedAt: Timestamp.now() });
+
+  const newGuest = await signIn();
+  for (const viewer of [s.host, s.lateGuest, newGuest]) {
+    const view = await reach(viewer);
+    assert.deepEqual([view.homeListed, view.profileListed], [false, false]);
+    assert.deepEqual([view.pageStatus, view.apiStatus, view.bannerStatus, view.referenceStatus], [404, 404, 404, 404]);
+    assertNothingProtected(view, "closed event");
+  }
+
+  const invitePage = await get(`/invite/${segment(s.links.b)}`);
+  assert.equal(invitePage.status, 404);
+  assert.doesNotMatch(await invitePage.text(), /Continue with Google|Get a code by text/);
+  assert.equal((await json(await redeem(s.links.b, newGuest), 404)).code, "invite_unavailable");
+  assert.equal(await membership(newGuest), undefined);
+
+  const hostEvents = await get("/host/events", s.host);
+  assert.equal(hostEvents.status, 200);
+  assert.ok(!(await hostEvents.text()).includes(eventName));
+  assert.equal((await json(await send("POST", "/api/host/events", s.host, s.creation), 409)).code, "request_conflict");
+});
+
+test("closure blocks attendance, delegated permissions, announcements, requests, and sharing", async () => {
+  const event = `/api/events/${s.eventId}`;
+  const hostEvent = `/api/host/events/${s.eventId}`;
+  const before = await membership(s.lateGuest);
+  const updates = [
+    ["POST", `${event}/rsvp`, s.lateGuest],
+    ["DELETE", `${event}/rsvp`, s.lateGuest],
+    ["PATCH", `${hostEvent}/capacity`, s.host, { capacity: 5 }],
+    ["PATCH", `${hostEvent}/details`, s.lateGuest, { location: "Replacement venue" }],
+    ["PUT", `${hostEvent}/guests/${participantId(s.lateGuest)}/permissions`, s.host, { grants: [] }],
+    ["POST", `${event}/announcements`, s.member, { text: "Closed event announcement" }],
+    ["POST", `${event}/song-requests`, s.member, { trackId: "4uLU6hMCjMI75M1A2tKUQC", name: "Sam" }],
+    ["PUT", `${hostEvent}/tracklist-sharing`, s.host, { mode: "confirmed" }],
+  ];
+  for (const [method, path, account, body] of updates) {
+    assert.equal((await json(await send(method, path, account, body), 404)).code, "event_unavailable", path);
+  }
+  for (const path of [`${event}/announcements`, `${event}/tracklist`]) {
+    assert.equal((await json(await get(path, s.member), 404)).code, "event_unavailable", path);
+  }
+  assert.deepEqual(await membership(s.lateGuest), before);
 });

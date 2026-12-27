@@ -5,7 +5,7 @@ import { getFirebaseAdminApp } from "@/lib/firebase/admin";
 import { runFirestoreWriteTransaction } from "@/lib/firebase/firestore-transaction";
 import { promoteWaitlistedGuests, readEventAttendance } from "./event-attendance";
 import { EndingAttendance, eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant";
-import { isEventId, type EventRecord } from "./event-record";
+import { isEventId, openEventFromSnapshot } from "./event-record";
 import { queueRsvpConfirmations } from "./rsvp-confirmation-queue";
 import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 
@@ -32,7 +32,7 @@ export class GuestRsvp {
 
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       if (!event || event.ownerUid === uid || !isActiveEventGuest(guest)) return null;
       if (guest.rsvpStatus !== "none") return guest.rsvpStatus;
@@ -69,7 +69,7 @@ export class GuestRsvp {
 
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot] = await transaction.getAll(eventRef, guestRef);
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       const guest = guestSnapshot.data() as EventParticipant | undefined;
       if (!event || event.ownerUid === uid || !guest || guest.blockedAt) return false;
       if (guest.membershipStatus === "canceled") return true;

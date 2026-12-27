@@ -16,7 +16,7 @@ import {
   type ReconciliationOptions,
   type SpotifyPlaylistTrack,
 } from "../spotify/playlists.ts";
-import { isEventId, type EventRecord } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot, type EventRecord } from "./event-record.ts";
 import { encodeTracklist, readTracklistParts, replaceTracklistParts } from "./event-tracklist.ts";
 
 export class EventPlaylistUnavailable extends Error {}
@@ -41,7 +41,7 @@ export class HostEventPlaylist {
   }
 
   private async requireOwnedEvent(transaction: Transaction, ref: DocumentReference, session: VerifiedSession) {
-    const event = (await transaction.get(ref)).data() as EventRecord | undefined;
+    const event = openEventFromSnapshot(await transaction.get(ref));
     if (event?.ownerUid !== session.uid) throw new EventPlaylistUnavailable();
     await this.connections.requireHost(transaction, session);
     return event;

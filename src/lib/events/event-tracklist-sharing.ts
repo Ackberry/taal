@@ -7,7 +7,7 @@ import {
 import { getFirebaseAdminApp } from "../firebase/admin.ts";
 import { runFirestoreWriteTransaction } from "../firebase/firestore-transaction.ts";
 import { eventAccountKey, isActiveEventGuest, type EventParticipant } from "./event-participant.ts";
-import { isEventId, type EventRecord } from "./event-record.ts";
+import { isEventId, openEventFromSnapshot } from "./event-record.ts";
 import { readTracklistParts } from "./event-tracklist.ts";
 import type { TracklistSharingChange, TracklistSharingMode } from "./tracklist-sharing-input.ts";
 
@@ -86,7 +86,7 @@ export class HostTracklistSharing {
     const eventRef = this.db.collection("events").doc(eventId);
     const snapshot = await this.db.runTransaction(async (transaction) => {
       const [eventSnapshot, sharingSnapshot] = await transaction.getAll(eventRef, sharingRef(eventRef));
-      const event = eventSnapshot.data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(eventSnapshot);
       if (event?.ownerUid !== uid) return null;
       const sharing = sharingSnapshot.data() as TracklistSharingRecord | undefined;
       return { name: event.name, sharing, confirmed: await readConfirmedGuests(transaction, eventRef) };
@@ -119,7 +119,7 @@ export class HostTracklistSharing {
     const eventRef = this.db.collection("events").doc(eventId);
     const auditRef = eventRef.collection("auditEntries").doc();
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
-      const event = (await transaction.get(eventRef)).data() as EventRecord | undefined;
+      const event = openEventFromSnapshot(await transaction.get(eventRef));
       if (event?.ownerUid !== uid) return null;
 
       const selected: Record<string, Timestamp | null> = {};
@@ -161,7 +161,7 @@ export async function readSharedTracklist(
     const [eventSnapshot, guestSnapshot, sharingSnapshot] = await transaction.getAll(
       eventRef, eventRef.collection("participants").doc(participantId), sharingRef(eventRef),
     );
-    const event = eventSnapshot.data() as EventRecord | undefined;
+    const event = openEventFromSnapshot(eventSnapshot);
     if (!event) return { status: "event_unavailable" };
     if (event.ownerUid !== uid) {
       const guest = guestSnapshot.data() as EventParticipant | undefined;

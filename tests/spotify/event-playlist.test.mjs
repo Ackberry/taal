@@ -500,3 +500,24 @@ test("an in-flight approval cannot replace a newly linked playlist", async (t) =
   }), EventTracklistChanged);
   assert.deepEqual(await readEventTracklist(event.id, db), []);
 });
+
+test("event closure stops in-flight and future sync while preserving the Spotify link", async (t) => {
+  const { event, session } = await fixture(t);
+  const service = syncService(() => trackPage([firstTrack]));
+  await service.save(event.id, session, original.id);
+  await service.syncTracklist(event.id, session, original.id);
+  const before = await event.get();
+
+  const interrupted = syncService(async () => {
+    await event.update({ closedAt: Timestamp.now() });
+    return trackPage([addedTrack]);
+  });
+  await assert.rejects(interrupted.syncTracklist(event.id, session, original.id), EventPlaylistUnavailable);
+
+  const closed = new HostEventPlaylist(config, db, () => assert.fail("closed event contacted Spotify"));
+  await assert.rejects(closed.syncTracklist(event.id, session, original.id), EventPlaylistUnavailable);
+  const after = await event.get();
+  assert.deepEqual(after.get("spotifyPlaylist"), before.get("spotifyPlaylist"));
+  assert.deepEqual(after.get("spotifyTracklist"), before.get("spotifyTracklist"));
+  assert.equal(await readEventTracklist(event.id, db), null);
+});
