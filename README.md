@@ -710,6 +710,15 @@ Check the deployed `deliverEventEmails` Cloud Tasks queue in `us-central1`. Insp
 
 [Cloud Scheduler job controls](https://cloud.google.com/scheduler/docs/creating) · [Cloud Tasks logs](https://cloud.google.com/tasks/docs/monitor)
 
+On December 27, 2026, the notification queue was deployed from `53fcdb8` and verified on `taal-ackberry` (`us-central1`) for [#96](https://github.com/Ackberry/taal/issues/96) using an unlisted synthetic event and controlled inbox:
+
+- All 8 composite indexes were ready and all 4 Node.js 22 email functions (`queueEventUpdateEmail`, `queueHostInvitationEmail`, `resumeEventEmail`, `deliverEventEmails`) deployed and became active, with only `deliverEventEmails` binding `RESEND_API_KEY` and `BREVO_API_KEY` retired.
+- Rejected guest `PATCH /api/host/events/{eventId}/details` returned `404` with no `eventEmailBatches` record, `emailDeliveries` record, or queued task.
+- Committed host `PATCH /api/host/events/{eventId}/details` returned `200`, expanded the `event-update` batch, and dispatched `deliverEventEmails` (`204`) with the scheduler paused, finishing one delivery as `sent`.
+- Resuming `resumeEventEmail` picked up a `pending` batch without a fresh creation event and sent one delivery (`sent`).
+- A subsequent `deliverEventEmails` (`204`) dispatch after completion produced no additional `email_queue` send.
+- Synthetic event, participant, batch, delivery, contact, and Auth records were removed, and the scheduler (`ENABLED`) and queue logging settings were restored.
+
 ## Waitlist approval texts
 
 Each waitlist promotion records one approval text in the same transaction as the RSVP confirmation. This covers guests promoted after a cancellation, a host’s guest removal, or a capacity change, and guests a host’s manual addition promotes, including the waitlisted guest the host confirms. A direct confirmation and a manual addition of a guest who was not waitlisted record no text. A rolled-back transaction records nothing.
