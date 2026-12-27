@@ -286,14 +286,15 @@ test("guests, waitlisted guests, and other hosts cannot open the sharing page", 
     assert.equal(response.status, 404);
     const html = await response.text();
     assert.equal(html.includes(guest.email), false);
-    assert.equal(html.includes("Share the tracklist"), false);
+    // The page title shows even on a 404, so check for the sharing form instead.
+    assert.equal(html.includes("Who can see the tracklist"), false);
   }
   const signedOut = await page(null);
   assert.equal(signedOut.status, 307);
   assert.equal(new URL(signedOut.headers.get("location"), appOrigin).pathname, "/");
   const owner = await page(host);
   assert.equal(owner.status, 200);
-  assert.match(await owner.text(), /Share the tracklist/);
+  assert.match(await owner.text(), /Who can see the tracklist/);
 });
 
 test("malformed or oversized selections are refused without saving", async (t) => {

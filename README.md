@@ -62,9 +62,9 @@ The checks use no secrets or live service credentials, so pull requests from for
 
 | Job | What runs |
 | --- | --- |
-| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/field-errors.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
+| Unit tests | `tests/auth/return-path.test.mjs`, `tests/events/browser-time.test.mjs`, `tests/events/field-errors.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, `npm run test:song-request-input`, `npm run test:event-images`, and `npm run test:railway-pilot` (simulated responses). All run on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
-| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
+| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-blocks`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:rsvp-confirmation-email`, `test:waitlist-texts`, `test:song-requests`, `test:tracklist-sharing`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
 
 The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
 
@@ -88,6 +88,42 @@ These need real services or the pilot deployment and are verified by hand, never
 - Google sign-in and U.S. SMS sign-in on the pilot domain ([#99](https://github.com/Ackberry/taal/issues/99), [#100](https://github.com/Ackberry/taal/issues/100)).
 - Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
 - Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
+
+### Railway pilot deployment
+
+Use one Railway web service in the `production` environment. Connect the repository root to `main` and enable **Wait for CI**. In **Project Settings → Environments**, keep PR environments and bot PR environments disabled. Open and unmerged PRs run GitHub checks only. Preview environments are deferred in [#214](https://github.com/Ackberry/taal/issues/214).
+
+[railway.json](railway.json) selects Railpack, runs `npm run build`, starts the standalone Next.js server with `npm start`, and checks `/` for HTTP 200. The npm postbuild step copies static assets and any public files into the standalone bundle. Use `npm run build` when building locally so this step runs. The homepage health check confirms the server responds. It does not exercise Firebase sign-in.
+
+Configure the service before building and attach the custom domain `taal.wtf` over HTTPS. Store credentials only in private service variables.
+
+| When needed | Variables |
+| --- | --- |
+| Build | Set `RAILPACK_NODE_VERSION` to `24`. Supply the pilot web app’s `NEXT_PUBLIC_FIREBASE_API_KEY`, `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`, `NEXT_PUBLIC_FIREBASE_PROJECT_ID` and `NEXT_PUBLIC_FIREBASE_APP_ID`. These are public browser settings. Rebuild after changing them. |
+| Server | Keep `NEXT_PUBLIC_FIREBASE_PROJECT_ID` available at runtime. Set `TAAL_APP_ORIGIN` to `https://taal.wtf`, `FIREBASE_SERVICE_ACCOUNT_JSON` to the matching service account JSON and `FIREBASE_STORAGE_BUCKET` to the bucket name. Leave all emulator variables unset. |
+| Networking | Set `HOSTNAME` to `0.0.0.0` and let Railway supply `PORT`. |
+| Other features | Host invitations use `TAAL_PROJECT_OWNER_UID` and `TAAL_HOST_INVITATIONS_ENABLED`. Keep sending disabled until verified. Spotify uses `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`. |
+
+#### Verify a Railway deployment
+
+After Railway marks the intended `main` revision healthy, run `npm run verify:railway-pilot` from a checkout with Node.js 24. This manual check targets `https://taal.wtf` over HTTPS. It sends no cookies or credentials and stops at the first failure, including redirects and requests that exceed ten seconds.
+
+| Request | Expected result |
+| --- | --- |
+| Signed-out `GET /` | `200` with the “Sign in to Taal” heading |
+| Same-origin `POST /api/session` with JSON `{}` | `400 invalid_token_input` |
+| Same-origin `DELETE /api/session` without a cookie | `204` |
+| Repeat the POST with a foreign origin, then without an origin | `403 invalid_origin` both times |
+
+The `400` shows that the same-origin POST reached token validation. To verify Firebase session creation separately, sign in with an authorized pilot account, confirm the session POST returns `204`, open `/account`, then sign out and confirm the account page requires sign-in again. Record only the revision, date and outcomes. Keep tokens, cookies and account details private.
+
+#### Pilot verification record
+
+On 2026-12-27, GitHub Actions Checks and Tests passed for [`805dfeb`](https://github.com/Ackberry/taal/commit/805dfeb18427163c5c54e423c49dfc1e1defb192). Railway built and started that revision of `main` with `next start` in the sole `production` environment. Railway watches only `main` and waits for both GitHub check suites. PR and bot previews were disabled.
+
+Railway verified the root domain and issued a valid certificate. HTTP redirected to HTTPS. All five smoke checks passed at `https://taal.wtf`, and the homepage served all 11 referenced CSS and JavaScript assets. A malformed sign-in token returned `401 invalid_sign_in` without a session cookie. A signed-out request to `/account` redirected to `/` with HTTP 307.
+
+During the pilot sign-in check, Railway recorded `POST /api/session` returning `204` and `GET /account` returning `200`. After `DELETE /api/session` returned `204`, the next `GET /account` redirected to the sign-in page with `307`. Repeat the smoke checks after the standalone build reaches `main`.
 
 ### Firebase pilot configuration
 
@@ -116,7 +152,9 @@ Expect a matching server readback, eight explicit permission denials, unchanged 
 
 On 2026-12-24, the pilot Firebase Admin service account created and read back the event and WebP using short-lived credentials. All eight direct client requests returned HTTP 403, four anonymous and four with a verified synthetic user's ID token. The event fields and image bytes still matched the originals. After cleanup, both resources returned 404, the test account lookup failed, and the temporary impersonation grant was removed.
 
-The Railway service was not deployed during this check. After deployment under [#95](https://github.com/Ackberry/taal/issues/95), repeat the check from Railway to verify its runtime credentials and bucket configuration.
+On 2026-12-27, the access check passed locally with Railway production variables and then inside Railway’s production `web` container running [`9eded9e`](https://github.com/Ackberry/taal/commit/9eded9efd0683f0be39211eadce4282dad7b17b2). The container ran a temporary copy of the verifier from [`d9eef2a`](https://github.com/Ackberry/taal/commit/d9eef2aac8a95377ce5c32a7bda0ac7cada0e716) with the deployed Firebase Admin and image storage modules. The server created and read back the unlisted event and private WebP. Firestore and Storage denied all four operations for each client identity. The event fields and image bytes stayed unchanged. Cleanup checks confirmed deletion of the image, event and synthetic user. The temporary Railway SSH key was removed.
+
+The same day, a read-only check confirmed that Firebase Auth authorized `taal.wtf`, the `authSessions.expiresAt` TTL policy was `ACTIVE`, and both deployed rules matched the repository. The default bucket enforced public access prevention and uniform bucket-level access.
 
 ## Event image storage
 

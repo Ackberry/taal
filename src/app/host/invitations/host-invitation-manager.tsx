@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import type { HostInvitationView } from "@/lib/events/host-invitation-input";
 
 export default function HostInvitationManager({ initialInvitations, issuanceEnabled }: {
@@ -11,6 +11,7 @@ export default function HostInvitationManager({ initialInvitations, issuanceEnab
   const [email, setEmail] = useState("");
   /** The ID of the invitation being revoked, or "send" while one is being sent. */
   const [pending, setPending] = useState<string | null>(null);
+  const revokingHeading = useRef<HTMLHeadingElement>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -31,6 +32,10 @@ export default function HostInvitationManager({ initialInvitations, issuanceEnab
       if ("id" in body) {
         setInvitations((previous) => previous.map((row) => row.id === body.id ? { ...row, status: "revoked" } : row));
         setMessage("Invitation revoked.");
+        // The revoke button disappears, so keep keyboard focus on the invitation, unless the user has moved elsewhere.
+        const heading = revokingHeading.current;
+        const focused = document.activeElement;
+        if (focused === document.body || heading?.parentElement?.contains(focused)) heading?.focus();
       } else {
         const invitation: HostInvitationView = await response.json();
         setInvitations((previous) => [invitation, ...previous.filter(({ id }) => id !== invitation.id)]);
@@ -70,7 +75,7 @@ export default function HostInvitationManager({ initialInvitations, issuanceEnab
           <ul className="invite-list stack host-invitation-list">
             {invitations.map(({ id, email, status, expiresAt }) => (
               <li className="invite-panel stack" key={id}>
-                <h3>{email}</h3>
+                <h3 ref={pending === id ? revokingHeading : undefined} tabIndex={-1}>{email}</h3>
                 <p>{status === "pending" ? <>Pending · expires <time dateTime={expiresAt}>{expiresAt.slice(0, 10)} UTC</time></>
                   : status === "revoked" ? "Revoked" : "Accepted"}</p>
                 {status === "pending" && <button type="button" className="button button-secondary"
