@@ -11,6 +11,15 @@ import { queueWaitlistApprovalTexts } from "./waitlist-approval-text-queue";
 
 type RsvpOutcome = Exclude<EventParticipant["rsvpStatus"], "none">;
 
+/**
+ * Every RSVP and cancellation reads the event's attendance and writes the event or its guests, so simultaneous ones
+ * abort and retry each other. Two more attempts than the SDK's default of 5 let a burst on one event settle. Between
+ * attempts the SDK waits 1 s, then 1.5 times longer each time, give or take half: about 21 s in all for 7 attempts,
+ * at most 31 s, plus the attempts themselves. That stays well inside the 5-minute limit Railway allows a request
+ * that sends no data, and neither the RSVP form nor the tests set a shorter timeout.
+ */
+const rsvpTransactionAttempts = 7;
+
 export class GuestRsvp {
   constructor(private readonly db = getFirestore(getFirebaseAdminApp())) {}
 
@@ -48,7 +57,7 @@ export class GuestRsvp {
         : promoted);
       queueWaitlistApprovalTexts(transaction, eventRef, promoted);
       return rsvpStatus;
-    });
+    }, { maxAttempts: rsvpTransactionAttempts });
   }
 
   async cancel(eventId: string, uid: string): Promise<boolean> {
@@ -77,6 +86,6 @@ export class GuestRsvp {
 
       ending.cancel(transaction);
       return true;
-    });
+    }, { maxAttempts: rsvpTransactionAttempts });
   }
 }
