@@ -63,7 +63,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 | Job | What runs |
 | --- | --- |
 | Unit tests | `tests/auth/return-path.test.mjs`, `tests/events/browser-time.test.mjs`, `tests/events/field-errors.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, `npm run test:song-request-input`, `npm run test:event-images`, and `npm run test:railway-pilot` (simulated responses). All run on Node.js 24 without services. |
-| Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
+| Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Provider requests are stubbed. |
 | App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-blocks`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:rsvp-confirmation-email`, `test:waitlist-texts`, `test:song-requests`, `test:tracklist-sharing`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
 
 The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
@@ -74,7 +74,7 @@ Coverage that CI skips or cannot reach:
 
 - The host invitation check for disabled sending is skipped because the app job runs with sending enabled. `tests/events/host-invitation-rollout.test.mjs` still covers the gate.
 - The Spotify suites simulate Spotify in the test process. The app server's own Spotify requests use the placeholder credentials and fail, which the guest search checks expect as `503 spotify_unavailable`.
-- The email worker runs only against the Brevo stub. CI deploys no functions, so recorded event emails and invitations are never delivered.
+- The email worker runs with stubbed provider requests. CI deploys no functions, so recorded event emails and invitations are never delivered.
 
 ### Firebase startup benchmark
 
@@ -94,8 +94,7 @@ These need real services or the pilot deployment and are verified by hand, never
 
 - Firebase access controls, TTL, and rules on the pilot project ([#94](https://github.com/Ackberry/taal/issues/94)).
 - The pilot web service on Railway ([#95](https://github.com/Ackberry/taal/issues/95)).
-- Deploying the notification queue and Cloud Tasks ([#96](https://github.com/Ackberry/taal/issues/96)).
-- Live Brevo email delivery and quota behavior ([#97](https://github.com/Ackberry/taal/issues/97)).
+- Live notification deployment, recovery, and replay checks ([#96](https://github.com/Ackberry/taal/issues/96)).
 - Host activation before enabling invitations ([#98](https://github.com/Ackberry/taal/issues/98)).
 - Google sign-in and U.S. SMS sign-in on the pilot domain ([#99](https://github.com/Ackberry/taal/issues/99), [#100](https://github.com/Ackberry/taal/issues/100)).
 - Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
@@ -660,13 +659,33 @@ Each event announcement, from the owner or a guest allowed to post, records an a
 
 Each kind is stored in `eventEmailBatches` as `{ kind, eventId, recipients, state: "pending", createdAt }`, where `kind` is `event-update`, `rsvp-confirmation`, or `announcement`, in batches of at most 100 recipients, and each recipient is `{ participantId, uid, joinedAt }`. Event updates add `labels`. The worker treats batches without a `kind` as event updates. A batch with a `kind` the worker doesn't recognize is marked `unsupported` with reason `unknown_kind` and logged as `email_batch_unsupported`, so it can't hold later batches. After deploying a worker that supports it, set its `state` back to `pending` to deliver it. Each batch expands into one `emailDeliveries` record per recipient with ID `{batchId}-{participantId}`. Before sending, the worker skips recipients who are no longer confirmed or whose membership changed since the batch was recorded.
 
-Deploy the Firestore indexes and notification functions to the app’s Firebase project with a Node 22 Functions runtime. In the Functions environment, set `TAAL_APP_ORIGIN` to the canonical HTTPS origin, `BREVO_SENDER_EMAIL` to a verified sender, and `BREVO_QUOTA_TIME_ZONE` to the IANA time zone whose local midnight matches the Brevo account reset. Supply `BREVO_API_KEY` as a Firebase Functions secret. Use a dedicated Brevo account for Taal so the worker’s shared 300-send budget covers all quota usage. The function that enqueues tasks needs permission to enqueue the delivery task, and Cloud Tasks needs permission to invoke the task function. Deploy the notification functions before an app release that records RSVP confirmations or announcement emails. Earlier workers can't expand these batches and would hold every later email behind the first one.
+### Resend deployment
 
-The Firestore creation trigger wakes the task queue after commit. A scheduled wake-up recovers pending work. Within the same quota window, RSVP confirmations and event updates take precedence over announcements. When either the local budget or Brevo quota is exhausted, the worker stops sending. Unsubmitted deliveries remain in Firestore with their original quota window. At reset, only fresh work for the new window can send: there is no automatic carry-over, expiry, or quota-based dismissal pending [issue #9](https://github.com/Ackberry/taal/issues/9). The worker reports the held queue count as `email_queue_held` when a window opens, new batches expand, or quota is reached.
+Use the Node.js 22 Functions runtime and deploy the Firestore indexes for the notification worker. The enqueuing functions need permission to enqueue Cloud Tasks, and Cloud Tasks needs permission to invoke the worker.
 
-Recipients without a saved contact email or a Firebase Auth email are recorded as `skipped` with `no_email` and don't consume quota. The worker looks up the current address by account UID before sending, preferring the saved contact email. Event delivery records store the recipient UID and membership information, never the address. If Brevo may have accepted a request before the connection failed, the worker records an unknown outcome for investigation. Replaying a sent or ambiguous submission could send a duplicate.
+| Firebase Functions parameter | Value |
+| --- | --- |
+| `TAAL_APP_ORIGIN` | Canonical HTTPS app origin. |
+| `TAAL_EMAIL_EVENT_TIME_ZONE` | The IANA time zone used by the previous worker. Keep it so existing event deliveries retain their original eligibility window. |
+| `RESEND_SENDER_EMAIL` | Sender address on the verified Resend domain. |
+| `RESEND_DAILY_EMAIL_LIMIT`, `RESEND_MONTHLY_EMAIL_LIMIT`, `RESEND_REQUESTS_PER_SECOND` | Positive integer caps confirmed against the pilot team's plan and sending rate. Allow for any other traffic that shares those limits. |
+| `RESEND_API_KEY` | A Resend key with **Sending access**, restricted to the verified sender domain. Store it with `firebase functions:secrets:set RESEND_API_KEY --project <project-id>`. |
 
-Run the app and Firebase emulators to exercise the outbox with `node --test tests/events/event-update-queue.test.mjs`. Run `npm run test:rsvp-confirmation-email` to check which RSVP transitions record a confirmation email, and `npm run test:announcement-emails` to check who an announcement email is recorded for. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify queue behavior with a Brevo stub. Validate deployment and live delivery separately with a test event and sender.
+The worker keeps its Resend counters in `emailDeliveryControl/resend` and uses UTC calendar days and months for the local budgets. Check the pilot team's Usage page and rate limit before setting the caps. Resend quota responses pause the affected budget even if the local cap hasn't been reached. One Cloud Task runs at a time and the worker spaces individual provider requests. Throttling or sender authorization errors leave deliveries queued for a later wake-up. [Resend account limits](https://resend.com/docs/knowledge-base/account-quotas-and-limits) · [Resend API key permissions](https://resend.com/docs/dashboard/api-keys/introduction)
+
+The Firestore creation triggers wake the task queue after commit. A scheduled wake-up recovers pending work. Within the event eligibility window, RSVP confirmations and event updates take precedence over announcements. Older queued event mail stays held in its original window pending [#9](https://github.com/Ackberry/taal/issues/9). Due host invitations can be sent until their own expiry. The worker logs the held count as `email_queue_held`.
+
+The worker looks up the recipient's current address, preferring the saved contact email. Event delivery records store the recipient UID and membership information. Recipients without an address are skipped without consuming quota. Each Resend submission uses an idempotency key derived from the Firestore delivery ID. An uncertain submission becomes `unknown` for investigation and consumes a quota reservation. An interrupted claim also becomes `unknown` after five minutes.
+
+#### Pilot cutover
+
+1. Keep the email task queue and recovery scheduler paused. Allow any in-flight Brevo worker invocation to finish before deploying. Preserve the Firestore outbox and delivery states. In particular, keep `sent`, `unknown`, and interrupted `submitting` rows out of any manual replay.
+2. Verify the sending domain, set the Functions parameters and secret above, and deploy the four email functions and indexes to the pilot project. The email function names stay the same. Check that the task queue is still paused after deployment.
+3. If any deferred SMS functions are still deployed, disable their scheduler and task dispatch and remove the old `queueWaitlistApprovalText`, `resumeWaitlistTexts`, and `deliverWaitlistTexts` functions. Keep the `smsDeliveries` collection.
+4. Review the deployed Functions inventory and secret bindings in every region, including the serving Cloud Run revisions for second-generation functions. Confirm that only the email worker binds `RESEND_API_KEY` and that no deployed function or serving revision references `BREVO_API_KEY` before retiring the old secret. [Manage Firebase functions](https://firebase.google.com/docs/functions/manage-functions) · [Firebase secret configuration](https://firebase.google.com/docs/functions/config-env#secret_parameters)
+5. Resume email dispatch and the recovery scheduler for the controlled delivery, recovery, and replay checks in [#96](https://github.com/Ackberry/taal/issues/96). Check the queued backlog first so you know which eligible deliveries will also resume.
+
+Run the app and Firebase emulators for `node --test tests/events/event-update-queue.test.mjs`, `npm run test:rsvp-confirmation-email`, and `npm run test:announcement-emails`. Run `npm ci --prefix functions` and `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to test the worker with provider stubs.
 
 ## Waitlist approval texts
 
@@ -676,9 +695,9 @@ Texts are stored in `smsDeliveries` with generated IDs as `{ kind: "waitlist-app
 
 A delivery moves from `queued` to `submitting` and finishes as `sent`, `unknown`, or `skipped`. Sent and ambiguous submissions are final, so task retries never text a guest twice. A submission interrupted for more than five minutes becomes `unknown` with `interrupted_submission`. Brevo throttling (`retry`), exhausted SMS credits (`credits`), or a rejected API key (`unauthorized`, from a 401 or 403) return the text to `queued` and end the run, so a setup mistake holds texts instead of skipping them. The worker logs `sms_credits_exhausted`, `sms_sender_unauthorized`, and its outcome counts as `sms_queue`.
 
-The `queueWaitlistApprovalText` creation trigger enqueues `deliverWaitlistTexts`, and `resumeWaitlistTexts` wakes it every five minutes to retry held work. Texts use Brevo’s prepaid SMS credits and run apart from the daily email quota. Before an app release that records texts, register a U.S. toll-free sender in Brevo, add SMS credits, deploy the Firestore indexes and notification functions, and set `BREVO_SMS_SENDER` to the registered sender. `BREVO_SMS_SENDER` has no default, so set it before the next deploy of the notification functions, including deploys that only change email delivery. The worker reuses `BREVO_API_KEY` and `TAAL_APP_ORIGIN`. Texts recorded before then stay queued and send once delivery works. The worker sends through `POST https://api.brevo.com/v3/transactionalSMS/send` with the E.164 number minus its leading `+`. Firebase Authentication still sends sign-in verification codes.
+The pilot records these rows while waitlist SMS delivery is deferred. The SMS worker and adapter are covered by tests and excluded from the Firebase deployment. Sender registration is tracked in [#221](https://github.com/Ackberry/taal/issues/221). Firebase Authentication continues sending sign-in verification codes.
 
-Run `npm run test:waitlist-texts` with the app and emulators running to check which RSVP transitions record a text. Run `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify the worker with a Brevo stub. Validate live delivery separately with a test event and a U.S. test number.
+Run `npm run test:waitlist-texts` with the app and emulators running to check which RSVP transitions record a text. Run `FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm test --prefix functions` to verify the worker with provider stubs. Live delivery checks are tracked in [#101](https://github.com/Ackberry/taal/issues/101).
 
 ## Host invitation issuance
 

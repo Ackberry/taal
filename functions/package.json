@@ -12,6 +12,7 @@
   "dependencies": {
     "firebase-admin": "14.5.1",
     "firebase-functions": "7.4.1",
-    "libphonenumber-js": "1.13.17"
+    "libphonenumber-js": "1.13.17",
+    "resend": "6.51.2"
   }
 }

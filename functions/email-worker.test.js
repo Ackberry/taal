@@ -16,10 +16,12 @@ async function fixture(t, name) {
   const batches = db.collection("eventEmailBatches");
   const deliveries = db.collection("emailDeliveries");
   const contacts = db.collection("guestContacts");
-  const quota = db.collection("emailDeliveryControl").doc("brevo");
+  const control = db.collection("emailDeliveryControl");
+  const quota = control.doc("resend");
+  const legacyQuota = control.doc("brevo");
   t.after(async () => {
     try {
-      await Promise.all([event, batches, deliveries, quota, contacts].map((ref) => db.recursiveDelete(ref)));
+      await Promise.all([event, batches, deliveries, control, contacts].map((ref) => db.recursiveDelete(ref)));
     } finally {
       await deleteApp(app);
     }
@@ -53,8 +55,10 @@ async function fixture(t, name) {
   };
   const sendLog = [];
   let now = new Date("2032-01-01T23:58:00Z");
-  const run = (options) => runEmailQueue({
-    db, auth, limit: 1, timeZone: "UTC", appOrigin: "https://taal.example.test",
+  const run = ({ limit = 1, ...options } = {}) => runEmailQueue({
+    db, auth, timeZone: "UTC", appOrigin: "https://taal.example.test",
+    resendLimits: { daily: limit, monthly: 100, requestsPerSecond: 3 },
+    sleep: async () => {},
     clock: () => now,
     sendEmail: async (message) => { sendLog.push(message); return "sent"; },
     ...options,
@@ -67,7 +71,7 @@ async function fixture(t, name) {
     eventId: event.id, recipient: members.b, kind, priority: kind === "announcement" ? 1 : 0,
     labels: ["Old venue"], state: "queued", createdAt: timestamp("2032-01-01T23:50:00Z"), readyWindow,
   });
-  return { batches, deliveries, quota, contacts, users, sendLog, queue, seedDelivery, run,
+  return { batches, deliveries, quota, legacyQuota, contacts, users, sendLog, queue, seedDelivery, run,
     setTime: (time) => { now = new Date(time); } };
 }
 
@@ -162,14 +166,14 @@ test("provider quota stops further submissions, even below the local cap", { ski
   const f = await fixture(t, "email-provider-quota");
   await f.queue("old", ["a", "b"]);
   const rejected = [];
-  await f.run({ limit: 5, sendEmail: async (message) => { rejected.push(message.email); return "quota"; } });
+  await f.run({ limit: 5, sendEmail: async (message) => { rejected.push(message.email); return "daily_quota"; } });
   assert.deepEqual(rejected, ["guest-a@example.test"]);
-  assert.equal((await f.quota.get()).get("used"), 5);
+  assert.equal((await f.quota.get()).get("dailyExhausted"), true);
   await f.run({ limit: 5 });
   assert.equal(f.sendLog.length, 0);
   const providerHeld = await f.deliveries.doc("old-a").get();
   assert.equal(providerHeld.get("state"), "queued");
-  assert.equal(providerHeld.get("reason"), "quota");
+  assert.equal(providerHeld.get("reason"), "daily_quota");
   assert.equal(providerHeld.get("readyWindow"), "2032-01-01");
   assert.equal((await f.deliveries.doc("old-b").get()).get("state"), "queued");
 
@@ -254,11 +258,12 @@ test("delivers a pending host invitation and discards a revoked one", {
   await batch.commit();
   const sendLog = [];
   const run = () => runEmailQueue({
-    db, appOrigin: "https://taal.example.test", timeZone: "UTC", limit: 1,
+    db, appOrigin: "https://taal.example.test", timeZone: "UTC",
+    resendLimits: { daily: 1, monthly: 10, requestsPerSecond: 3 }, sleep: async () => {},
     clock: () => now,
     sendEmail: async (message) => { sendLog.push(message); return "sent"; },
   });
-  await db.collection("emailDeliveryControl").doc("brevo").set({ window: "2032-01-01", used: 1 });
+  await db.collection("emailDeliveryControl").doc("resend").set({ window: "2032-01-01", used: 1, monthUsed: 1 });
   await run();
   assert.equal(sendLog.length, 0);
   now = new Date("2032-01-02T13:00:00Z");
@@ -358,8 +363,10 @@ test("RSVP confirmations skip guests without an address and recheck membership b
   await confirmation("rsvp-c-second", "c");
   await confirmation("rsvp-a-1", "a");
   await confirmation("rsvp-b-1", "b");
-  // A zero quota expands the batches without claiming any delivery.
-  await f.run({ limit: 0 });
+  // An exhausted quota still expands the batches without claiming any delivery.
+  await f.quota.update({ dailyExhausted: true });
+  await f.run();
+  await f.quota.update({ dailyExhausted: false });
   assert.equal(f.sendLog.length, 0);
   for (const id of ["rsvp-c-second-c", "rsvp-a-1-a", "rsvp-b-1-b"]) {
     const queued = await f.deliveries.doc(id).get();
@@ -471,4 +478,139 @@ test("announcement batches send after pending confirmations and updates, to the 
     assert.equal(delivery.get("labels"), undefined);
     assert.doesNotMatch(JSON.stringify(delivery.data()), /@example\.test|Private location/);
   }
+});
+
+const resendLimits = { daily: 10, monthly: 20, requestsPerSecond: 3 };
+const resendOptions = { resendLimits };
+
+test("Resend picks up pending Brevo work without replaying completed or ambiguous deliveries", { skip }, async (t) => {
+  const f = await fixture(t, "email-resend-cutover");
+  await f.queue("pending", ["a"]);
+  await f.legacyQuota.set({ window: "2032-01-01", used: 300 });
+  await f.seedDelivery("queued", "event-update", "2032-01-01");
+  await f.seedDelivery("old-overflow", "event-update", "2031-12-31");
+  for (const state of ["sent", "unknown", "submitting"]) {
+    const id = `legacy-${state}`;
+    await f.seedDelivery(id, "event-update", "2032-01-01");
+    await f.deliveries.doc(id).update({ state, claimedAt: timestamp("2032-01-01T23:45:00Z") });
+  }
+
+  const actions = [];
+  const options = {
+    ...resendOptions,
+    sendEmail: async ({ deliveryId }) => {
+      actions.push(deliveryId);
+      return deliveryId === "queued" ? "unknown" : "sent";
+    },
+    sleep: async (ms) => { actions.push(ms); },
+  };
+  await f.run(options);
+  await f.run(options);
+
+  assert.deepEqual(actions, ["queued", 334, "pending-a", 334]);
+  for (const [id, state] of [
+    ["pending-a", "sent"], ["queued", "unknown"], ["legacy-sent", "sent"], ["legacy-unknown", "unknown"],
+    ["legacy-submitting", "unknown"], ["old-overflow", "queued"],
+  ]) {
+    assert.equal((await f.deliveries.doc(id).get()).get("state"), state, id);
+  }
+  assert.equal((await f.deliveries.doc("legacy-submitting").get()).get("reason"), "interrupted_submission");
+  assert.equal((await f.legacyQuota.get()).get("used"), 300);
+  assert.equal((await f.quota.get()).get("monthUsed"), 2);
+});
+
+test("Resend's UTC daily cap resets without changing the event eligibility window", { skip }, async (t) => {
+  const f = await fixture(t, "email-resend-utc");
+  const options = { ...resendOptions, timeZone: "America/New_York", resendLimits: { ...resendLimits, daily: 1 } };
+  await f.queue("change", ["a", "b"]);
+  await f.run(options);
+  await f.run(options);
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId), ["change-a"]);
+
+  f.setTime("2032-01-02T00:01:00Z");
+  await f.run(options);
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId), ["change-a", "change-b"]);
+  assert.equal((await f.deliveries.doc("change-b").get()).get("readyWindow"), "2032-01-01");
+  const quota = await f.quota.get();
+  assert.equal(quota.get("window"), "2032-01-02");
+  assert.equal(quota.get("used"), 1);
+  assert.equal(quota.get("monthUsed"), 2);
+});
+
+test("concurrent Resend claims share the monthly cap and it resets at the next UTC month", { skip }, async (t) => {
+  const f = await fixture(t, "email-resend-atomic-month");
+  const options = { ...resendOptions, resendLimits: { ...resendLimits, monthly: 1 } };
+  await f.queue("change", ["a", "b"]);
+  await Promise.all([f.run(options), f.run(options)]);
+  assert.equal(f.sendLog.length, 1);
+  assert.equal((await f.quota.get()).get("monthUsed"), 1);
+
+  f.setTime("2032-01-02T12:00:00Z");
+  await f.queue("same-month", ["a"]);
+  await f.run(options);
+  assert.equal(f.sendLog.length, 1);
+  assert.equal((await f.quota.get()).get("used"), 0);
+  assert.equal((await f.deliveries.doc("same-month-a").get()).get("state"), "queued");
+
+  f.setTime("2032-02-01T00:01:00Z");
+  await f.queue("next-month", ["a"]);
+  await f.run(options);
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId), ["change-a", "next-month-a"]);
+  assert.equal((await f.quota.get()).get("monthUsed"), 1);
+});
+
+test("Resend quota responses hold queued mail below configured limits until the correct reset", { skip }, async (t) => {
+  const f = await fixture(t, "email-resend-provider-quota");
+  const options = { ...resendOptions, timeZone: "America/New_York" };
+  await f.queue("change", ["a", "b"]);
+  await f.run({ ...options, sendEmail: async () => "daily_quota" });
+  await f.run(options);
+  assert.equal(f.sendLog.length, 0);
+  assert.equal((await f.deliveries.doc("change-a").get()).get("reason"), "daily_quota");
+  assert.equal((await f.quota.get()).get("monthUsed"), 0);
+
+  f.setTime("2032-01-02T00:01:00Z");
+  await f.run({ ...options, sendEmail: async () => "monthly_quota" });
+  assert.equal((await f.deliveries.doc("change-a").get()).get("reason"), "monthly_quota");
+
+  f.setTime("2032-01-03T12:00:00Z");
+  await f.queue("while-paused", ["a"]);
+  await f.run(options);
+  assert.equal(f.sendLog.length, 0);
+  assert.equal((await f.deliveries.doc("while-paused-a").get()).get("state"), "queued");
+
+  f.setTime("2032-02-01T12:00:00Z");
+  await f.queue("after-reset", ["a"]);
+  await f.run(options);
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId), ["after-reset-a"]);
+  assert.equal((await f.quota.get()).get("monthlyExhausted"), false);
+});
+
+test("Resend retry and sender rejection preserve the row and delivery ID across wake-ups", { skip }, async (t) => {
+  const f = await fixture(t, "email-resend-retry");
+  const options = { ...resendOptions, timeZone: "America/New_York" };
+  f.setTime("2032-01-01T23:59:40Z");
+  await f.queue("change", ["a"]);
+  const attempts = [];
+  const refuse = (reason) => ({
+    ...options,
+    sendEmail: async ({ deliveryId }) => { attempts.push(deliveryId); return reason; },
+  });
+  await f.run(refuse("retry"));
+  f.setTime("2032-01-02T00:00:10Z");
+  await f.run(options);
+  assert.equal(f.sendLog.length, 0);
+
+  f.setTime("2032-01-02T00:01:00Z");
+  await f.run(refuse("unauthorized"));
+  const queued = await f.deliveries.doc("change-a").get();
+  assert.equal(queued.get("state"), "queued");
+  assert.equal(queued.get("reason"), "unauthorized");
+  assert.equal((await f.quota.get()).get("monthUsed"), 0);
+
+  f.setTime("2032-01-02T00:02:01Z");
+  await f.run(options);
+  assert.deepEqual(attempts, ["change-a", "change-a"]);
+  assert.deepEqual(f.sendLog.map(({ deliveryId }) => deliveryId), ["change-a"]);
+  assert.equal((await f.quota.get()).get("monthUsed"), 1);
 });

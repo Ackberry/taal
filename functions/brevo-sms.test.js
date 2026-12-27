@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createBrevoSmsSender } from "./brevo.js";
+import { createBrevoSmsSender } from "./brevo-sms.js";
 
 function stubFetch(t, respond) {
   const requests = [];
