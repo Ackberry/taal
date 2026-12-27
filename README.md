@@ -64,11 +64,11 @@ The checks use no secrets or live service credentials, so pull requests from for
 | --- | --- |
 | Unit tests | `tests/auth/return-path.test.mjs`, `tests/events/browser-time.test.mjs`, `tests/events/field-errors.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, `npm run test:song-request-input`, `npm run test:event-images`, and `npm run test:railway-pilot` (simulated responses). All run on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Provider requests are stubbed. |
-| App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-blocks`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:rsvp-confirmation-email`, `test:waitlist-texts`, `test:song-requests`, `test:tracklist-sharing`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
+| App tests (`1/3`–`3/3`) | Three parallel shards on Node.js 24, each with its own Auth, Firestore, and Storage emulators and `npm run dev` (`fail-fast: false`): `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-blocks`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:rsvp-confirmation-email`, `test:waitlist-texts`, `test:song-requests`, `test:tracklist-sharing`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
 
-The App tests job also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
+Shard 1 also runs `test:song-request-details` after `test:rsvp` to check which event details guests receive with a saved song request.
 
-The runners use Java 21 and `firebase-tools` 14.27.0. App tests caches the installed Firebase CLI and starts the emulators while installing app dependencies. Its job summary reports startup and setup times. The app job uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite runs after the services start, even when an earlier suite fails. If any step fails, the job prints the end of the emulator and Next.js logs.
+The runners use Java 21 and `firebase-tools` 14.27.0. Each App tests shard caches the installed Firebase CLI and starts its own emulators while installing app dependencies. Its job summary reports startup and setup times per shard. Each shard uses the demo project `demo-taal`, placeholder Spotify credentials (`test-client` and `test-secret`), and invitation issuance enabled. Before starting Next.js it creates a synthetic project owner in the Auth emulator with `node scripts/ci-owner-session.mjs uid`. After Next.js starts it saves that owner's session with `node scripts/ci-owner-session.mjs session <file>` for `TAAL_TEST_PROJECT_OWNER_SESSION_FILE`. Every suite in a shard runs after its services start, even when an earlier suite fails, and `fail-fast: false` keeps one failing shard from canceling the others. If any step fails, the shard prints the end of its emulator and Next.js logs.
 
 Coverage that CI skips or cannot reach:
 
@@ -87,6 +87,31 @@ These three post-merge runs on `main` each passed with 472 tests reported, inclu
 | [#222 · Cached CLI and parallel setup](https://github.com/Ackberry/taal/actions/runs/52082895228) | 22s | 23s | 7m 35s |
 
 Combined setup time comes from the step logs and includes the CLI cache lookup when present. The original workflow's Firebase startup time was estimated from step timestamps. The optimized run started with a cold CLI cache and populated it on `main`. Warm-cache performance is unmeasured. Suite runtimes varied across runs, so combined setup time is the more direct measure of the change.
+
+### App tests sharding benchmark
+
+Sharding splits the 33 suite steps across 3 isolated runners (`App tests (1/3)`–`(3/3)`), reporting the same 472 tests (471 passed, 1 skipped).
+
+| Run | Mode | Firebase startup | App install and Firebase ready | Suites | Wall clock | Combined runner time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [#226 · Single runner (warm CLI cache, `main`)](https://github.com/Ackberry/taal/actions/runs/52088105862) | 1 job | 10s | 10s | 7m 02s | 7m 28s | 7m 28s |
+| [#228 · 3-shard matrix (PR run)](https://github.com/Ackberry/taal/actions/runs/52089194625) | 3 shards | 12s / 15s / 16s | 12s / 15s / 16s | 2m 26s / 2m 43s / 3m 01s | **3m 33s** | 9m 51s |
+
+Per-shard breakdown for [#228](https://github.com/Ackberry/taal/actions/runs/52089194625):
+
+- `App tests (1/3)`: 209 tests (209 passed, 0 skipped), 43s setup, 2m 26s suites, 3m 09s total.
+- `App tests (2/3)`: 124 tests (123 passed, 1 skipped), 27s setup, 2m 43s suites, 3m 10s total.
+- `App tests (3/3)`: 139 tests (139 passed, 0 skipped), 31s setup, 3m 01s suites, 3m 32s total.
+
+Wall clock spans from the earliest shard start to the latest shard completion. Each shard pays its own setup (~27s–43s) and compiles the Next.js routes it hits, so wall-clock time drops by more than half (7m 28s → 3m 33s) while combined billed runner time rises (7m 28s → 9m 51s).
+
+#### Benchmark changelog
+
+- **#219** — Baseline sequential `App tests` workflow (8m 38s job, ~24s Firebase startup, 31s install and ready).
+- **#220** — Added Firebase emulator startup timing to logs and job summary (9m 09s job, 29s startup, 40s install and ready).
+- **#222** — Cached the pinned Firebase CLI and started emulators in parallel with `npm ci` (7m 35s job, 22s cold-cache startup, 23s install and ready).
+- **#226** — First recorded warm-cache single-runner baseline on `main` (7m 28s job, 10s startup, 10s install and ready).
+- **#228** — Sharded `App tests` across 3 parallel runners with isolated emulators and Next.js per shard (3m 33s wall clock, 9m 51s combined runner time).
 
 ### Live-only checks
 
