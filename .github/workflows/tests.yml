@@ -33,6 +33,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Railway smoke checks with simulated responses
+        run: npm run test:railway-pilot
       - name: Browser time
         run: node --test tests/events/browser-time.test.mjs
       - name: Field error codes

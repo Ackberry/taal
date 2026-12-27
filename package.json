@@ -12,6 +12,8 @@
     "start": "node .next/standalone/server.js",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
+    "test:railway-pilot": "node --test tests/railway-pilot.test.mjs",
+    "verify:railway-pilot": "node scripts/verify-railway-pilot.mjs",
     "test:auth": "node --test tests/auth/session.test.mjs",
     "test:contact-email": "node --test tests/auth/contact-email.test.mjs",
     "approve:test-host": "node scripts/approve-test-host.mjs",

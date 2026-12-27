@@ -62,7 +62,7 @@ The checks use no secrets or live service credentials, so pull requests from for
 
 | Job | What runs |
 | --- | --- |
-| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/field-errors.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, and `npm run test:event-images`, on Node.js 24 without services. |
+| Unit tests | `tests/events/browser-time.test.mjs`, `tests/events/field-errors.test.mjs`, `tests/events/host-invitation-rollout.test.mjs`, `tests/events/rsvp-transaction.test.mjs`, `npm run test:event-images`, and `npm run test:railway-pilot` with simulated responses on Node.js 24 without services. |
 | Email worker tests | `npm test --prefix functions` on Node.js 22, the Functions runtime, inside `firebase emulators:exec --only firestore`. Brevo is a stub. |
 | App tests | The following app suites on Node.js 24 against the Auth, Firestore, and Storage emulators and `npm run dev`: `test:auth`, `test:contact-email`, `test:spotify`, `test:host-guests`, `test:host-events`, `test:host-profile`, `test:profile-announcements`, `test:event-details`, `test:event-schedule`, `test:event-capacity`, `test:event-listings`, `test:event-image-storage`, `test:host-event-media`, `test:guest-event-editing`, `test:invites`, `test:redemption`, `test:event-access-scenarios`, `test:attendance-scenarios`, `test:page-titles`, `test:rsvp`, `test:guest-permissions`, `test:event-announcements`, `test:announcement-emails`, `tests/events/event-update-queue.test.mjs`, and `tests/events/host-invitations.test.mjs` with `tests/events/host-activation.test.mjs`, and `test:track-request-counts`, `test:song-request-closure`. |
 
@@ -103,6 +103,19 @@ Configure the service before building and attach the custom domain `taal.wtf` ov
 | Server | Keep `NEXT_PUBLIC_FIREBASE_PROJECT_ID` available at runtime. Set `TAAL_APP_ORIGIN` to `https://taal.wtf`, `FIREBASE_SERVICE_ACCOUNT_JSON` to the matching service account JSON and `FIREBASE_STORAGE_BUCKET` to the bucket name. Leave all emulator variables unset. |
 | Networking | Set `HOSTNAME` to `0.0.0.0` and let Railway supply `PORT`. |
 | Other features | Host invitations use `TAAL_PROJECT_OWNER_UID` and `TAAL_HOST_INVITATIONS_ENABLED`. Keep sending disabled until verified. Spotify uses `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`. |
+
+#### Verify a Railway deployment
+
+After Railway marks the intended `main` revision healthy, run `npm run verify:railway-pilot` from a checkout with Node.js 24. This manual check targets `https://taal.wtf` over HTTPS. It sends no cookies or credentials and stops at the first failure, including redirects and requests that exceed ten seconds.
+
+| Request | Expected result |
+| --- | --- |
+| Signed-out `GET /` | `200` with the “Sign in to Taal” heading |
+| Same-origin `POST /api/session` with JSON `{}` | `400 invalid_token_input` |
+| Same-origin `DELETE /api/session` without a cookie | `204` |
+| Repeat the POST with a foreign origin, then without an origin | `403 invalid_origin` both times |
+
+The `400` shows that the same-origin POST reached token validation. To verify Firebase session creation separately, sign in with an authorized pilot account, confirm the session POST returns `204`, open `/account`, then sign out and confirm the account page requires sign-in again. Record only the revision, date and outcomes. Keep tokens, cookies and account details private.
 
 ### Firebase pilot configuration
 
