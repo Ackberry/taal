@@ -24,6 +24,8 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
   const [error, setError] = useState("");
   const startInFuture = startAt !== null && Date.parse(startAt) > now;
   const usesCustomExpiration = customExpiration || !startInFuture;
+  // Fields are locked without disabling them, so keyboard focus stays where it is.
+  const creating = pending === "create";
 
   useEffect(() => {
     const upcoming = [
@@ -37,7 +39,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
   }, [invites, now, startAt]);
 
   async function saveInvite(method: "POST" | "PATCH", body: object, pendingId: string) {
-    setStatus("");
+    setStatus(method === "POST" ? "Creating invite…" : "Disabling invite…");
     setError("");
     setPending(pendingId);
     try {
@@ -48,6 +50,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
       });
       const result = await response.json();
       if (!response.ok) {
+        setStatus("");
         setError(result.message ?? "Couldn’t save the invite. Try again.");
         return false;
       }
@@ -60,6 +63,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
       setStatus(method === "POST" ? "Invite created." : "Invite disabled.");
       return true;
     } catch {
+      setStatus("");
       setError("Couldn’t save the invite. Try again.");
       return false;
     } finally {
@@ -86,6 +90,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
   }
 
   function chooseCustomExpiration() {
+    if (creating) return;
     setCustomExpiration(true);
     if (!localExpiration && startAt && Date.parse(startAt) > now) {
       setLocalExpiration(localDateTimeValue(new Date(startAt)));
@@ -108,7 +113,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
       <form className="stack invite-panel" onSubmit={createInvite}>
         <h2>Create a link</h2>
         <label htmlFor="invite-slug">Readable URL path</label>
-        <input id="invite-slug" name="slug" required maxLength={inviteSlugMaxLength}
+        <input id="invite-slug" name="slug" required readOnly={creating} maxLength={inviteSlugMaxLength}
           pattern={inviteSlugPattern.source} placeholder="special-party"
           autoCapitalize="none" spellCheck={false} aria-describedby="invite-path-help" />
         <p id="invite-path-help" className="invite-meta">
@@ -119,12 +124,12 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
           {startInFuture ? (
             <>
               <label className="invite-choice">
-                <input type="radio" name="expiration" checked={!customExpiration}
-                  onChange={() => setCustomExpiration(false)} />
+                <input type="radio" name="expiration" checked={!customExpiration} aria-disabled={creating || undefined}
+                  onChange={() => { if (!creating) setCustomExpiration(false); }} />
                 Event start · {dateFormat.format(new Date(startAt))}
               </label>
               <label className="invite-choice">
-                <input type="radio" name="expiration" checked={customExpiration}
+                <input type="radio" name="expiration" checked={customExpiration} aria-disabled={creating || undefined}
                   onChange={chooseCustomExpiration} />
                 Choose a date and time
               </label>
@@ -137,7 +142,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
           {usesCustomExpiration && (
             <div className="stack">
               <label htmlFor="invite-expiration">Expiration date and time</label>
-              <input id="invite-expiration" type="datetime-local" required
+              <input id="invite-expiration" type="datetime-local" required readOnly={creating}
                 value={localExpiration} onChange={(event) => setLocalExpiration(event.target.value)}
                 aria-describedby="invite-time-zone" />
               <p id="invite-time-zone" className="invite-meta">Time zone: {timeZone}</p>
@@ -145,7 +150,7 @@ export default function InviteManager({ eventId, origin, startAt, initialInvites
           )}
         </fieldset>
         <button className="button" type="submit" disabled={pending !== null}>
-          {pending === "create" ? "Creating…" : "Create invite"}
+          {creating ? "Creating…" : "Create invite"}
         </button>
       </form>
       <div className="invite-feedback">
