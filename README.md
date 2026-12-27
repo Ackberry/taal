@@ -89,6 +89,21 @@ These need real services or the pilot deployment and are verified by hand, never
 - Live waitlist approval texts ([#101](https://github.com/Ackberry/taal/issues/101)).
 - Guest search and playlist writes against the pilot Spotify app ([#102](https://github.com/Ackberry/taal/issues/102), [#103](https://github.com/Ackberry/taal/issues/103)).
 
+### Railway pilot deployment
+
+Use one Railway web service in the `production` environment. Connect the repository root to `main` and enable **Wait for CI**. In **Project Settings → Environments**, keep PR environments and bot PR environments disabled. Open and unmerged PRs run GitHub checks only. Preview environments are deferred in [#214](https://github.com/Ackberry/taal/issues/214).
+
+[railway.json](railway.json) selects Railpack, runs `npm run build`, starts the standalone Next.js server with `npm start`, and checks `/` for HTTP 200. The npm postbuild step copies static assets and any public files into the standalone bundle. Use `npm run build` when building locally so this step runs. The homepage health check confirms the server responds. It does not exercise Firebase sign-in.
+
+Configure the service before building and attach the custom domain `taal.wtf` over HTTPS. Store credentials only in private service variables.
+
+| When needed | Variables |
+| --- | --- |
+| Build | Set `RAILPACK_NODE_VERSION` to `24`. Supply the pilot web app’s `NEXT_PUBLIC_FIREBASE_API_KEY`, `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`, `NEXT_PUBLIC_FIREBASE_PROJECT_ID` and `NEXT_PUBLIC_FIREBASE_APP_ID`. These are public browser settings. Rebuild after changing them. |
+| Server | Keep `NEXT_PUBLIC_FIREBASE_PROJECT_ID` available at runtime. Set `TAAL_APP_ORIGIN` to `https://taal.wtf`, `FIREBASE_SERVICE_ACCOUNT_JSON` to the matching service account JSON and `FIREBASE_STORAGE_BUCKET` to the bucket name. Leave all emulator variables unset. |
+| Networking | Set `HOSTNAME` to `0.0.0.0` and let Railway supply `PORT`. |
+| Other features | Host invitations use `TAAL_PROJECT_OWNER_UID` and `TAAL_HOST_INVITATIONS_ENABLED`. Keep sending disabled until verified. Spotify uses `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`. |
+
 ### Firebase pilot configuration
 
 Use the pilot project ID explicitly in each CLI command. Set `TAAL_APP_ORIGIN` to `https://taal.wtf` on the deployed server and `FIREBASE_STORAGE_BUCKET` to the default bucket name without `gs://`. Keep emulator variables unset on the deployment.
