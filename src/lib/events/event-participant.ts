@@ -12,6 +12,11 @@ export type EventParticipant = {
   waitlistPosition: number | null;
   joinedAt: Timestamp;
   grants?: EventGrant[];
+  /**
+   * How many song requests the guest has, kept in step by every transaction that adds or removes one. It's
+   * missing until the guest's first request, and for guests whose requests were all saved before the field existed.
+   */
+  songRequestCount?: number;
 };
 
 export function eventAccountKey(uid: string): string {
@@ -58,6 +63,7 @@ export class EndingAttendance {
   ) {
     transaction.update(this.guestRef, {
       ...ending, rsvpStatus: "none", waitlistPosition: null, grants: FieldValue.delete(),
+      songRequestCount: FieldValue.delete(),
     });
     for (const ref of this.requestRefs) transaction.delete(ref);
   }

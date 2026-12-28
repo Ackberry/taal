@@ -12,7 +12,7 @@ import { openEventFromSnapshot } from "./event-record.ts";
 import { checkConfirmedGuest, GuestTrackAccess, type GuestTrackAccessDenied } from "./guest-track-access.ts";
 import { checkSongRequestBurst, songRequestBurstKey, type SongRequestBurst } from "./song-request-burst.ts";
 import type { SongRequestInput } from "./song-request-input.ts";
-import { songRequestId, songRequestsOpen, type SongRequestRecord } from "./song-request-record.ts";
+import { songRequestGuestLimit, songRequestId, songRequestsOpen, type SongRequestRecord } from "./song-request-record.ts";
 
 /** What the requesting guest gets back: their own request, never other guests' names. */
 export type GuestSongRequest = { track: SpotifyTrack; name: string; createdAt: string };
@@ -21,10 +21,13 @@ export type GuestSongRequestResult =
   | { status: "created" | "existing"; request: GuestSongRequest }
   | { status: "track_unavailable" }
   | { status: "song_requests_closed" }
+  | { status: "guest_limit_reached" }
   | { status: "burst_limited"; retryAfter: number }
   | GuestTrackAccessDenied;
 
 type NewSongRequest = Omit<SongRequestRecord, "createdAt">;
+
+type MissingSongRequest = { status: "missing"; counted: boolean };
 
 type RecordTarget = {
   eventRef: DocumentReference;
@@ -41,7 +44,8 @@ function toGuestRequest({ track, name, createdAt }: SongRequestRecord): GuestSon
  * Records a confirmed guest's song request. Access and the shared lookup budget are checked before
  * Taal looks up the track on Spotify, and access and request availability are checked again in the
  * transaction that stores it, so a page opened before a cancellation, removal, or close cannot submit.
- * The same transaction counts each new request against the sending browser's burst limit.
+ * The same transaction counts each new request against the sending browser's burst limit and the guest's
+ * limit for the event.
  */
 export class GuestSongRequests {
   private readonly db;
@@ -91,26 +95,38 @@ export class GuestSongRequests {
     // Spotify can relink a track to a playable copy, so key the request by the ID it returned.
     const requestRef = requests.doc(songRequestId(participantId, track.id));
     const relinked = track.id !== trackId && { requestedTrackId: trackId };
-    return this.record({ ...target, requestRef }, { uid, participantId, trackId: track.id, ...relinked, track, name });
+    // Only needed until the guest's record holds a count. Counting inside the transaction would make guests'
+    // simultaneous submissions block each other.
+    const uncounted = existing.counted ? 0
+      : (await requests.where("participantId", "==", participantId).count().get()).data().count;
+    return this.record(
+      { ...target, requestRef },
+      { uid, participantId, trackId: track.id, ...relinked, track, name },
+      uncounted,
+    );
   }
 
   /**
    * Rechecks access and availability, then returns the account's existing request for the track or,
-   * given `request`, creates it and counts it against the browser's burst limit. Without `request`,
-   * a missing record returns `missing` unless the browser is already at its limit.
+   * given `request`, creates it and counts it against the browser's burst limit and the guest's limit.
+   * Without `request`, a missing record returns `missing` unless the browser is already at its limit, and
+   * `counted` says whether the guest's record holds a request count. `uncounted` is the number of saved
+   * requests to start from when it doesn't.
    */
-  private record(target: RecordTarget): Promise<GuestSongRequestResult | { status: "missing" }>;
-  private record(target: RecordTarget, request: NewSongRequest): Promise<GuestSongRequestResult>;
+  private record(target: RecordTarget): Promise<GuestSongRequestResult | MissingSongRequest>;
+  private record(target: RecordTarget, request: NewSongRequest, uncounted: number): Promise<GuestSongRequestResult>;
   private record(
     { eventRef, uid, requestRef, burstRef }: RecordTarget,
     request?: NewSongRequest,
-  ): Promise<GuestSongRequestResult | { status: "missing" }> {
+    uncounted = 0,
+  ): Promise<GuestSongRequestResult | MissingSongRequest> {
     const guestRef = eventRef.collection("participants").doc(eventAccountKey(uid));
     return runFirestoreWriteTransaction(this.db, async (transaction) => {
       const [eventSnapshot, guestSnapshot, requestSnapshot, burstSnapshot] =
         await transaction.getAll(eventRef, guestRef, requestRef, burstRef);
       const event = openEventFromSnapshot(eventSnapshot);
-      const denied = checkConfirmedGuest(event, guestSnapshot.data() as EventParticipant | undefined, uid);
+      const guest = guestSnapshot.data() as EventParticipant | undefined;
+      const denied = checkConfirmedGuest(event, guest, uid);
       if (denied || !event) return denied ?? { status: "event_unavailable" as const };
 
       const saved = requestSnapshot.data() as SongRequestRecord | undefined;
@@ -120,11 +136,15 @@ export class GuestSongRequests {
       if (!songRequestsOpen(event, Date.now())) return { status: "song_requests_closed" as const };
       const burst = checkSongRequestBurst(burstSnapshot.data() as SongRequestBurst | undefined, Date.now());
       if (burst.status === "limited") return { status: "burst_limited" as const, retryAfter: burst.retryAfter };
-      if (!request) return { status: "missing" as const };
+      const count = guest?.songRequestCount;
+      if (!request) return { status: "missing" as const, counted: count !== undefined };
+      const total = count ?? uncounted;
+      if (total >= songRequestGuestLimit) return { status: "guest_limit_reached" as const };
 
       const record: SongRequestRecord = { ...request, createdAt: Timestamp.now() };
       transaction.create(requestRef, record);
       transaction.set(burstRef, burst.next);
+      transaction.update(guestRef, { songRequestCount: total + 1 });
       return { status: "created" as const, request: toGuestRequest(record) };
     });
   }

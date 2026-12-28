@@ -3,6 +3,12 @@ import type { SpotifyTrack } from "../spotify/track.ts";
 import type { EventRecord } from "./event-record.ts";
 
 /**
+ * Song requests one guest can have for an event. Deleting them all fits easily in the transaction that ends
+ * the guest's attendance.
+ */
+export const songRequestGuestLimit = 200;
+
+/**
  * A guest's request for one track, stored at `events/{eventId}/songRequests/{participantId}_{trackId}`.
  * The ID admits one request per verified account and track. Counting documents per `trackId` gives the
  * number of distinct accounts that requested a track, and `participantId` finds a guest's requests.

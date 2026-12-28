@@ -6,6 +6,7 @@ import { trackLookupRateLimitMessage } from "@/lib/events/guest-track-access";
 import { requesterNameProblemMessages } from "@/lib/events/requester-name";
 import { songRequestBurstMessage } from "@/lib/events/song-request-burst";
 import { parseSongRequestInput, type SongRequestInputErrors } from "@/lib/events/song-request-input";
+import { songRequestGuestLimit } from "@/lib/events/song-request-record";
 import { checkSameOrigin } from "@/lib/http/same-origin";
 import { SpotifyCatalogError } from "@/lib/spotify/app-token";
 import { getSpotifyAppCredentials } from "@/lib/spotify/client";
@@ -73,6 +74,9 @@ export async function POST(request: Request, { params }: RouteContext<"/api/even
         return requestError(404, result.status, "That song isn’t available on Spotify. Choose another song.");
       case "song_requests_closed":
         return requestError(409, result.status, "Song requests are closed for this event.");
+      case "guest_limit_reached":
+        return requestError(409, result.status,
+          `You’ve reached the limit of ${songRequestGuestLimit} song requests for this event.`);
       case "event_unavailable":
         return requestError(404, result.status, "This event is unavailable.");
       case "confirmed_rsvp_required":

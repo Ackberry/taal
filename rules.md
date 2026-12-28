@@ -93,4 +93,5 @@
 - Require a first name or nickname with each song request. Guests must enter a name to submit.
 - Show guest names only to the event host. Screen for obvious slurs and prompt the guest to choose a different name when one is flagged.
 - Limit submissions per browser over a short period. Count at most one request per verified guest account for each track in an event.
+- Limit each guest to 200 song requests per event. Repeating a request they already have still succeeds at the limit.
 - Let the host remove an abusive submission and its contribution to the request count while preserving other guests’ requests for the same track.
