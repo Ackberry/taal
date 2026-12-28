@@ -23,6 +23,12 @@ const firebaseMessages: Record<string, string> = {
   "auth/too-many-requests": "There have been too many attempts. Try again later.",
 };
 
+const progress = {
+  google: "Opening Google…",
+  sms: "Sending a code by text…",
+  verify: "Checking your code…",
+};
+
 function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof BrowserSessionError) return error.message;
   if (error instanceof FirebaseError) return firebaseMessages[error.code] ?? fallback;
@@ -48,7 +54,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   const captchaContainer = useRef<HTMLDivElement>(null);
   const returnFocusToPhone = useRef(false);
   // Buttons use aria-disabled rather than disabled while busy, so keyboard focus stays on them. Each handler
-  // returns early instead.
+  // returns early instead. The field a request uses is read-only until the request finishes, for the same reason.
   const busy = pending !== null;
 
   useEffect(() => {
@@ -140,7 +146,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
   return (
     <div className="sign-in-options">
       <button className="button button-secondary" type="button" aria-disabled={busy} onClick={signInWithGoogle}>
-        {pending === "google" ? "Opening Google…" : "Continue with Google"}
+        Continue with Google
       </button>
 
       {!googleOnly && (
@@ -156,6 +162,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 ref={codeInput}
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
+                readOnly={pending === "verify"}
                 autoComplete="one-time-code"
                 inputMode="numeric"
                 aria-invalid={errorField === "code" || undefined}
@@ -165,7 +172,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 required
               />
               <button className="button" type="submit" aria-disabled={busy}>
-                {pending === "verify" ? "Verifying…" : "Verify code"}
+                Verify code
               </button>
               <button className="text-button" type="button" aria-disabled={busy} onClick={resetCode}>
                 Use a different number or request a new code
@@ -180,6 +187,7 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 type="tel"
                 value={phone}
                 onChange={(event) => setPhone(event.target.value)}
+                readOnly={pending === "sms"}
                 autoComplete="tel"
                 aria-invalid={errorField === "phone" || undefined}
                 aria-describedby={errorField === "phone" ? errorId : undefined}
@@ -187,12 +195,13 @@ export default function SignInForm({ returnPath, googleOnly = false }: {
                 required
               />
               <button className="button" type="submit" aria-disabled={busy}>
-                {pending === "sms" ? "Sending…" : "Get a code by text"}
+                Get a code by text
               </button>
             </form>
           )}
         </>
       )}
+      <p className="sign-in-status invite-meta" role="status">{pending ? progress[pending] : ""}</p>
       {error && <p key={errorKey} id={errorId} className="error" role="alert">{error}</p>}
       {!googleOnly && <div ref={captchaContainer} />}
     </div>

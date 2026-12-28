@@ -42,12 +42,14 @@ h1 {
 }
 
 .stack p,
-.error {
+.error,
+.sign-in-status {
   margin: 0;
 }
 
 /* Out of the layout while empty, so it adds no gap, but still mounted so its next message is announced. */
-.invite-redemption-status:empty {
+.invite-redemption-status:empty,
+.sign-in-status:empty {
   position: absolute;
 }
 
