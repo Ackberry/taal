@@ -10,6 +10,24 @@ Pre-pilot review of pending feedback, duplicate-submission protection, and loadi
 | Environment | Local Firebase Auth and Firestore emulators (`demo-taal`), `npm run dev` on Node.js 24.14.0, Chromium 159.0.8154.58 |
 | Result | Most actions guard duplicate clicks and clear loading on success and failure. Found **10 reproducible gaps** (including duplicate requests in guest track search, missing progress text on several host actions, interactive sibling controls during song-request approval, and inconsistent `aria-disabled` styling). |
 
+## Follow-up
+
+All 10 findings were addressed by 2026-12-27. The rest of this document describes the app at the commit above and hasn't been rewritten.
+
+| Finding | Issue | Pull request |
+| --- | --- | --- |
+| 1. Repeat song searches | #161 | #164 |
+| 2. Review list during approval | #84, #194 | #154 (**Remove request** buttons), #202 (checkboxes) |
+| 3. Host invitation feedback | #195 | #203 |
+| 4. Guest removal progress | #196 | #204 |
+| 5. Event image removal progress | #197 | #205 |
+| 6 to 9. Busy button labels, timing, and styling | #201 | #209 |
+| 10. `InviteManager` | #198 | #206 |
+| 10. `AcceptHostInvitation` | #199 | #207 |
+| 10. `SignInForm` | #216 | #231 |
+| 10. `SpotifyPlaylistPicker` | #200 | #208 |
+| 10. `RsvpSection` | None | No change needed: progress is announced in its status text |
+
 ## Method
 
 1. Inventoried every `"use client"` file under `src/app/` (32 files; 31 interactive components plus the display-only `EventStartTime`) and inspected their pending state, duplicate-submission guard, input lock, success/failure cleanup, and status/alert announcements.

@@ -57,7 +57,7 @@ export default function HostInvitationManager({ initialInvitations, issuanceEnab
   return (
     <>
       {issuanceEnabled ? (
-        <form className="stack invite-panel host-invitation-form" onSubmit={issue}>
+        <form className="stack invite-panel" onSubmit={issue}>
           <label htmlFor="host-invite-email">Recipient email</label>
           <input id="host-invite-email" type="email" autoComplete="email" maxLength={254}
             value={email} onChange={(event) => setEmail(event.target.value)} readOnly={pending !== null} required />
@@ -72,7 +72,7 @@ export default function HostInvitationManager({ initialInvitations, issuanceEnab
       {invitations.length > 0 && (
         <section aria-labelledby="recent-invitations">
           <h2 id="recent-invitations">Recent invitations</h2>
-          <ul className="invite-list stack host-invitation-list">
+          <ul className="invite-list stack">
             {invitations.map(({ id, email, status, expiresAt }) => (
               <li className="invite-panel stack" key={id}>
                 <h3 ref={pending === id ? revokingHeading : undefined} tabIndex={-1}>{email}</h3>
