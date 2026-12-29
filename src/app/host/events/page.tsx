@@ -7,7 +7,7 @@ import { getCurrentSession } from "@/lib/auth/session";
 import { HostEventError, HostEvents } from "@/lib/events/host-events";
 import { SpotifyConnectionError, SpotifyConnections } from "@/lib/spotify/connections";
 import CreateEventForm from "./create-event-form";
-import DeleteEventControl from "./delete-event-control";
+import DeleteEventControl, { HostEventList } from "./delete-event-control";
 import EventListingControl from "./event-listing-control";
 import EventStartTime from "./event-start-time";
 import SpotifyConnectionControl from "./spotify-connection-control";
@@ -76,11 +76,10 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
       </section>
       <CreateEventForm />
 
-      <section aria-labelledby="host-event-list-title">
-        <h2 id="host-event-list-title" tabIndex={-1}>Your events</h2>
+      <HostEventList>
         {events.length === 0 ? <p>You haven’t created any events yet.</p> : (
           <ul className="stack invite-list">
-            {events.map(({ eventId, name, startAt, capacity, listed, featuredArtists }) => (
+            {events.map(({ eventId, name, startAt, capacity, listed, featuredArtists, playlist }) => (
               <li key={eventId} className="stack invite-panel">
                 <h3>{name}</h3>
                 <p className="invite-meta">
@@ -119,12 +118,12 @@ export default async function HostEventsPage({ searchParams }: PageProps<"/host/
                 </div>
                 <EventListingControl eventId={eventId} name={name} initialListed={listed}
                   initialFeaturedArtists={featuredArtists} />
-                <DeleteEventControl eventId={eventId} name={name} />
+                <DeleteEventControl eventId={eventId} name={name} playlist={playlist} />
               </li>
             ))}
           </ul>
         )}
-      </section>
+      </HostEventList>
     </main>
   );
 }
