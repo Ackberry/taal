@@ -41,6 +41,8 @@ function requestTimeout(deadline?: number): number {
   return Math.min(spotifyRequestTimeoutMs, remaining);
 }
 
+class SpotifyPlaylistNotFound extends SpotifyPlaylistError {}
+
 async function readSpotifyResource(
   url: URL,
   accessToken: string,
@@ -57,7 +59,8 @@ async function readSpotifyResource(
     if (deadline !== undefined && Date.now() >= deadline) throw new SpotifyPlaylistDeadlineExceeded();
     throw new SpotifyPlaylistError("spotify_unavailable");
   });
-  if (isPlaylist && (response.status === 403 || response.status === 404)) {
+  if (isPlaylist && response.status === 404) throw new SpotifyPlaylistNotFound("playlist_unavailable");
+  if (isPlaylist && response.status === 403) {
     throw new SpotifyPlaylistError("playlist_unavailable");
   }
   if (response.status === 401 || response.status === 403) {
@@ -129,6 +132,35 @@ export async function getOwnedSpotifyPlaylist(
   const playlist = summarizeOwnedPlaylist(await readSpotifyResource(url, access.accessToken, send, true), userId);
   if (!playlist || playlist.id !== playlistId) throw new SpotifyPlaylistError("playlist_unavailable");
   return playlist;
+}
+
+/** Unfollow one owned playlist. A missing playlist already satisfies the removal request. */
+export async function removeOwnedSpotifyPlaylist(
+  access: SpotifyPlaylistAccess,
+  playlistId: string,
+  send: typeof fetch = fetch,
+): Promise<void> {
+  try {
+    await getOwnedSpotifyPlaylist(access, playlistId, send);
+  } catch (error) {
+    if (error instanceof SpotifyPlaylistNotFound) return;
+    throw error;
+  }
+
+  const url = new URL("/v1/me/library", apiOrigin);
+  url.searchParams.set("uris", `spotify:playlist:${playlistId}`);
+  const response = await send(url, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${access.accessToken}` },
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(spotifyRequestTimeoutMs),
+  }).catch(() => { throw new SpotifyPlaylistError("spotify_unavailable"); });
+
+  if (response.ok || response.status === 404) return;
+  if (response.status === 401 || response.status === 403) throw new SpotifyPlaylistError("spotify_reconnect_required");
+  if (response.status === 429) throw new SpotifyPlaylistError("spotify_rate_limited", readRetryAfter(response));
+  throw new SpotifyPlaylistError("spotify_unavailable");
 }
 
 async function readOwnedPlaylistSnapshot(
