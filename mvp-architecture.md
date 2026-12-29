@@ -93,15 +93,21 @@ Serialize song requests, announcement publication, and delegated edits with chan
 
 ## Event closure API
 
-`DELETE /api/host/events/{eventId}` takes an event ID in the path, a verified session, and a same-origin request. It takes no request body. The host dashboard asks the owner to confirm before calling it.
+`DELETE /api/host/events/{eventId}` takes an event ID in the path, a verified session, and a same-origin request. The owner can omit the body or send a JSON object with an optional boolean `deletePlaylist` (default `false`). When opting in, the dashboard sends the displayed playlist ID as an additional guard, for example `{"deletePlaylist":true,"playlistId":"party"}`. The optional `playlistId` can only restrict removal. The target always comes from the event record.
 
 | Status | Response |
 | --- | --- |
-| 204 | Empty response after closure commits or when the owner retries an already closed event. Refresh the dashboard. |
+| 200 | JSON with `code: "playlist_removal_failed"` and a `message`. The event closed and notices were queued. Keep the warning visible when refreshing the dashboard. |
+| 204 | Empty response for closure with no removal requested, no linked playlist, successful removal, or an already closed event. Refresh the dashboard. |
+| 400 | `invalid_input` for malformed JSON, unknown fields, a non-boolean flag, or an invalid or unexpected playlist ID. |
 | 401 | `sign_in_required` in a JSON error. |
 | 403 | `invalid_origin` in a JSON error. |
 | 404 | `event_unavailable` in a JSON error for an invalid or missing event or a caller who does not own it. |
 | 503 | `events_unavailable` in a JSON error. A retry is safe. |
+
+Only the request that closes the event can attempt removal. After the transaction commits, compare the displayed ID when supplied, verify the connected grant matches the stored playlist account ID, and check ownership with Spotify. A mismatch or Spotify failure returns the 200 warning. A missing playlist counts as removed. A retry never starts another removal or reports the previous attempt’s outcome.
+
+Use [Spotify’s library endpoint](https://developer.spotify.com/documentation/web-api/reference/remove-library-items) with `DELETE /v1/me/library` and a single `spotify:playlist:{id}` URI in the `uris` query parameter. Taal already requests `playlist-modify-public`, so existing valid grants need no new consent. Hosts with revoked or insufficient grants must reconnect for Spotify access.
 
 Every error includes a `message` for the frontend. The transaction rechecks ownership, reads active RSVPs and saved contact availability, sets the permanent closure timestamp, and records the closure email batches. Each email uses the name captured in the batch. Closure notices stay due across quota resets. Workers suppress older notices when they see closure, including after contact lookup and before calling the provider. A request the provider has already received may still complete. [Event closure rules](rules.md#event-closure)
 

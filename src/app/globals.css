@@ -202,6 +202,21 @@ button[aria-disabled="true"][data-idle] {
   font-weight: 600;
 }
 
+.delete-event-dialog {
+  width: min(100% - 2rem, 28rem);
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+
+.delete-event-dialog::backdrop {
+  background: rgb(29 27 32 / 55%);
+}
+
+.delete-event-dialog h2 {
+  margin: 0;
+}
+
+.delete-event-dialog .invite-choice,
 .invite-expiration .invite-choice {
   display: flex;
   align-items: center;

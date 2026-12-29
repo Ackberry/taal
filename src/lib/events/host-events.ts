@@ -46,7 +46,14 @@ export class HostEvents {
       return snapshot.docs
         .flatMap((doc) => {
           const event = openEventFromSnapshot(doc);
-          return event ? [{ ...toHostEvent(doc.id, event), listed: event.listed === true, featuredArtists: event.featuredArtists ?? [] }] : [];
+          if (!event) return [];
+          const playlist = event.spotifyPlaylist;
+          return [{
+            ...toHostEvent(doc.id, event),
+            listed: event.listed === true,
+            featuredArtists: event.featuredArtists ?? [],
+            playlist: playlist ? { id: playlist.id, name: playlist.name } : null,
+          }];
         })
         .sort((a, b) => a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId));
     }, { readOnly: true });

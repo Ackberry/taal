@@ -350,7 +350,8 @@ test("a failed contact lookup during closure leaves it open and the retry batche
       if (count === 1) await seedGuests(event, 1);
     },
   });
-  await assert.rejects(new HostEventClosure(db, fake).close(event.id, ownerUid), /Auth is unavailable/);
+  const session = { uid: ownerUid };
+  await assert.rejects(new HostEventClosure(db, fake).close(event.id, session), /Auth is unavailable/);
   assert.deepEqual(fake.lookups.map((chunk) => chunk.length), [100, 1]);
   const before = await event.get();
   assert.equal(before.get("closedAt"), undefined);
@@ -359,8 +360,8 @@ test("a failed contact lookup during closure leaves it open and the retry batche
   assert.equal((await notices.get()).size, 0);
 
   const closure = new HostEventClosure(db, fakeAuth());
-  assert.equal(await closure.close(event.id, ownerUid), true);
-  assert.equal(await closure.close(event.id, ownerUid), true);
+  assert.equal(await closure.close(event.id, session), "closed");
+  assert.equal(await closure.close(event.id, session), "closed");
   const queued = (await notices.get()).docs.map((doc) => doc.data());
   assert.deepEqual(queued.map(({ recipients }) => recipients.length).sort((a, b) => a - b), [1, 100]);
   const closedAt = (await event.get()).get("closedAt");
@@ -485,4 +486,83 @@ test("simultaneous posts wait for a confirmation and an update, and a retry neve
   const kinds = sent.map(({ subject }) => (/announcement/.test(subject) ? "announcement" : "first"));
   assert.deepEqual(kinds, [...Array(5).fill("first"), ...Array(8).fill("announcement")]);
   assert.deepEqual(announcedTo(sent), [...emails, ...emails].sort(), "each guest gets each post once; the added guest gets neither");
+});
+
+const linkedPlaylist = { id: "party", name: "Party", accountId: "account" };
+
+test("closure validates opt-in and warns only for requested removal of a linked, disconnected playlist", async (t) => {
+  const owner = await signIn();
+  const event = await createEvent(t, owner.uid, { spotifyPlaylist: linkedPlaylist });
+  const close = (target, body) => call(`host/events/${target.id}`, owner, "DELETE", body);
+  for (const body of [null, [], { deletePlaylist: "true" }, { deletePlaylist: 1 }, { deletePlaylist: null },
+    { deletePlaylist: true, playlistId: "a,b" }, { deletePlaylists: true }]) {
+    assert.equal((await close(event, body)).status, 400);
+  }
+  assert.equal((await event.get()).get("closedAt"), undefined);
+  await addMember(event, await withEmail(t));
+  const response = await close(event, { deletePlaylist: true });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).code, "playlist_removal_failed");
+  assert.ok((await event.get()).get("closedAt"));
+  assert.equal((await close(event, { deletePlaylist: true })).status, 204);
+  assert.equal((await batches.where("eventId", "==", event.id).get()).size, 1);
+
+  for (const body of [undefined, {}, { deletePlaylist: false }]) {
+    const preserved = await createEvent(t, owner.uid, { spotifyPlaylist: linkedPlaylist });
+    assert.equal((await close(preserved, body)).status, 204);
+    assert.equal((await close(preserved, { deletePlaylist: true })).status, 204);
+  }
+  assert.equal((await close(await createEvent(t, owner.uid), { deletePlaylist: true })).status, 204);
+});
+
+test("only the winning closure removes the matching playlist after notices commit", async (t) => {
+  const uid = randomUUID();
+  const session = { uid, sessionKey: randomUUID() };
+  const grant = db.collection("spotifyConnections").doc(uid);
+  const host = db.collection("hostAccounts").doc(uid);
+  const login = db.collection("authSessions").doc(session.sessionKey);
+  t.after(() => Promise.all([grant.delete(), host.delete(), login.delete()]));
+  const expiresAt = Timestamp.fromMillis(Date.now() + 3600000);
+  await db.batch().create(host, {}).create(login, { uid, expiresAt }).create(grant, {
+    accountId: linkedPlaylist.accountId, connectionId: randomUUID(), accessToken: "token", refreshToken: "refresh",
+    accessTokenExpiresAt: expiresAt,
+    scopes: ["playlist-read-private", "playlist-read-collaborative", "playlist-modify-private", "playlist-modify-public"],
+  }).commit();
+
+  const closure = new HostEventClosure(db);
+  const config = { clientId: "test-client", clientSecret: "test-secret", redirectUri: appOrigin };
+  const calls = [];
+  for (const status of [200, 403, 429, 503]) {
+    const event = await createEvent(t, uid, { spotifyPlaylist: linkedPlaylist });
+    await addMember(event, await withEmail(t));
+    const notices = batches.where("eventId", "==", event.id);
+    let queuedBeforeRemoval = false;
+    const send = async (url, options) => {
+      calls.push(url.pathname);
+      if (url.pathname === "/v1/me") return globalThis.Response.json({ account_id: "account", id: "user" });
+      if (url.pathname === "/v1/playlists/party") {
+        return globalThis.Response.json({ ...linkedPlaylist, owner: { id: "user" } });
+      }
+      queuedBeforeRemoval = (await notices.get()).size === 1;
+      assert.equal(options.method, "DELETE");
+      return new globalThis.Response(null, { status });
+    };
+    const close = () => closure.close(event.id, session, { config, send, expectedPlaylistId: "party" });
+    const results = status === 200 ? await Promise.all([close(), close()]) : [await close(), await close()];
+    assert.ok(queuedBeforeRemoval);
+    assert.deepEqual(results.sort(), ["closed", status === 200 ? "closed" : "playlist_removal_failed"]);
+    assert.deepEqual(calls.splice(0), ["/v1/me", "/v1/playlists/party", "/v1/me/library"]);
+    const queued = await notices.get();
+    assert.equal(queued.size, 1);
+    assert.ok(queued.docs[0].get("createdAt").isEqual((await event.get()).get("closedAt")));
+  }
+
+  for (const change of [{ accountId: "different" }, { id: "replacement" }]) {
+    const event = await createEvent(t, uid, { spotifyPlaylist: { ...linkedPlaylist, ...change } });
+    const send = async (url) => { calls.push(url.pathname); };
+    assert.equal(await closure.close(event.id, session, { config, send, expectedPlaylistId: "party" }),
+      "playlist_removal_failed");
+    assert.deepEqual(calls, []);
+    assert.ok((await event.get()).get("closedAt"));
+  }
 });

@@ -5,6 +5,7 @@ import {
   listOwnedSpotifyPlaylists,
   readOwnedSpotifyPlaylistTracks,
   reconcileSpotifyApproval,
+  removeOwnedSpotifyPlaylist,
 } from "../../src/lib/spotify/playlists.ts";
 
 const access = { accountId: "stable-account", connectionId: "connection", accessToken: "token" };
@@ -231,4 +232,66 @@ test("playlist item reads require ownership and a stable Spotify snapshot", asyn
     () => `snapshot-${++snapshotReads}`,
   );
   await assert.rejects(readOwnedSpotifyPlaylistTracks(access, "chosen", changed), { code: "spotify_unavailable" });
+});
+
+function withOwnedPlaylist(remove) {
+  const read = withProfile(() => globalThis.Response.json(playlist("owned", "Party")));
+  return async (url, options) => options.method === "DELETE" ? remove(url, options) : read(url, options);
+}
+
+test("removal sends only the verified playlist URI and accepts an empty response or an already removed item", async () => {
+  for (const status of [200, 204, 404]) {
+    const requests = [];
+    await removeOwnedSpotifyPlaylist(access, "owned", withOwnedPlaylist((url, options) => {
+      requests.push({ url, options });
+      return new globalThis.Response(null, { status });
+    }));
+    assert.equal(requests.length, 1);
+    const [{ url, options }] = requests;
+    assert.equal(url.href, "https://api.spotify.com/v1/me/library?uris=spotify%3Aplaylist%3Aowned");
+    assert.equal(options.headers.authorization, "Bearer token");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.redirect, "error");
+    assert.ok(options.signal instanceof globalThis.AbortSignal);
+  }
+});
+
+test("removal stops before DELETE on missing, forbidden, mismatched or unowned playlists", async () => {
+  for (const [result, code] of [
+    [new globalThis.Response(null, { status: 404 }), null],
+    [new globalThis.Response(null, { status: 403 }), "playlist_unavailable"],
+    [globalThis.Response.json(playlist("other", "Party")), "playlist_unavailable"],
+    [globalThis.Response.json(playlist("owned", "Party", "someone-else")), "playlist_unavailable"],
+  ]) {
+    const removal = removeOwnedSpotifyPlaylist(access, "owned", withProfile(() => result));
+    if (code) await assert.rejects(removal, { code });
+    else await removal;
+  }
+});
+
+test("removal refuses stale account credentials and invalid playlist IDs", async () => {
+  const calls = [];
+  const send = async (url) => {
+    calls.push(url.pathname);
+    return globalThis.Response.json({ ...profile, account_id: "other" });
+  };
+  await assert.rejects(removeOwnedSpotifyPlaylist(access, "a,b", send), { code: "playlist_unavailable" });
+  await assert.rejects(removeOwnedSpotifyPlaylist(access, "owned", send), { code: "spotify_reconnect_required" });
+  assert.deepEqual(calls, ["/v1/me"]);
+});
+
+test("removal reports Spotify authorization, rate limit, service and transport errors", async () => {
+  for (const [status, expected] of [
+    [401, { code: "spotify_reconnect_required" }],
+    [403, { code: "spotify_reconnect_required" }],
+    [429, { code: "spotify_rate_limited", retryAfter: 12 }],
+    [503, { code: "spotify_unavailable" }],
+  ]) {
+    const send = withOwnedPlaylist(() => new globalThis.Response(null, { status, headers: { "Retry-After": "12" } }));
+    await assert.rejects(removeOwnedSpotifyPlaylist(access, "owned", send), expected);
+  }
+  for (const error of [new TypeError("network"), new globalThis.DOMException("timeout", "TimeoutError")]) {
+    const send = withOwnedPlaylist(() => { throw error; });
+    await assert.rejects(removeOwnedSpotifyPlaylist(access, "owned", send), { code: "spotify_unavailable" });
+  }
 });
