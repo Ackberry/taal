@@ -381,6 +381,7 @@ test("only the owner can permanently close the event and queue the active RSVP a
   // Both guests have grants. Neither can close the event.
   for (const guest of [s.lateGuest, s.member]) {
     assert.equal((await json(await send("DELETE", path, guest), 404)).code, "event_unavailable");
+    assert.equal((await json(await send("DELETE", path, guest, { deletePlaylist: true }), 404)).code, "event_unavailable");
   }
   assert.equal((await eventRef.get()).get("closedAt"), undefined);
 
